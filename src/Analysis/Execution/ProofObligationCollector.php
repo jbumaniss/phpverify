@@ -28,6 +28,20 @@ final class ProofObligationCollector
     }
 
     /**
+     * Records the paths on which the expression's safety condition may fail as violations of a property.
+     *
+     * @param ObligationEnum $obligation Property the safety condition establishes.
+     * @param string $path SMT path condition on which the expression is evaluated.
+     * @param ExpressionData $expression Compiled expression with its safety condition.
+     */
+    public function requireSafe(ObligationEnum $obligation, string $path, ExpressionData $expression): void
+    {
+        if (!$expression->isSafe()) {
+            $this->add($obligation, SmtBuilder::and($path, SmtBuilder::not($expression->safe)));
+        }
+    }
+
+    /**
      * Records that the expression may be unsafe on the path and returns the path assuming it is safe.
      *
      * @param string $path SMT path condition before evaluating the expression.
@@ -36,9 +50,7 @@ final class ProofObligationCollector
      */
     public function assumeSafe(string $path, ExpressionData $expression): string
     {
-        if (!$expression->isSafe()) {
-            $this->add(ObligationEnum::IntegerSafety, SmtBuilder::and($path, SmtBuilder::not($expression->safe)));
-        }
+        $this->requireSafe(ObligationEnum::IntegerSafety, $path, $expression);
 
         return SmtBuilder::and($path, $expression->safe);
     }

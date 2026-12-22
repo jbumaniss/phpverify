@@ -23,8 +23,6 @@ use PHPVerify\Analysis\Policy\AnalysisLimitsPolicy;
 use PHPVerify\Analysis\Policy\IntegerModelPolicy;
 use PHPVerify\Analysis\Semantics\BoundedIntegerSemantics;
 use PHPVerify\Analysis\Smt\SmtBuilder;
-use PHPVerify\Contract\SignatureReader;
-use PHPVerify\Contract\TypeMapper;
 use PHPVerify\FunctionVerifier;
 use PHPVerify\Solver\Z3Solver;
 use PHPVerify\SourceVerifier;
@@ -50,24 +48,71 @@ final class ExtensionPointTest extends TestCase
 
     public function testCustomIntegerModelChangesOverflowBounds(): void
     {
-        $model = new class extends IntegerModelPolicy {
-            public function minimum(): string
-            {
-                return '(- 128)';
-            }
+        $engine = new ExecutionEngine(new ExpressionCompiler(new BoundedIntegerSemantics($this->eightBitModel())));
 
-            public function maximum(): string
-            {
-                return '127';
-            }
-        };
-        $engine = new ExecutionEngine(new ExpressionCompiler(new BoundedIntegerSemantics($model)));
-        $signatures = new SignatureReader(new TypeMapper(), integers: $model);
-
-        $result = $this->verifyWith(self::INCREMENT, $engine, $signatures);
+        $result = $this->verifyWith(self::INCREMENT, $engine);
 
         self::assertSame(VerificationStatus::Unknown, $result->status);
         self::assertStringContainsString('Cannot establish integer safety.', $result->message);
+    }
+
+    public function testIntegerModelAlsoBoundsParameterDomains(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            #[\PHPVerify\Ensures('$result <= 127')]
+            function identity(int $x): int { return $x; }
+            PHP;
+        $engine = new ExecutionEngine(new ExpressionCompiler(new BoundedIntegerSemantics($this->eightBitModel())));
+
+        self::assertSame(VerificationStatus::Disproved, $this->verifyWith($source)->status);
+        self::assertSame(VerificationStatus::Verified, $this->verifyWith($source, $engine)->status);
+    }
+
+    public function testBoundedContractSemanticsRejectOverflowingPostcondition(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            #[\PHPVerify\Ensures('$result + 1 > $result')]
+            function identity(int $x): int { return $x; }
+            PHP;
+
+        $bounded = $this->verifyWith($source, contractCompiler: new ExpressionCompiler(new BoundedIntegerSemantics()));
+
+        self::assertSame(VerificationStatus::Verified, $this->verifyWith($source)->status);
+        self::assertSame(VerificationStatus::Unknown, $bounded->status);
+        self::assertStringContainsString('Cannot establish contract well-definedness.', $bounded->message);
+        self::assertSame('((v_x 9223372036854775807))', $bounded->counterexample);
+    }
+
+    public function testBoundedContractSemanticsRejectOverflowingPrecondition(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            #[\PHPVerify\Requires('$x + 1 > 0')]
+            #[\PHPVerify\Ensures('$result === $x')]
+            function identity(int $x): int { return $x; }
+            PHP;
+
+        $bounded = $this->verifyWith($source, contractCompiler: new ExpressionCompiler(new BoundedIntegerSemantics()));
+
+        self::assertSame(VerificationStatus::Verified, $this->verifyWith($source)->status);
+        self::assertSame(VerificationStatus::Unknown, $bounded->status);
+        self::assertStringContainsString('Cannot establish contract well-definedness.', $bounded->message);
+    }
+
+    public function testContractDefinednessHoldsUnderPrecondition(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            #[\PHPVerify\Requires('$x < 100')]
+            #[\PHPVerify\Ensures('$result + 1 > $result')]
+            function identity(int $x): int { return $x; }
+            PHP;
+
+        $bounded = $this->verifyWith($source, contractCompiler: new ExpressionCompiler(new BoundedIntegerSemantics()));
+
+        self::assertSame(VerificationStatus::Verified, $bounded->status);
     }
 
     public function testCustomLimitsAreEnforced(): void
@@ -203,6 +248,26 @@ final class ExtensionPointTest extends TestCase
     }
 
     /**
+     * Builds an integer model with the range of a signed 8-bit integer.
+     *
+     * @return IntegerModelPolicy Model bounded to -128..127.
+     */
+    private function eightBitModel(): IntegerModelPolicy
+    {
+        return new class extends IntegerModelPolicy {
+            public function minimum(): string
+            {
+                return '(- 128)';
+            }
+
+            public function maximum(): string
+            {
+                return '127';
+            }
+        };
+    }
+
+    /**
      * Builds an engine whose default handlers are surrounded by extra handlers.
      *
      * @param list<StatementHandlerInterface> $prepend Handlers tried before the defaults.
@@ -245,14 +310,14 @@ final class ExtensionPointTest extends TestCase
      *
      * @param string $source PHP source code with one annotated function.
      * @param ExecutionEngine|null $engine Replacement symbolic executor.
-     * @param SignatureReader|null $signatures Replacement signature reader.
+     * @param ExpressionCompiler|null $contractCompiler Replacement contract compiler.
      * @return VerificationResult Result for the function.
      */
-    private function verifyWith(string $source, ?ExecutionEngine $engine = null, ?SignatureReader $signatures = null): VerificationResult
+    private function verifyWith(string $source, ?ExecutionEngine $engine = null, ?ExpressionCompiler $contractCompiler = null): VerificationResult
     {
         $parser = (new ParserFactory())->createForHostVersion();
         $solver = new Z3Solver(getenv('PHPVERIFY_Z3') ?: 'z3');
-        $functions = new FunctionVerifier($parser, $solver, $signatures, engine: $engine);
+        $functions = new FunctionVerifier($parser, $solver, engine: $engine, contractCompiler: $contractCompiler);
         $results = (new SourceVerifier($solver, $parser, $functions))->verify($source);
 
         self::assertCount(1, $results);

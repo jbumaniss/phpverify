@@ -45,7 +45,7 @@ Reading a variable that has no value on some reachable path produces **unknown**
 
 Not supported (always **unknown**): compound assignment (`+=`), increment/decrement, reference assignment (`=&`), assignment to array elements, properties, `list()`/`[...]` destructuring, `$this` or superglobals, chained assignment and assignment inside expressions or conditions, `unset`, `global` and `static` variables.
 
-Unsupported syntax, reachable overflow, uninitialized reads or fallthrough, inconsistent preconditions, exploration or expression-size limits and undecidable solver queries produce **unknown**, never verified. The message names the property that could not be established. A counterexample is expressed using solver variables prefixed with `v_`. Exit status: 0 all selected contracts verified; 1 at least one disproved; 2 unknown, error or no annotated declarations.
+Unsupported syntax, reachable overflow, uninitialized reads or fallthrough, contracts that may be undefined, inconsistent preconditions, exploration or expression-size limits and undecidable solver queries produce **unknown**, never verified. The message names the property that could not be established. A counterexample is expressed using solver variables prefixed with `v_`. Exit status: 0 all selected contracts verified; 1 at least one disproved; 2 unknown, error or no annotated declarations.
 
 ## Limits
 
@@ -75,7 +75,8 @@ Defaults are methods, not constants, and every collaborator is passed into its c
 
 - **New statement:** implement `StatementHandlerInterface` and add it by overriding `ExecutionEngine::defaultHandlers()`, or pass a handler list to the constructor.
 - **New expression:** implement `ExpressionRuleInterface` and add it through `ExpressionCompiler::defaultRules()` or the constructor. Binary integer operators can extend `AbstractIntegerBinaryRule` and override `operators()`.
-- **Integer width:** override `IntegerModelPolicy::minimum()` and `maximum()`, then pass the policy to `BoundedIntegerSemantics` and `SignatureReader`.
+- **Integer width:** override `IntegerModelPolicy::minimum()` and `maximum()` and pass the policy to the `BoundedIntegerSemantics` of the program `ExpressionCompiler`. The engine's program semantics are the single authority: they bound arithmetic results and also constrain parameter values, so the two cannot disagree.
+- **Contract semantics:** pass a different `ExpressionCompiler` as `FunctionVerifier`'s contract compiler. A contract expression's safety condition is checked: if a precondition may be undefined for some typed input, or a postcondition may be undefined on some return path, the result is `unknown` (`Cannot establish contract well-definedness.`). With the default mathematical semantics, the built-in contract expressions are always well-defined.
 - **Limits:** construct `AnalysisLimitsPolicy` with other values, or override `maxSteps()` and `maxTermLength()`.
 - **Types and names:** override `TypeMapper::sorts()`, `VariablePolicy::nonLocal()` or the `SymbolNamingPolicy` methods.
 - **Solver:** implement `Solver`, or extend `Z3Solver` and override `command()`, `script()` or the timeout bounds.

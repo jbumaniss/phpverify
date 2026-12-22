@@ -10,6 +10,8 @@ use PhpParser\Parser;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Data\ExecutionResultData;
 use PHPVerify\Analysis\Data\ExpressionData;
+use PHPVerify\Analysis\Data\ReturnPointData;
+use PHPVerify\Analysis\Enum\ObligationEnum;
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\ExecutionEngine;
@@ -96,17 +98,19 @@ readonly class FunctionVerifier
      */
     protected function verifySupported(Stmt\Function_|Stmt\ClassMethod $function): VerificationResult
     {
-        $signature = $this->signatures->read($function);
+        $signature = $this->signatures->read($function, $this->engine->integers());
         $contracts = $this->contracts->read($function);
         $precondition = $this->precondition($signature, $contracts);
         $execution = $this->engine->analyse($function->stmts ?? [], $signature->parameters, $signature->returnSort);
+        $ensured = $this->ensured($signature, $contracts, $execution);
+        $this->recordContractDefinedness($execution, $ensured);
         $violation = $this->obligations->firstViolation($signature->symbols, $precondition, $execution->obligations);
 
         if ($violation !== null) {
             return $this->violationResult($function, $violation);
         }
 
-        $postconditions = $this->postconditionViolations($signature, $contracts, $execution);
+        $postconditions = $this->postconditionViolations($execution, $ensured);
 
         return $this->outcome($function, $this->solver->check($signature->symbols, SmtBuilder::and($precondition, $postconditions)));
     }
@@ -126,17 +130,18 @@ readonly class FunctionVerifier
     }
 
     /**
-     * Builds the feasible precondition from parameter domains and preconditions.
+     * Builds the feasible, well-defined precondition from parameter domains and preconditions.
      *
      * @param SignatureData $signature Symbolic signature.
      * @param ContractsData $contracts Function contracts.
      * @return string SMT precondition.
-     * @throws UnsupportedException When the precondition is unsatisfiable or undecided.
+     * @throws UnsupportedException When the precondition may be undefined, is unsatisfiable or is undecided.
      */
     private function precondition(SignatureData $signature, ContractsData $contracts): string
     {
-        $requires = array_map(fn (string $expression): string => $this->contract($expression, $signature->parameters), $contracts->requires);
-        $precondition = SmtBuilder::and(...$signature->domain, ...$requires);
+        $requires = $this->conjunction(array_map(fn (string $expression): ExpressionData => $this->contract($expression, $signature->parameters), $contracts->requires));
+        $this->assertDefined($signature, $requires);
+        $precondition = SmtBuilder::and(...[...$signature->domain, $requires->term]);
         $feasibility = $this->solver->check($signature->symbols, $precondition);
 
         return match ($feasibility->status) {
@@ -147,36 +152,94 @@ readonly class FunctionVerifier
     }
 
     /**
-     * Builds the condition that some return violates a postcondition; parameters keep their original values.
+     * Requires the preconditions to be well-defined for every value allowed by the parameter types.
+     *
+     * @param SignatureData $signature Symbolic signature.
+     * @param ExpressionData $requires Conjunction of the preconditions.
+     * @throws UnsupportedException When some typed input may make a precondition undefined.
+     */
+    private function assertDefined(SignatureData $signature, ExpressionData $requires): void
+    {
+        $undefined = $requires->isSafe() ? null : $this->solver->check($signature->symbols, SmtBuilder::and(...[...$signature->domain, SmtBuilder::not($requires->safe)]));
+        if ($undefined !== null && $undefined->status !== SolverStatus::Unsatisfiable) {
+            throw new UnsupportedException('Cannot establish ' . ObligationEnum::ContractDefinedness->description() . '. ' . $undefined->diagnostic);
+        }
+    }
+
+    /**
+     * Compiles the conjunction of postconditions at each return; parameters keep their original values.
      *
      * @param SignatureData $signature Symbolic signature.
      * @param ContractsData $contracts Function contracts.
      * @param ExecutionResultData $execution Explored body.
+     * @return list<ExpressionData> Postcondition conjunction per return, in the order of $execution->returns.
+     */
+    private function ensured(SignatureData $signature, ContractsData $contracts, ExecutionResultData $execution): array
+    {
+        return array_map(function (ReturnPointData $return) use ($signature, $contracts): ExpressionData {
+            $scope = [...$signature->parameters, $this->signatures->naming()->resultVariable() => $return->value];
+
+            return $this->conjunction(array_map(fn (string $expression): ExpressionData => $this->contract($expression, $scope), $contracts->ensures));
+        }, $execution->returns);
+    }
+
+    /**
+     * Records each return path on which a postcondition may be undefined.
+     *
+     * @param ExecutionResultData $execution Explored body whose obligations receive the conditions.
+     * @param list<ExpressionData> $ensured Postcondition conjunction per return.
+     */
+    private function recordContractDefinedness(ExecutionResultData $execution, array $ensured): void
+    {
+        foreach ($execution->returns as $index => $return) {
+            $execution->obligations->requireSafe(ObligationEnum::ContractDefinedness, $return->path, $ensured[$index]);
+        }
+    }
+
+    /**
+     * Builds the condition that some return violates its postconditions.
+     *
+     * @param ExecutionResultData $execution Explored body.
+     * @param list<ExpressionData> $ensured Postcondition conjunction per return.
      * @return string SMT disjunction of violating return paths.
      */
-    private function postconditionViolations(SignatureData $signature, ContractsData $contracts, ExecutionResultData $execution): string
+    private function postconditionViolations(ExecutionResultData $execution, array $ensured): string
     {
-        $violations = [];
-        foreach ($execution->returns as $return) {
-            $scope = [...$signature->parameters, $this->signatures->naming()->resultVariable() => $return->value];
-            $postconditions = array_map(fn (string $expression): string => $this->contract($expression, $scope), $contracts->ensures);
-            $violations[] = SmtBuilder::and($return->path, SmtBuilder::not(SmtBuilder::and(...$postconditions)));
-        }
+        $violations = array_map(
+            fn (ReturnPointData $return, ExpressionData $postcondition): string => SmtBuilder::and($return->path, SmtBuilder::not($postcondition->term)),
+            $execution->returns,
+            $ensured,
+        );
 
         return SmtBuilder::or(...$violations);
     }
 
     /**
-     * Compiles one contract expression to a Boolean SMT term.
+     * Combines Boolean contract expressions into one, keeping every safety condition.
+     *
+     * @param list<ExpressionData> $expressions Boolean expressions.
+     * @return ExpressionData Conjunction that is safe only when every operand is safe.
+     */
+    private function conjunction(array $expressions): ExpressionData
+    {
+        return new ExpressionData(
+            SortEnum::Bool,
+            SmtBuilder::and(...array_map(static fn (ExpressionData $expression): string => $expression->term, $expressions)),
+            SmtBuilder::and(...array_map(static fn (ExpressionData $expression): string => $expression->safe, $expressions)),
+        );
+    }
+
+    /**
+     * Compiles one contract expression with its well-definedness condition.
      *
      * @param string $expression Contract expression in PHP syntax.
      * @param array<string, ExpressionData> $scope Variables visible to the contract.
-     * @return string Boolean SMT term.
+     * @return ExpressionData Boolean expression.
      * @throws UnsupportedException When the expression is unsupported or not Boolean.
      */
-    private function contract(string $expression, array $scope): string
+    private function contract(string $expression, array $scope): ExpressionData
     {
-        return $this->contractCompiler->compile($this->contracts->parse($expression), $scope)->requireSort(SortEnum::Bool)->term;
+        return $this->contractCompiler->compile($this->contracts->parse($expression), $scope)->requireSort(SortEnum::Bool);
     }
 
     /**
