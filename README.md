@@ -61,3 +61,7 @@ docker compose run --rm phpverify php bin/phpverify verify examples/reservation.
 ```
 
 Docker is used for development and testing only.
+
+## License
+
+[MIT](LICENSE)
