@@ -48,3 +48,16 @@ No analysis of callers, assignments, loops, arbitrary function calls, instance m
 ## Development
 
 `src/Analysis` models expressions and control flow; `FunctionVerifier` constructs verification obligations; `src/Solver` isolates solver integration. Tests require a real Z3 executable. Keep unsupported constructs explicit and add positive, negative and boundary tests for every semantic extension.
+
+## Docker development
+
+No local PHP, Composer or Z3 installation is required.
+
+```sh
+docker compose build
+docker compose run --rm phpverify composer install
+docker compose run --rm phpverify composer test
+docker compose run --rm phpverify php bin/phpverify verify examples/reservation.php
+```
+
+Docker is used for development and testing only.
