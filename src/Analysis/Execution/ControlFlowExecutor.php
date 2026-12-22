@@ -29,9 +29,9 @@ final class ControlFlowExecutor implements ExecutionContextInterface
 
     private ProofObligationCollector $obligations;
 
-    private SideEffectEvaluator $effects;
+    private ExplorationBudget $budget;
 
-    private int $steps = 0;
+    private SideEffectEvaluator $effects;
 
     /**
      * @param ExpressionCompiler $compiler Compiles program expressions.
@@ -48,7 +48,8 @@ final class ControlFlowExecutor implements ExecutionContextInterface
         private readonly SortEnum $returnSort,
     ) {
         $this->obligations = new ProofObligationCollector();
-        $this->effects = new SideEffectEvaluator($compiler->variables());
+        $this->budget = new ExplorationBudget($limits->maxSteps());
+        $this->effects = new SideEffectEvaluator($compiler, $this->budget);
     }
 
     /**
@@ -80,10 +81,6 @@ final class ControlFlowExecutor implements ExecutionContextInterface
     /** @inheritDoc */
     public function evaluate(Expr $expression, SymbolicStateData $state): ?ExpressionData
     {
-        if ($this->effects->hasUpdates($expression)) {
-            throw new UnsupportedException('Unsupported update in an expression evaluated without side effects.');
-        }
-
         try {
             return $this->compiler->compile($expression, $state->variables);
         } catch (UndefinedVariableException) {
@@ -134,7 +131,7 @@ final class ControlFlowExecutor implements ExecutionContextInterface
     {
         $next = [];
         foreach ($states as $state) {
-            $this->countStep();
+            $this->budget->spend();
             $next = [...$next, ...$this->handlerFor($statement)->execute($statement, $state, $this)];
         }
 
@@ -170,17 +167,5 @@ final class ControlFlowExecutor implements ExecutionContextInterface
         return new UnsupportedException($statement instanceof Stmt\Expression
             ? 'Unsupported expression statement: ' . $statement->expr->getType()
             : 'Unsupported statement: ' . $statement->getType());
-    }
-
-    /**
-     * Counts one statement execution against the step limit.
-     *
-     * @throws UnsupportedException When the limit is exceeded.
-     */
-    private function countStep(): void
-    {
-        if (++$this->steps > $this->limits->maxSteps()) {
-            throw new UnsupportedException('Control-flow exploration limit exceeded.');
-        }
     }
 }

@@ -15,6 +15,7 @@ use PHPVerify\Analysis\Execution\Handler\IfHandler;
 use PHPVerify\Analysis\Execution\Handler\NopHandler;
 use PHPVerify\Analysis\Execution\Handler\ReturnHandler;
 use PHPVerify\Analysis\Policy\AnalysisLimitsPolicy;
+use PHPVerify\Analysis\Policy\FunctionCallPolicy;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
 
 /**
@@ -54,6 +55,16 @@ class ExecutionEngine
     public function limits(): AnalysisLimitsPolicy
     {
         return $this->compiler->limits();
+    }
+
+    /**
+     * Returns the function call policy of the program compiler, the single authority for built-in function resolution.
+     *
+     * @return FunctionCallPolicy Policy used when compiling calls.
+     */
+    public function functions(): FunctionCallPolicy
+    {
+        return $this->compiler->functions();
     }
 
     /**

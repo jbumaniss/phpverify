@@ -4,15 +4,15 @@ declare(strict_types=1);
 
 namespace PHPVerify\Analysis\Compiler\Rule;
 
-use PhpParser\Node\Arg;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Expr\BinaryOp;
-use PhpParser\Node\Name;
+use PHPVerify\Analysis\Compiler\EvaluationOrderInterface;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Compiler\ExpressionRuleInterface;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
+use PHPVerify\Analysis\Policy\FunctionCallPolicy;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 
 /**
@@ -20,8 +20,13 @@ use PHPVerify\Analysis\Smt\SmtBuilder;
  *
  * Division by zero, an inexact `/` (a float in PHP) and an unrepresentable quotient are unsafe.
  */
-class IntegerDivisionRule implements ExpressionRuleInterface
+class IntegerDivisionRule implements ExpressionRuleInterface, EvaluationOrderInterface
 {
+    /**
+     * @param FunctionCallPolicy $functions Policy deciding which calls certainly invoke the global intdiv().
+     */
+    public function __construct(private readonly FunctionCallPolicy $functions = new FunctionCallPolicy()) {}
+
     /**
      * Accepts `/`, `%` and calls resolved to the global intdiv() with two positional arguments.
      *
@@ -31,6 +36,17 @@ class IntegerDivisionRule implements ExpressionRuleInterface
     public function supports(Expr $node): bool
     {
         return $node instanceof BinaryOp\Div || $node instanceof BinaryOp\Mod || $this->isIntdiv($node);
+    }
+
+    /**
+     * Lists the dividend and the divisor, dividend first.
+     *
+     * @param Expr $node Division node accepted by supports().
+     * @return list<Expr> Operands in evaluation order.
+     */
+    public function evaluationOrder(Expr $node): array
+    {
+        return $this->operands($node);
     }
 
     /**
@@ -92,7 +108,7 @@ class IntegerDivisionRule implements ExpressionRuleInterface
      * Returns the dividend and divisor expressions.
      *
      * @param Expr $node Division node accepted by supports().
-     * @return array{Expr, Expr} Dividend and divisor.
+     * @return list<Expr> Dividend and divisor.
      * @throws UnsupportedException When called with a node supports() rejects.
      */
     private function operands(Expr $node): array
@@ -105,19 +121,15 @@ class IntegerDivisionRule implements ExpressionRuleInterface
     }
 
     /**
-     * Tells whether a node calls the global intdiv(); unresolved or imported names may denote another function.
+     * Tells whether a node certainly calls the global intdiv() with two arguments.
      *
      * @param Expr $node PHP expression node.
      * @return bool True for intdiv() with exactly two plain positional arguments.
      */
     private function isIntdiv(Expr $node): bool
     {
-        if (!$node instanceof Expr\FuncCall || !$node->name instanceof Name\FullyQualified || $node->name->toLowerString() !== 'intdiv') {
-            return false;
-        }
-
-        $plain = array_filter($node->args, static fn ($arg): bool => $arg instanceof Arg && !$arg->unpack && !$arg->byRef && $arg->name === null);
-
-        return count($node->args) === 2 && count($plain) === 2;
+        return $node instanceof Expr\FuncCall
+            && $this->functions->globalFunction($node) === 'intdiv'
+            && count($node->args) === 2;
     }
 }

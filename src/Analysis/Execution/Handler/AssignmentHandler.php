@@ -5,10 +5,10 @@ declare(strict_types=1);
 namespace PHPVerify\Analysis\Execution\Handler;
 
 use PhpParser\Node\Stmt;
+use PHPVerify\Analysis\Compiler\Rule\UpdateValueRule;
 use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\ExecutionContextInterface;
-use PHPVerify\Analysis\Execution\SideEffectEvaluator;
 use PHPVerify\Analysis\Execution\StatementHandlerInterface;
 
 /**
@@ -24,7 +24,7 @@ class AssignmentHandler implements StatementHandlerInterface
      */
     public function supports(Stmt $statement): bool
     {
-        return $statement instanceof Stmt\Expression && SideEffectEvaluator::isUpdate($statement->expr);
+        return $statement instanceof Stmt\Expression && UpdateValueRule::isUpdate($statement->expr);
     }
 
     /**

@@ -14,11 +14,13 @@ use PHPVerify\Analysis\Compiler\Rule\IntegerLiteralRule;
 use PHPVerify\Analysis\Compiler\Rule\ShortCircuitRule;
 use PHPVerify\Analysis\Compiler\Rule\StrictEqualityRule;
 use PHPVerify\Analysis\Compiler\Rule\UnaryMinusRule;
+use PHPVerify\Analysis\Compiler\Rule\UpdateValueRule;
 use PHPVerify\Analysis\Compiler\Rule\VariableReadRule;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
-use PHPVerify\Analysis\Policy\VariablePolicy;
 use PHPVerify\Analysis\Policy\AnalysisLimitsPolicy;
+use PHPVerify\Analysis\Policy\FunctionCallPolicy;
+use PHPVerify\Analysis\Policy\VariablePolicy;
 use PHPVerify\Analysis\Semantics\BoundedIntegerSemantics;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
 
@@ -35,12 +37,14 @@ class ExpressionCompiler
      * @param VariablePolicy $variables Policy deciding which variable names are locals.
      * @param list<ExpressionRuleInterface>|null $rules Rules in priority order; null uses defaultRules().
      * @param AnalysisLimitsPolicy $limits Analysis limits; the single authority for expression size and exploration steps.
+     * @param FunctionCallPolicy $functions Policy deciding which global function a call certainly invokes.
      */
     public function __construct(
         private readonly IntegerSemanticsInterface $integers = new BoundedIntegerSemantics(),
         private readonly VariablePolicy $variables = new VariablePolicy(),
         ?array $rules = null,
         private readonly AnalysisLimitsPolicy $limits = new AnalysisLimitsPolicy(),
+        private readonly FunctionCallPolicy $functions = new FunctionCallPolicy(),
     ) {
         $this->rules = $rules ?? $this->defaultRules();
     }
@@ -93,6 +97,16 @@ class ExpressionCompiler
     }
 
     /**
+     * Returns the function call policy shared by rules recognising built-in functions.
+     *
+     * @return FunctionCallPolicy Global function resolution policy.
+     */
+    public function functions(): FunctionCallPolicy
+    {
+        return $this->functions;
+    }
+
+    /**
      * Lists the built-in rules; override to add or replace rules.
      *
      * @return list<ExpressionRuleInterface> Rules in priority order.
@@ -108,19 +122,20 @@ class ExpressionCompiler
             new ShortCircuitRule(),
             new StrictEqualityRule(),
             new ArithmeticRule(),
-            new IntegerDivisionRule(),
+            new IntegerDivisionRule($this->functions),
             new ComparisonRule(),
+            new UpdateValueRule(),
         ];
     }
 
     /**
-     * Finds the first rule supporting the node.
+     * Finds the first rule supporting the node, the rule that compiles it.
      *
      * @param Expr $node PHP expression node.
      * @return ExpressionRuleInterface Matching rule.
      * @throws UnsupportedException When no rule matches.
      */
-    private function ruleFor(Expr $node): ExpressionRuleInterface
+    public function ruleFor(Expr $node): ExpressionRuleInterface
     {
         foreach ($this->rules as $rule) {
             if ($rule->supports($node)) {

@@ -603,7 +603,7 @@ final class SourceVerifierTest extends TestCase
             function guarded(int $x, bool $flag): int { if ($flag && ++$x > 1) { return 1; } return 0; }
             PHP,
             VerificationStatus::Unknown,
-            'Unsupported update in a conditionally evaluated operand.',
+            'Unsupported update in Expr_BinaryOp_BooleanAnd',
         ];
 
         yield 'unsupported null-coalescing assignment' => [

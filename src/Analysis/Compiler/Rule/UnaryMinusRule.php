@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PHPVerify\Analysis\Compiler\Rule;
 
 use PhpParser\Node\Expr;
+use PHPVerify\Analysis\Compiler\EvaluationOrderInterface;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Compiler\ExpressionRuleInterface;
 use PHPVerify\Analysis\Data\ExpressionData;
@@ -14,7 +15,7 @@ use PHPVerify\Analysis\Smt\SmtBuilder;
 /**
  * Compiles integer negation.
  */
-class UnaryMinusRule implements ExpressionRuleInterface
+class UnaryMinusRule implements ExpressionRuleInterface, EvaluationOrderInterface
 {
     /**
      * Accepts unary minus nodes.
@@ -25,6 +26,17 @@ class UnaryMinusRule implements ExpressionRuleInterface
     public function supports(Expr $node): bool
     {
         return $node instanceof Expr\UnaryMinus;
+    }
+
+    /**
+     * Lists the negated operand.
+     *
+     * @param Expr $node Unary minus node.
+     * @return list<Expr> Operands in evaluation order.
+     */
+    public function evaluationOrder(Expr $node): array
+    {
+        return [$node->expr];
     }
 
     /**

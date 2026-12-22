@@ -42,11 +42,13 @@ interface ExecutionContextInterface
      * Evaluates an expression that may assign, increment or decrement variables, in PHP evaluation order.
      *
      * Integer safety of each update is recorded as an obligation and assumed on the returned state's path.
+     * Updates are supported only in operands whose rules declare them unconditionally evaluated
+     * (EvaluationOrderInterface); each update spends one exploration step.
      *
      * @param Expr $expression Expression to evaluate.
      * @param SymbolicStateData $state State before evaluation.
      * @return EvaluationData|null State after the updates and the expression's value, or null when the path reads an undefined variable.
-     * @throws UnsupportedException For an unsupported update or an expression whose value depends on operand fetch order.
+     * @throws UnsupportedException For an unsupported or order-dependent update, or when an analysis limit is exceeded.
      */
     public function evaluateWithEffects(Expr $expression, SymbolicStateData $state): ?EvaluationData;
 

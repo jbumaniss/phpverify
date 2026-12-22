@@ -6,12 +6,17 @@ namespace PHPVerify\Tests;
 
 use PhpParser\Node\Expr;
 use PhpParser\Node\Expr\BinaryOp;
+use PhpParser\Node\Expr\FuncCall;
 use PhpParser\Node\Stmt;
 use PhpParser\ParserFactory;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use PHPVerify\Analysis\Compiler\EvaluationOrderInterface;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Compiler\ExpressionRuleInterface;
+use PHPVerify\Analysis\Compiler\Rule\ArithmeticRule;
+use PHPVerify\Analysis\Compiler\Rule\IntegerLiteralRule;
+use PHPVerify\Analysis\Compiler\Rule\VariableReadRule;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Enum\SortEnum;
@@ -21,7 +26,9 @@ use PHPVerify\Analysis\Execution\ExecutionEngine;
 use PHPVerify\Analysis\Execution\Handler\ReturnHandler;
 use PHPVerify\Analysis\Execution\StatementHandlerInterface;
 use PHPVerify\Analysis\Policy\AnalysisLimitsPolicy;
+use PHPVerify\Analysis\Policy\FunctionCallPolicy;
 use PHPVerify\Analysis\Policy\IntegerModelPolicy;
+use PHPVerify\Analysis\Policy\VariablePolicy;
 use PHPVerify\Analysis\Semantics\BoundedIntegerSemantics;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\FunctionVerifier;
@@ -165,6 +172,142 @@ final class ExtensionPointTest extends TestCase
         self::assertSame(VerificationStatus::Verified, $this->verifyWith($source)->status);
         self::assertSame(VerificationStatus::Unknown, $limited->status);
         self::assertStringContainsString('Symbolic expression size limit exceeded.', $limited->message);
+    }
+
+    #[DataProvider('updateBudgets')]
+    public function testEachUpdateSpendsAnExplorationStep(int $steps, VerificationStatus $expected): void
+    {
+        $source = <<<'PHP'
+            <?php
+            #[\PHPVerify\Ensures('$result === 0')]
+            function chained(int $x): int { $a = $b = $c = 0; return $a; }
+            PHP;
+
+        $result = $this->verifyWith($source, $this->engineWithLimits(new AnalysisLimitsPolicy(steps: $steps)));
+
+        self::assertSame($expected, $result->status);
+        if ($expected === VerificationStatus::Unknown) {
+            self::assertStringContainsString('Control-flow exploration limit exceeded.', $result->message);
+        }
+    }
+
+    /**
+     * Two statements and three updates spend five steps.
+     *
+     * @return iterable<string, array{int, VerificationStatus}>
+     */
+    public static function updateBudgets(): iterable
+    {
+        yield 'exactly enough steps' => [5, VerificationStatus::Verified];
+        yield 'one step short' => [4, VerificationStatus::Unknown];
+    }
+
+    #[DataProvider('nodeBudgets')]
+    public function testStatementExpressionsAreBoundedByNodeLimit(string $body, int $nodes, VerificationStatus $expected): void
+    {
+        $source = "<?php #[\\PHPVerify\\Ensures('\$result === 0')] function bounded(int \$x): int { {$body} }";
+
+        $result = $this->verifyWith($source, $this->engineWithLimits(new AnalysisLimitsPolicy(expressionNodes: $nodes)));
+
+        self::assertSame($expected, $result->status);
+        if ($expected === VerificationStatus::Unknown) {
+            self::assertStringContainsString('Symbolic expression node limit exceeded.', $result->message);
+        }
+    }
+
+    /**
+     * `$a = $b = 0` has five nodes; `$x - $x` has three.
+     *
+     * @return iterable<string, array{string, int, VerificationStatus}>
+     */
+    public static function nodeBudgets(): iterable
+    {
+        yield 'chained assignment at the limit' => ['$a = $b = 0; return $a;', 5, VerificationStatus::Verified];
+        yield 'chained assignment over the limit' => ['$a = $b = 0; return $a;', 4, VerificationStatus::Unknown];
+        yield 'update-free return at the limit' => ['return $x - $x;', 3, VerificationStatus::Verified];
+        yield 'update-free return over the limit' => ['return $x - $x;', 2, VerificationStatus::Unknown];
+    }
+
+    public function testLongAssignmentChainCannotBypassStepLimit(): void
+    {
+        $chain = implode(' = ', array_map(static fn (int $i): string => "\$v{$i}", range(1, 20)));
+        $source = "<?php #[\\PHPVerify\\Ensures('\$result === 0')] function chained(int \$x): int { {$chain} = 0; return \$v1; }";
+
+        $limited = $this->verifyWith($source, $this->engineWithLimits(new AnalysisLimitsPolicy(steps: 10)));
+
+        self::assertSame(VerificationStatus::Verified, $this->verifyWith($source)->status);
+        self::assertSame(VerificationStatus::Unknown, $limited->status);
+        self::assertStringContainsString('Control-flow exploration limit exceeded.', $limited->message);
+    }
+
+    #[DataProvider('oversizedUpdateExpressions')]
+    public function testDefaultLimitsBoundOversizedUpdateExpressions(string $expression, string $message): void
+    {
+        $source = "<?php #[\\PHPVerify\\Ensures('true')] function large(int \$x): int { \$y = {$expression}; return 0; }";
+
+        $result = $this->verifyWith($source);
+
+        self::assertSame(VerificationStatus::Unknown, $result->status);
+        self::assertStringContainsString($message, $result->message);
+    }
+
+    /**
+     * Assigning a chain of n variables to `$y` has 2n + 3 nodes and spends n + 3 steps.
+     *
+     * @return iterable<string, array{string, string}>
+     */
+    public static function oversizedUpdateExpressions(): iterable
+    {
+        $variables = static fn (int $count): array => array_map(static fn (int $i): string => "\$v{$i}", range(1, $count));
+
+        yield 'chain over the step limit' => [implode(' = ', $variables(2046)) . ' = 0', 'Control-flow exploration limit exceeded.'];
+        yield 'chain over the node limit' => [implode(' = ', $variables(2047)) . ' = 0', 'Symbolic expression node limit exceeded.'];
+        yield 'sum of assignments over the node limit' => [implode(' + ', array_map(static fn (string $v): string => "({$v} = 1)", $variables(1100))), 'Symbolic expression node limit exceeded.'];
+    }
+
+    #[DataProvider('intdivUses')]
+    public function testFunctionCallPolicyGovernsProgramAndContracts(string $source): void
+    {
+        $untrusting = new class extends FunctionCallPolicy {
+            public function globalFunction(FuncCall $call): ?string
+            {
+                return null;
+            }
+        };
+        $engine = new ExecutionEngine(new ExpressionCompiler(functions: $untrusting));
+
+        self::assertSame(VerificationStatus::Verified, $this->verifyWith($source)->status);
+        self::assertSame(VerificationStatus::Unknown, $this->verifyWith($source, $engine)->status);
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function intdivUses(): iterable
+    {
+        yield 'program call' => ["<?php #[\\PHPVerify\\Requires('\$x >= 0')] #[\\PHPVerify\\Ensures('\$result * 2 <= \$x')] function halve(int \$x): int { return intdiv(\$x, 2); }"];
+        yield 'contract call' => ["<?php #[\\PHPVerify\\Ensures('\\\\intdiv(\$x, 1) === \$result')] function same(int \$x): int { return \$x; }"];
+    }
+
+    public function testOverriddenLimitMethodsBoundUpdates(): void
+    {
+        $limits = new class extends AnalysisLimitsPolicy {
+            public function maxSteps(): int
+            {
+                return 4;
+            }
+
+            public function maxExpressionNodes(): int
+            {
+                return 5;
+            }
+        };
+        $source = static fn (string $body): string => "<?php #[\\PHPVerify\\Ensures('\$result === 0')] function limited(int \$x): int { {$body} }";
+        $engine = $this->engineWithLimits($limits);
+
+        self::assertSame(VerificationStatus::Verified, $this->verifyWith($source('$a = $b = 0; return $a;'), $engine)->status);
+        self::assertStringContainsString('Control-flow exploration limit exceeded.', $this->verifyWith($source('$a = 0; $b = $a; return $b;'), $engine)->message);
+        self::assertStringContainsString('Symbolic expression node limit exceeded.', $this->verifyWith($source('$a = $b = 0 - 0; return $a;'), $engine)->message);
     }
 
     /**
@@ -355,6 +498,61 @@ final class ExtensionPointTest extends TestCase
         yield 'modulo of the minimum by minus one' => ['return $x % -1;', '$x === -128', VerificationStatus::Verified];
     }
 
+    #[DataProvider('updatesInsideUndeclaredRule')]
+    public function testUpdatesInsideRulesWithoutDeclaredEvaluationOrderAreUnknown(string $body): void
+    {
+        $source = "<?php #[\\PHPVerify\\Requires('\$x < 1000')] #[\\PHPVerify\\Ensures('\$result === \$x + 1')] "
+            . "function selected(int \$x, bool \$flag): int { {$body} }";
+
+        $result = $this->verifyWith($source, $this->engineWithRules(append: [new BooleanMatchRule()]));
+
+        self::assertSame(VerificationStatus::Unknown, $result->status);
+        self::assertStringContainsString('Unsupported update in Expr_Match', $result->message);
+    }
+
+    public static function updatesInsideUndeclaredRule(): iterable
+    {
+        yield 'update in an unselected arm' => ['$y = match ($flag) { true => $x++, default => 0 }; return $x;'];
+        yield 'update in the subject' => ['$y = match ($x++ > 0) { true => 1, default => 0 }; return $x;'];
+        yield 'update in a returned match' => ['return match ($flag) { true => ++$x, default => 0 };'];
+    }
+
+    public function testRuleDeclaringEvaluationOrderSupportsUpdatesInDeclaredOperands(): void
+    {
+        $function = static fn (string $body): string => "<?php #[\\PHPVerify\\Requires('\$x < 1000')] #[\\PHPVerify\\Ensures('\$result === \$x + 1')] "
+            . "function selected(int \$x, bool \$flag): int { {$body} }";
+        $engine = $this->engineWithRules(append: [new SubjectFirstMatchRule()]);
+
+        $subject = $this->verifyWith($function('$y = match ($x++ > 0) { true => 1, default => 0 }; return $x;'), $engine);
+        $arm = $this->verifyWith($function('$y = match ($flag) { true => $x++, default => 0 }; return $x;'), $engine);
+
+        self::assertSame(VerificationStatus::Verified, $subject->status);
+        self::assertSame(VerificationStatus::Unknown, $arm->status);
+        self::assertStringContainsString('Unsupported update in Expr_Match', $arm->message);
+    }
+
+    public function testCompleteRuleListWithoutUpdateRuleKeepsUpdateStatements(): void
+    {
+        $rules = [new IntegerLiteralRule(), new VariableReadRule(new VariablePolicy()), new ArithmeticRule()];
+        $engine = new ExecutionEngine(new ExpressionCompiler(rules: $rules));
+        $function = static fn (string $body): string => "<?php #[\\PHPVerify\\Requires('\$x < 1000')] #[\\PHPVerify\\Ensures('\$result === \$x + 1')] function next(int \$x): int { {$body} }";
+
+        self::assertSame(VerificationStatus::Verified, $this->verifyWith($function('$y = $x; $y++; return $y;'), $engine)->status);
+        self::assertStringContainsString('Unsupported expression: Expr_PreInc', $this->verifyWith($function('return ++$x + 0;'), $engine)->message);
+    }
+
+    public function testConditionalRuleWithoutUpdatesStillCompiles(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            #[\PHPVerify\Requires('$x < 1000')]
+            #[\PHPVerify\Ensures('($flag && $result === $x + 1) || (!$flag && $result === $x)')]
+            function selected(int $x, bool $flag): int { return match ($flag) { true => $x + 1, default => $x }; }
+            PHP;
+
+        self::assertSame(VerificationStatus::Verified, $this->verifyWith($source, $this->engineWithRules(append: [new BooleanMatchRule()]))->status);
+    }
+
     public function testSideEffectFreeEvaluationRejectsUpdates(): void
     {
         $source = <<<'PHP'
@@ -366,7 +564,7 @@ final class ExtensionPointTest extends TestCase
         $result = $this->verifyWith($source, $this->engineWith(append: [new EchoEvaluatingHandler()]));
 
         self::assertSame(VerificationStatus::Unknown, $result->status);
-        self::assertStringContainsString('Unsupported update in an expression evaluated without side effects.', $result->message);
+        self::assertStringContainsString('Unsupported update in an expression evaluated without side effects: Expr_PostInc', $result->message);
     }
 
     public function testCustomHandlerCanEvaluateUpdates(): void
@@ -597,5 +795,40 @@ final class PrintEvaluatingHandler implements StatementHandlerInterface
             : null;
 
         return $evaluation === null ? [] : [$evaluation->state->withPath($context->obligations()->assumeSafe($evaluation->state->path, $evaluation->value))];
+    }
+}
+
+/**
+ * Test rule compiling a two-arm match on a Boolean subject, whose arms PHP evaluates conditionally.
+ */
+class BooleanMatchRule implements ExpressionRuleInterface
+{
+    public function supports(Expr $node): bool
+    {
+        return $node instanceof Expr\Match_ && count($node->arms) === 2;
+    }
+
+    public function compile(Expr $node, array $variables, ExpressionCompiler $compiler): ExpressionData
+    {
+        $subject = $compiler->compile($node->cond, $variables)->requireSort(SortEnum::Bool);
+        $selected = $compiler->compile($node->arms[0]->body, $variables);
+        $other = $compiler->compile($node->arms[1]->body, $variables)->requireSort($selected->sort);
+
+        return new ExpressionData(
+            $selected->sort,
+            SmtBuilder::apply('ite', $subject->term, $selected->term, $other->term),
+            SmtBuilder::and($subject->safe, SmtBuilder::apply('ite', $subject->term, $selected->safe, $other->safe)),
+        );
+    }
+}
+
+/**
+ * Test rule that also declares the match subject, the only operand PHP always evaluates.
+ */
+final class SubjectFirstMatchRule extends BooleanMatchRule implements EvaluationOrderInterface
+{
+    public function evaluationOrder(Expr $node): array
+    {
+        return [$node->cond];
     }
 }
