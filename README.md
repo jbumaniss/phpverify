@@ -2,6 +2,10 @@
 
 Experimental, framework-independent verification of PHP functions against explicit contracts. PHPVerify parses source without executing it and checks symbolic execution paths with Z3.
 
+## Release status
+
+The current release line is **0.1**, an experimental release of the symbolic verification engine. It verifies the [supported subset](#supported-subset) only and has not been independently validated; do not use it as the only evidence of correctness in production. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+
 ## Requirements
 
 - 64-bit PHP 8.3+
@@ -13,6 +17,17 @@ composer install
 php bin/phpverify verify examples/reservation.php
 composer test
 ```
+
+## Installation
+
+The package is not yet published on Packagist. Install a tagged release from GitHub through a VCS repository:
+
+```sh
+composer config repositories.phpverify vcs https://github.com/jbumaniss/phpverify
+composer require --dev jbumaniss/phpverify:^0.1
+```
+
+Before 1.0, `^0.1` accepts patch releases of 0.1 only; a new minor release must be required explicitly.
 
 ## Contracts
 
@@ -97,6 +112,50 @@ docker compose run --rm phpverify php bin/phpverify verify examples/reservation.
 ```
 
 Docker is used for development and testing only.
+
+## Versioning and compatibility
+
+PHPVerify follows [Semantic Versioning](https://semver.org/). Annotated Git tags (`vX.Y.Z`) are the only version authority; `composer.json` and the source contain no version. Published versions are never changed.
+
+Before 1.0:
+
+- **Patch** releases contain backward-compatible bug fixes.
+- **Minor** releases contain new functionality, deprecations and necessary breaking changes.
+
+From 1.0:
+
+- **Patch** releases contain backward-compatible bug fixes.
+- **Minor** releases contain backward-compatible functionality and deprecations.
+- **Major** releases contain breaking API changes and removal of deprecated functionality.
+
+Compatibility is preserved wherever practical, even before 1.0. Breaking changes and deprecations are listed in the changelog with a migration path. The following are treated as public and compatibility-relevant:
+
+- the `Requires` and `Ensures` attributes and the meaning of contract expressions;
+- `SourceVerifier`, `FunctionVerifier`, `VerificationResult` and `VerificationStatus`;
+- the extension points listed under [Extending](#extending), including their interfaces, constructor arguments and overridable default methods;
+- verification semantics: which constructs are supported and which results they give;
+- the `phpverify` command's arguments, the `PHPVERIFY_Z3` variable and exit statuses.
+
+Verification soundness takes priority over compatibility. If a supported construct was verified unsoundly, the fix is released even when it changes a verified result to unknown or disproved, and the changelog states the impact. Result messages and the human-readable command output are not a stable machine-readable format.
+
+The release procedure is described in [RELEASING.md](RELEASING.md).
+
+## Roadmap
+
+Provisional milestones, not release commitments. Actual versions follow the changes made.
+
+| Version | Scope |
+| --- | --- |
+| 0.1.0 | Current symbolic verification engine |
+| 0.2.0 | Extended operators and arithmetic |
+| 0.3.0 | Function calls and contract composition |
+| 0.4.0 | Loops, invariants and termination |
+| 0.5.0 | Arrays, strings and collections |
+| 0.6.0 | Objects and instance methods |
+| 0.7.0 | Laravel and Symfony integrations |
+| 0.8.0 | Automated test generation |
+| 0.9.0 | Application state and UI model verification |
+| 1.0.0 | Stable, independently validated public API |
 
 ## License
 
