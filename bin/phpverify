@@ -11,7 +11,7 @@ require $GLOBALS['_composer_autoload_path'] ?? __DIR__ . '/../vendor/autoload.ph
 
 if (($argv[1] ?? null) !== 'verify' || count($argv) < 3) {
     fwrite(STDERR, "Usage: phpverify verify <file-or-directory> [...]\n");
-    exit(2);
+    exit(VerificationStatus::Unknown->exitCode());
 }
 
 $verifier = new SourceVerifier(new Z3Solver(getenv('PHPVERIFY_Z3') ?: 'z3'));
@@ -31,7 +31,7 @@ foreach (array_slice($argv, 2) as $path) {
         }
     } else {
         fwrite(STDERR, "Unknown path: $path\n");
-        $exit = 2;
+        $exit = VerificationStatus::Unknown->exitCode();
     }
 }
 
@@ -48,21 +48,17 @@ foreach (array_unique($files) as $file) {
             if ($result->counterexample !== null) {
                 printf("  %s\n", $result->counterexample);
             }
-            $exit = max($exit, match ($result->status) {
-                VerificationStatus::Verified => 0,
-                VerificationStatus::Disproved => 1,
-                VerificationStatus::Unknown => 2,
-            });
+            $exit = max($exit, $result->status->exitCode());
         }
     } catch (Throwable $exception) {
         fwrite(STDERR, "$file: {$exception->getMessage()}\n");
-        $exit = 2;
+        $exit = VerificationStatus::Unknown->exitCode();
     }
 }
 
 if ($total === 0) {
     fwrite(STDERR, "No annotated functions or methods found.\n");
-    $exit = 2;
+    $exit = VerificationStatus::Unknown->exitCode();
 }
 
 exit($exit);

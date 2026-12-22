@@ -1,0 +1,55 @@
+<?php
+
+declare(strict_types=1);
+
+namespace PHPVerify\Analysis\Execution\Handler;
+
+use PhpParser\Node\Stmt;
+use PHPVerify\Analysis\Data\SymbolicStateData;
+use PHPVerify\Analysis\Enum\SortEnum;
+use PHPVerify\Analysis\Execution\ExecutionContextInterface;
+use PHPVerify\Analysis\Execution\StatementHandlerInterface;
+use PHPVerify\Analysis\Smt\SmtBuilder;
+
+/**
+ * Executes if/elseif/else, giving each branch its own copy of the variable state.
+ */
+class IfHandler implements StatementHandlerInterface
+{
+    /**
+     * Accepts if statements.
+     *
+     * @param Stmt $statement PHP statement node.
+     * @return bool True for if statements.
+     */
+    public function supports(Stmt $statement): bool
+    {
+        return $statement instanceof Stmt\If_;
+    }
+
+    /**
+     * Executes each branch under its condition and the negation of earlier conditions.
+     *
+     * @param Stmt $statement If statement.
+     * @param SymbolicStateData $state State before the first condition.
+     * @param ExecutionContextInterface $context Context for evaluation and nested statements.
+     * @return list<SymbolicStateData> States leaving all branches without returning.
+     */
+    public function execute(Stmt $statement, SymbolicStateData $state, ExecutionContextInterface $context): array
+    {
+        $states = [];
+        $remaining = $state;
+        foreach ([$statement, ...$statement->elseifs] as $branch) {
+            $condition = $context->evaluate($branch->cond, $remaining)?->requireSort(SortEnum::Bool);
+            if ($condition === null) {
+                return $states;
+            }
+
+            $remaining = $remaining->withPath($context->obligations()->assumeSafe($remaining->path, $condition));
+            $states = [...$states, ...$context->walk($branch->stmts, [$remaining->assuming($condition->term)])];
+            $remaining = $remaining->assuming(SmtBuilder::not($condition->term));
+        }
+
+        return [...$states, ...$context->walk($statement->else?->stmts ?? [], [$remaining])];
+    }
+}
