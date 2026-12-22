@@ -6,7 +6,6 @@ namespace PHPVerify\Analysis\Execution\Handler;
 
 use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
-use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\ExecutionContextInterface;
@@ -51,8 +50,6 @@ class AssignmentHandler implements StatementHandlerInterface
             return [];
         }
 
-        $this->assertWithinSize($value, $context);
-
         return [$state
             ->withPath($context->obligations()->assumeSafe($state->path, $value))
             ->withVariable($this->target($assignment), $value->withoutSafety())];
@@ -86,19 +83,5 @@ class AssignmentHandler implements StatementHandlerInterface
         return is_string($name) && $this->policy->isLocal($name)
             ? $name
             : throw new UnsupportedException('Only assignments to local variables are supported.');
-    }
-
-    /**
-     * Rejects values whose symbolic term exceeds the configured size limit.
-     *
-     * @param ExpressionData $value Assigned value.
-     * @param ExecutionContextInterface $context Context providing the limits.
-     * @throws UnsupportedException When the term is too large.
-     */
-    private function assertWithinSize(ExpressionData $value, ExecutionContextInterface $context): void
-    {
-        if (strlen($value->term) > $context->limits()->maxTermLength()) {
-            throw new UnsupportedException('Symbolic expression size limit exceeded.');
-        }
     }
 }

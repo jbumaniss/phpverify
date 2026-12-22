@@ -26,6 +26,17 @@ final readonly class MathematicalIntegerSemantics implements IntegerSemanticsInt
     }
 
     /**
+     * Accepts every constant; mathematical integers have no range.
+     *
+     * @param int $value Constant value.
+     * @return ExpressionData Safe integer expression.
+     */
+    public function constant(int $value): ExpressionData
+    {
+        return new ExpressionData(SortEnum::Int, SmtBuilder::integer($value));
+    }
+
+    /**
      * Leaves values unconstrained; mathematical integers have no range.
      *
      * @param SortEnum $sort Sort of the value.

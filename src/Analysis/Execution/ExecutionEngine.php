@@ -26,13 +26,11 @@ class ExecutionEngine
     private readonly array $handlers;
 
     /**
-     * @param ExpressionCompiler $compiler Compiles program expressions.
-     * @param AnalysisLimitsPolicy $limits Exploration limits.
+     * @param ExpressionCompiler $compiler Compiles program expressions and owns the integer semantics and limits.
      * @param list<StatementHandlerInterface>|null $handlers Handlers in priority order; null uses defaultHandlers().
      */
     public function __construct(
         private readonly ExpressionCompiler $compiler = new ExpressionCompiler(),
-        private readonly AnalysisLimitsPolicy $limits = new AnalysisLimitsPolicy(),
         ?array $handlers = null,
     ) {
         $this->handlers = $handlers ?? $this->defaultHandlers();
@@ -49,6 +47,16 @@ class ExecutionEngine
     }
 
     /**
+     * Returns the analysis limits of the program compiler, the single authority for steps and expression size.
+     *
+     * @return AnalysisLimitsPolicy Limits used when exploring and compiling.
+     */
+    public function limits(): AnalysisLimitsPolicy
+    {
+        return $this->compiler->limits();
+    }
+
+    /**
      * Explores a function body.
      *
      * @param list<Stmt> $statements Function body.
@@ -59,7 +67,7 @@ class ExecutionEngine
      */
     public function analyse(array $statements, array $parameters, SortEnum $returnSort): ExecutionResultData
     {
-        return (new ControlFlowExecutor($this->compiler, $this->handlers, $this->limits, $parameters, $returnSort))
+        return (new ControlFlowExecutor($this->compiler, $this->handlers, $this->limits(), $parameters, $returnSort))
             ->analyse($statements);
     }
 

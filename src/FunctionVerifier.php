@@ -59,7 +59,7 @@ readonly class FunctionVerifier
         $this->signatures = $signatures ?? new SignatureReader();
         $this->contracts = $contracts ?? new ContractReader($parser);
         $this->engine = $engine ?? new ExecutionEngine();
-        $this->contractCompiler = $contractCompiler ?? new ExpressionCompiler(new MathematicalIntegerSemantics());
+        $this->contractCompiler = $contractCompiler ?? new ExpressionCompiler(new MathematicalIntegerSemantics(), limits: $this->engine->limits());
         $this->obligations = $obligations ?? new ObligationChecker($solver);
     }
 

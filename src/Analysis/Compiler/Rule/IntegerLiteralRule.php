@@ -9,11 +9,9 @@ use PhpParser\Node\Scalar\Int_;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Compiler\ExpressionRuleInterface;
 use PHPVerify\Analysis\Data\ExpressionData;
-use PHPVerify\Analysis\Enum\SortEnum;
-use PHPVerify\Analysis\Smt\SmtBuilder;
 
 /**
- * Compiles integer literals.
+ * Compiles integer literals through the compiler's integer semantics.
  */
 class IntegerLiteralRule implements ExpressionRuleInterface
 {
@@ -29,15 +27,15 @@ class IntegerLiteralRule implements ExpressionRuleInterface
     }
 
     /**
-     * Compiles the literal to an SMT numeral.
+     * Compiles the literal to an SMT numeral that must be representable.
      *
      * @param Expr $node Integer literal node.
      * @param array<string, ExpressionData> $variables Unused variable scope.
-     * @param ExpressionCompiler $compiler Unused compiler.
-     * @return ExpressionData Integer constant.
+     * @param ExpressionCompiler $compiler Compiler providing the integer semantics.
+     * @return ExpressionData Integer constant; unsafe when outside the integer model.
      */
     public function compile(Expr $node, array $variables, ExpressionCompiler $compiler): ExpressionData
     {
-        return new ExpressionData(SortEnum::Int, SmtBuilder::integer($node->value));
+        return $compiler->integers()->constant($node->value);
     }
 }

@@ -49,7 +49,7 @@ Unsupported syntax, reachable overflow, uninitialized reads or fallthrough, cont
 
 ## Limits
 
-Exploration is bounded to 2048 statement executions across all paths and to 64 KiB per symbolic expression; deeply branching or self-amplifying assignment chains therefore produce **unknown**. No analysis of callers, loops, arbitrary function calls, arrays, objects, references, instance methods, database state, side effects, dynamic typing, floats or framework internals. A verified result applies only to the specified properties, typed inputs and supported model; it does not establish requirements correctness or compiler/runtime correctness. This initial implementation requires independent validation before production use.
+Exploration is bounded to 2048 statement executions across all paths and to 64 KiB per compiled expression (its term plus its safety condition, checked for every sub-expression of program code and contracts); deeply branching, self-amplifying or very long arithmetic expressions therefore produce **unknown**. No analysis of callers, loops, arbitrary function calls, arrays, objects, references, instance methods, database state, side effects, dynamic typing, floats or framework internals. A verified result applies only to the specified properties, typed inputs and supported model; it does not establish requirements correctness or compiler/runtime correctness. This initial implementation requires independent validation before production use.
 
 ## Development
 
@@ -75,9 +75,9 @@ Defaults are methods, not constants, and every collaborator is passed into its c
 
 - **New statement:** implement `StatementHandlerInterface` and add it by overriding `ExecutionEngine::defaultHandlers()`, or pass a handler list to the constructor.
 - **New expression:** implement `ExpressionRuleInterface` and add it through `ExpressionCompiler::defaultRules()` or the constructor. Binary integer operators can extend `AbstractIntegerBinaryRule` and override `operators()`.
-- **Integer width:** override `IntegerModelPolicy::minimum()` and `maximum()` and pass the policy to the `BoundedIntegerSemantics` of the program `ExpressionCompiler`. The engine's program semantics are the single authority: they bound arithmetic results and also constrain parameter values, so the two cannot disagree.
+- **Integer width:** override `IntegerModelPolicy::minimum()` and `maximum()` and pass the policy to the `BoundedIntegerSemantics` of the program `ExpressionCompiler`. The engine's program semantics are the single authority: they bound arithmetic results, integer literals and parameter values, so these cannot disagree. As in PHP, a negative literal is a negated positive one, so `-128` is outside a signed 8-bit model just as `-9223372036854775808` is not an `int` literal in 64-bit PHP.
 - **Contract semantics:** pass a different `ExpressionCompiler` as `FunctionVerifier`'s contract compiler. A contract expression's safety condition is checked: if a precondition may be undefined for some typed input, or a postcondition may be undefined on some return path, the result is `unknown` (`Cannot establish contract well-definedness.`). With the default mathematical semantics, the built-in contract expressions are always well-defined.
-- **Limits:** construct `AnalysisLimitsPolicy` with other values, or override `maxSteps()` and `maxTermLength()`.
+- **Limits:** construct `AnalysisLimitsPolicy` with other values, or override `maxSteps()`, `maxTermLength()` or `allowsExpression()`, and pass it to the program `ExpressionCompiler` (`limits:`). That compiler is the single authority: the engine takes its step limit from it, and the default contract compiler shares it. A custom contract compiler uses the limits it is constructed with.
 - **Types and names:** override `TypeMapper::sorts()`, `VariablePolicy::nonLocal()` or the `SymbolNamingPolicy` methods.
 - **Solver:** implement `Solver`, or extend `Z3Solver` and override `command()`, `script()` or the timeout bounds.
 - **Wiring:** pass replacements into `FunctionVerifier` and `SourceVerifier`; omitted arguments use the defaults.
