@@ -28,6 +28,8 @@ use PHPVerify\Analysis\Execution\Handler\ReturnHandler;
 use PHPVerify\Analysis\Execution\StatementHandlerInterface;
 use PHPVerify\Analysis\Policy\AnalysisLimitsPolicy;
 use PHPVerify\Analysis\Policy\FunctionCallPolicy;
+use PHPVerify\Analysis\Compiler\Builtin\BuiltinFunctionInterface;
+use PHPVerify\Analysis\Compiler\Builtin\BuiltinFunctionRegistry;
 use PHPVerify\Analysis\Policy\IntegerModelPolicy;
 use PHPVerify\Analysis\Policy\VariablePolicy;
 use PHPVerify\Analysis\Semantics\BoundedIntegerSemantics;
@@ -291,6 +293,65 @@ final class ExtensionPointTest extends TestCase
         yield 'contract call' => ["<?php #[\\PHPVerify\\Ensures('\\\\intdiv(\$x, 1) === \$result')] function same(int \$x): int { return \$x; }"];
     }
 
+    #[DataProvider('intdivUses')]
+    public function testBuiltinRegistryGovernsProgramAndContracts(string $source): void
+    {
+        $engine = new ExecutionEngine(new ExpressionCompiler(builtins: new BuiltinFunctionRegistry([])));
+
+        self::assertSame(VerificationStatus::Unknown, $this->verifyWith($source, $engine)->status);
+    }
+
+    public function testRegisteredBuiltinIsUsableInProgramAndContracts(): void
+    {
+        $source = "<?php #[\\PHPVerify\\Requires('\$x >= 0 && \$x < 1000')] #[\\PHPVerify\\Ensures('\$result === \\\\twice(\$x)')] function same(int \$x): int { return twice(\$x); }";
+        $twice = new class implements BuiltinFunctionInterface {
+            public function name(): string
+            {
+                return 'twice';
+            }
+
+            public function accepts(int $arguments): bool
+            {
+                return $arguments === 1;
+            }
+
+            public function compile(array $arguments, ExpressionCompiler $compiler): ExpressionData
+            {
+                return $compiler->integers()->arithmetic(SmtBuilder::apply('*', '2', $arguments[0]->term), $arguments[0]->safe);
+            }
+        };
+        $engine = new ExecutionEngine(new ExpressionCompiler(builtins: new BuiltinFunctionRegistry([$twice])));
+
+        self::assertSame(VerificationStatus::Unknown, $this->verifyWith($source)->status);
+        self::assertSame(VerificationStatus::Verified, $this->verifyWith($source, $engine)->status);
+    }
+
+    public function testFunctionCallPolicyGovernsCallsOfDeclaredFunctions(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            #[\PHPVerify\Ensures('$result === $x')]
+            function identity(int $x): int { return $x; }
+            #[\PHPVerify\Ensures('$result === $y')]
+            function caller(int $y): int { return identity($y); }
+            PHP;
+        $untrusting = new class extends FunctionCallPolicy {
+            public function declaredFunction(FuncCall $call): ?string
+            {
+                return null;
+            }
+        };
+        $verify = static function (?ExecutionEngine $engine) use ($source): VerificationStatus {
+            $parser = (new ParserFactory())->createForHostVersion();
+            $solver = new Z3Solver(getenv('PHPVERIFY_Z3') ?: 'z3');
+
+            return (new SourceVerifier($solver, $parser, new FunctionVerifier($parser, $solver, engine: $engine)))->verify($source)[1]->status;
+        };
+
+        self::assertSame(VerificationStatus::Verified, $verify(null));
+        self::assertSame(VerificationStatus::Unknown, $verify(new ExecutionEngine(new ExpressionCompiler(functions: $untrusting))));
+    }
+
     public function testOverriddenLimitMethodsBoundUpdates(): void
     {
         $limits = new class extends AnalysisLimitsPolicy {
@@ -361,7 +422,22 @@ final class ExtensionPointTest extends TestCase
         self::assertSame(VerificationStatus::Verified, $this->verifyWith($source, $engine)->status);
     }
 
-    public function testAppendedHandlerReachesUnclaimedExpressionStatements(): void
+    public function testAppendedHandlerReachesUnclaimedStatements(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            #[\PHPVerify\Ensures('$result === $x')]
+            function traced(int $x): int { echo $x; return $x; }
+            PHP;
+
+        $default = $this->verifyWith($source);
+
+        self::assertSame(VerificationStatus::Unknown, $default->status);
+        self::assertStringContainsString('Unsupported statement: Stmt_Echo', $default->message);
+        self::assertSame(VerificationStatus::Verified, $this->verifyWith($source, $this->engineWith(append: [new EchoIgnoringHandler()]))->status);
+    }
+
+    public function testPrependedHandlerOverridesCallStatements(): void
     {
         $source = <<<'PHP'
             <?php
@@ -372,8 +448,8 @@ final class ExtensionPointTest extends TestCase
         $default = $this->verifyWith($source);
 
         self::assertSame(VerificationStatus::Unknown, $default->status);
-        self::assertStringContainsString('Unsupported expression statement: Expr_FuncCall', $default->message);
-        self::assertSame(VerificationStatus::Verified, $this->verifyWith($source, $this->engineWith(append: [new CallIgnoringHandler()]))->status);
+        self::assertStringContainsString('Unsupported call to trace()', $default->message);
+        self::assertSame(VerificationStatus::Verified, $this->verifyWith($source, $this->engineWith(prepend: [new CallIgnoringHandler()]))->status);
     }
 
     public function testFirstSupportingHandlerWins(): void
@@ -509,7 +585,7 @@ final class ExtensionPointTest extends TestCase
         $result = $this->verifyWith($source, $this->engineWithRules(append: [new BooleanMatchRule()]));
 
         self::assertSame(VerificationStatus::Unknown, $result->status);
-        self::assertStringContainsString('Unsupported update in Expr_Match', $result->message);
+        self::assertStringContainsString('Unsupported update or call in Expr_Match', $result->message);
     }
 
     public static function updatesInsideUndeclaredRule(): iterable
@@ -530,7 +606,7 @@ final class ExtensionPointTest extends TestCase
 
         self::assertSame(VerificationStatus::Verified, $subject->status);
         self::assertSame(VerificationStatus::Unknown, $arm->status);
-        self::assertStringContainsString('Unsupported update in Expr_Match', $arm->message);
+        self::assertStringContainsString('Unsupported update or call in Expr_Match', $arm->message);
     }
 
     public function testCompleteRuleListWithoutUpdateRuleKeepsUpdateStatements(): void

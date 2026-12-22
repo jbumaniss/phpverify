@@ -1,0 +1,22 @@
+<?php
+
+declare(strict_types=1);
+
+namespace PHPVerify\Analysis\Data;
+
+/**
+ * One evaluation of a call, abstracted by the callee's contract.
+ */
+final readonly class CallInstanceData
+{
+    /**
+     * @param string $precondition Boolean SMT condition the caller must establish before the call.
+     * @param ExpressionData $result Value of the call, a fresh solver constant.
+     * @param string $assumption Boolean SMT condition that holds for the result once the precondition holds.
+     */
+    public function __construct(
+        public string $precondition,
+        public ExpressionData $result,
+        public string $assumption,
+    ) {}
+}

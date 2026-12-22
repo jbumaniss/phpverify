@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PHPVerify;
 
 use PhpParser\Error;
+use PhpParser\Node;
 use PhpParser\Node\Stmt;
 use PhpParser\Parser;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
@@ -24,8 +25,11 @@ use PHPVerify\Contract\SignatureReader;
 use PHPVerify\Solver\Solver;
 use PHPVerify\Solver\SolverResult;
 use PHPVerify\Solver\SolverStatus;
+use PHPVerify\Verification\ContractCallResolver;
 use PHPVerify\Verification\Data\ObligationViolationData;
+use PHPVerify\Verification\DeclarationRegistry;
 use PHPVerify\Verification\ObligationChecker;
+use PHPVerify\Verification\VerificationScope;
 
 /**
  * Verifies one annotated function against its contracts; every collaborator is replaceable.
@@ -63,6 +67,7 @@ readonly class FunctionVerifier
             new MathematicalIntegerSemantics(),
             limits: $this->engine->limits(),
             functions: $this->engine->functions(),
+            builtins: $this->engine->builtins(),
         );
         $this->obligations = $obligations ?? new ObligationChecker($solver);
     }
@@ -79,15 +84,29 @@ readonly class FunctionVerifier
     }
 
     /**
+     * Creates the scope in which the declarations of one source may call each other.
+     *
+     * @param list<Node> $nodes Name-resolved top-level nodes of the source.
+     * @return VerificationScope Scope without results, resolving calls with the engine's function call policy.
+     */
+    public function scope(array $nodes): VerificationScope
+    {
+        return new VerificationScope(new DeclarationRegistry($nodes, $this->engine->functions()));
+    }
+
+    /**
      * Verifies the function, reporting unsupported input as unknown.
      *
+     * Calls are supported only with a scope, and only of callees whose verified result the scope records.
+     *
      * @param Stmt\Function_|Stmt\ClassMethod $function Annotated function declaration.
+     * @param VerificationScope|null $scope Source declarations and verified callees; null makes calls of functions and static methods unknown.
      * @return VerificationResult Verification outcome.
      */
-    public function verify(Stmt\Function_|Stmt\ClassMethod $function): VerificationResult
+    public function verify(Stmt\Function_|Stmt\ClassMethod $function, ?VerificationScope $scope = null): VerificationResult
     {
         try {
-            return $this->verifySupported($function);
+            return $this->verifySupported($function, $scope);
         } catch (UnsupportedException | Error $exception) {
             return $this->result($function, VerificationStatus::Unknown, $exception->getMessage());
         }
@@ -97,18 +116,22 @@ readonly class FunctionVerifier
      * Runs the verification pipeline on a function assumed to be supported.
      *
      * @param Stmt\Function_|Stmt\ClassMethod $function Annotated function declaration.
+     * @param VerificationScope|null $scope Source declarations and verified callees, or null.
      * @return VerificationResult Verification outcome.
      * @throws UnsupportedException When any stage leaves the supported subset.
      */
-    protected function verifySupported(Stmt\Function_|Stmt\ClassMethod $function): VerificationResult
+    protected function verifySupported(Stmt\Function_|Stmt\ClassMethod $function, ?VerificationScope $scope = null): VerificationResult
     {
         $signature = $this->signatures->read($function, $this->engine->integers());
         $contracts = $this->contracts->read($function);
         $precondition = $this->precondition($signature, $contracts);
-        $execution = $this->engine->analyse($function->stmts ?? [], $signature->parameters, $signature->returnSort);
+        $calls = $scope === null ? null : $this->callResolver($scope, $function);
+        $execution = $this->engine->analyse($function->stmts ?? [], $signature->parameters, $signature->returnSort, $calls);
         $ensured = $this->ensured($signature, $contracts, $execution);
         $this->recordContractDefinedness($execution, $ensured);
-        $violation = $this->obligations->firstViolation($signature->symbols, $precondition, $execution->obligations);
+        $callResults = $calls?->symbols() ?? [];
+        $symbols = [...$signature->symbols, ...$callResults];
+        $violation = $this->obligations->firstViolation($symbols, $precondition, $execution->obligations);
 
         if ($violation !== null) {
             return $this->violationResult($function, $violation);
@@ -116,7 +139,19 @@ readonly class FunctionVerifier
 
         $postconditions = $this->postconditionViolations($execution, $ensured);
 
-        return $this->outcome($function, $this->solver->check($signature->symbols, SmtBuilder::and($precondition, $postconditions)));
+        return $this->outcome($function, $this->solver->check($symbols, SmtBuilder::and($precondition, $postconditions)), $callResults !== []);
+    }
+
+    /**
+     * Creates the resolver abstracting the calls of one function body by verified callee contracts.
+     *
+     * @param VerificationScope $scope Source declarations and verified callees.
+     * @param Stmt\Function_|Stmt\ClassMethod $function Function whose body is analysed.
+     * @return ContractCallResolver Resolver sharing this verifier's readers, semantics and contract compiler.
+     */
+    protected function callResolver(VerificationScope $scope, Stmt\Function_|Stmt\ClassMethod $function): ContractCallResolver
+    {
+        return new ContractCallResolver($scope, $function, $this->signatures, $this->contracts, $this->engine->integers(), $this->clauses(...));
     }
 
     /**
@@ -143,7 +178,7 @@ readonly class FunctionVerifier
      */
     private function precondition(SignatureData $signature, ContractsData $contracts): string
     {
-        $requires = $this->conjunction(array_map(fn (string $expression): ExpressionData => $this->contract($expression, $signature->parameters), $contracts->requires));
+        $requires = $this->clauses($contracts->requires, $signature->parameters);
         $this->assertDefined($signature, $requires);
         $precondition = SmtBuilder::and(...[...$signature->domain, $requires->term]);
         $feasibility = $this->solver->check($signature->symbols, $precondition);
@@ -183,7 +218,7 @@ readonly class FunctionVerifier
         return array_map(function (ReturnPointData $return) use ($signature, $contracts): ExpressionData {
             $scope = [...$signature->parameters, $this->signatures->naming()->resultVariable() => $return->value];
 
-            return $this->conjunction(array_map(fn (string $expression): ExpressionData => $this->contract($expression, $scope), $contracts->ensures));
+            return $this->clauses($contracts->ensures, $scope);
         }, $execution->returns);
     }
 
@@ -219,6 +254,19 @@ readonly class FunctionVerifier
     }
 
     /**
+     * Compiles contract expressions in a scope and combines them into one conjunction.
+     *
+     * @param list<string> $expressions Contract expressions in PHP syntax.
+     * @param array<string, ExpressionData> $scope Variables visible to the contracts.
+     * @return ExpressionData Conjunction that is safe only when every expression is safe.
+     * @throws UnsupportedException When an expression is unsupported or not Boolean.
+     */
+    private function clauses(array $expressions, array $scope): ExpressionData
+    {
+        return $this->conjunction(array_map(fn (string $expression): ExpressionData => $this->contract($expression, $scope), $expressions));
+    }
+
+    /**
      * Combines Boolean contract expressions into one, keeping every safety condition.
      *
      * @param list<ExpressionData> $expressions Boolean expressions.
@@ -249,15 +297,21 @@ readonly class FunctionVerifier
     /**
      * Converts the postcondition check into a verification result.
      *
+     * A violation found while call results are abstracted by callee contracts is only a candidate, since the
+     * callees may never return the values it uses, so it is unknown rather than disproved.
+     *
      * @param Stmt\Function_|Stmt\ClassMethod $function Verified function.
      * @param SolverResult $check Solver outcome for the violation condition.
+     * @param bool $abstracted Whether some call result was abstracted by a callee contract.
      * @return VerificationResult Verified, disproved or unknown result.
      */
-    private function outcome(Stmt\Function_|Stmt\ClassMethod $function, SolverResult $check): VerificationResult
+    private function outcome(Stmt\Function_|Stmt\ClassMethod $function, SolverResult $check, bool $abstracted): VerificationResult
     {
         return match ($check->status) {
             SolverStatus::Unsatisfiable => $this->result($function, VerificationStatus::Verified, 'All postconditions hold within the supported model.'),
-            SolverStatus::Satisfiable => $this->result($function, VerificationStatus::Disproved, 'Postcondition violated.', $check->model),
+            SolverStatus::Satisfiable => $abstracted
+                ? $this->result($function, VerificationStatus::Unknown, 'Postconditions do not follow from the callee contracts.', $check->model)
+                : $this->result($function, VerificationStatus::Disproved, 'Postcondition violated.', $check->model),
             SolverStatus::Unknown => $this->result($function, VerificationStatus::Unknown, 'Solver could not decide. ' . $check->diagnostic),
         };
     }

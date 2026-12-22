@@ -8,8 +8,10 @@ use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Expr\BinaryOp;
 use PhpParser\Node\Scalar;
+use PHPVerify\Analysis\Call\CallResolverInterface;
 use PHPVerify\Analysis\Compiler\EvaluationOrderInterface;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
+use PHPVerify\Analysis\Compiler\Rule\CallResultRule;
 use PHPVerify\Analysis\Compiler\Rule\UpdateValueRule;
 use PHPVerify\Analysis\Data\EvaluationData;
 use PHPVerify\Analysis\Data\ExpressionData;
@@ -18,25 +20,30 @@ use PHPVerify\Analysis\Data\UpdateScanData;
 use PHPVerify\Analysis\Enum\ObligationEnum;
 use PHPVerify\Analysis\Exception\UndefinedVariableException;
 use PHPVerify\Analysis\Exception\UnsupportedException;
+use PHPVerify\Analysis\Smt\SmtBuilder;
 
 /**
- * Evaluates expressions containing assignments, compound assignments and increments in PHP evaluation order.
+ * Evaluates expressions containing assignments, compound assignments, increments and calls in PHP evaluation order.
  *
- * Updates are reached only through operands their rules declare as unconditionally evaluated
+ * Effects are reached only through operands their rules declare as unconditionally evaluated
  * (EvaluationOrderInterface). Each update is applied as an assignment whose value the expression compiler
  * computes, so arithmetic and overflow have a single implementation, and its result is bound for
- * UpdateValueRule. Expressions whose value would depend on PHP's operand fetch order are rejected.
- * Side-effect-free evaluation goes through the compiler's validated entry point instead.
+ * UpdateValueRule. Each call is applied through the call resolver: its precondition becomes an obligation,
+ * and its result, bound for CallResultRule, is assumed to satisfy the callee's contract. Expressions whose
+ * value would depend on PHP's operand fetch order are rejected. Side-effect-free evaluation goes through the
+ * compiler's validated entry point instead.
  */
 final class SideEffectEvaluator
 {
     /**
      * @param ExpressionCompiler $compiler Program compiler: scans and compiles expressions, its rules declare evaluation order and its policies bound targets.
-     * @param ExplorationBudget $budget Step budget each applied update spends.
+     * @param ExplorationBudget $budget Step budget each applied update and call spends.
+     * @param CallResolverInterface|null $calls Contracts of callees; null makes every resolver call unsupported.
      */
     public function __construct(
         private readonly ExpressionCompiler $compiler,
         private readonly ExplorationBudget $budget,
+        private readonly ?CallResolverInterface $calls = null,
     ) {}
 
     /**
@@ -72,7 +79,7 @@ final class SideEffectEvaluator
             return null;
         }
 
-        $value = UpdateValueRule::isUpdate($expression)
+        $value = UpdateValueRule::isUpdate($expression) || $this->compiler->isCall($expression)
             ? $state->variables[UpdateValueRule::resultName($expression)]
             : $this->compileScanned($expression, $state, $obligations);
 
@@ -130,7 +137,7 @@ final class SideEffectEvaluator
     }
 
     /**
-     * Applies the updates of a node in evaluation order, descending only into declared operands.
+     * Applies the effects of a node in evaluation order, descending only into declared operands.
      *
      * @param Expr $node Node to evaluate.
      * @param UpdateScanData $scan Scanned expression.
@@ -138,7 +145,7 @@ final class SideEffectEvaluator
      * @param list<string> $results Names of bound update results.
      * @param ProofObligationCollector $obligations Collector receiving safety and initialization obligations.
      * @return bool False when the path reads an undefined variable.
-     * @throws UnsupportedException When an update lies outside the operands the node's rule declares.
+     * @throws UnsupportedException When an effect lies outside the operands the node's rule declares, or a call is unsupported.
      */
     private function walk(Expr $node, UpdateScanData $scan, SymbolicStateData &$state, array &$results, ProofObligationCollector $obligations): bool
     {
@@ -154,9 +161,10 @@ final class SideEffectEvaluator
                 && $this->apply($node, $state, $results, $obligations);
         }
 
+        $call = $this->compiler->isCall($node);
         $operands = $this->evaluationOrder($node);
-        if (array_sum(array_map($scan->updatesIn(...), $operands)) !== $updates) {
-            throw new UnsupportedException("Unsupported update in {$node->getType()}: its rule declares no unconditional evaluation of that operand.");
+        if (array_sum(array_map($scan->updatesIn(...), $operands)) + ($call ? 1 : 0) !== $updates) {
+            throw new UnsupportedException("Unsupported update or call in {$node->getType()}: its rule declares no unconditional evaluation of that operand.");
         }
 
         foreach ($operands as $operand) {
@@ -164,6 +172,41 @@ final class SideEffectEvaluator
                 return false;
             }
         }
+
+        return !$call || $this->call($node, $state, $results, $obligations);
+    }
+
+    /**
+     * Applies a call: requires the callee's precondition, then binds a result satisfying its contract.
+     *
+     * @param Expr $call Call whose arguments have been evaluated.
+     * @param SymbolicStateData $state State, advanced past the call.
+     * @param list<string> $results Names of bound effect results.
+     * @param ProofObligationCollector $obligations Collector receiving safety, initialization and precondition obligations.
+     * @return bool False when the path reads an undefined variable.
+     * @throws UnsupportedException When no resolver is available, the resolver rejects the call or the step limit is exceeded.
+     */
+    private function call(Expr $call, SymbolicStateData &$state, array &$results, ProofObligationCollector $obligations): bool
+    {
+        $this->budget->spend();
+        $calls = $this->calls ?? throw new UnsupportedException('Unsupported call: no callee contracts are available.');
+        $arguments = [];
+        foreach (CallResultRule::arguments($call) as $argument) {
+            $value = $this->compileScanned($argument, $state, $obligations);
+            if ($value === null) {
+                return false;
+            }
+
+            $state = $state->withPath($obligations->assumeSafe($state->path, $value));
+            $arguments[] = $value->withoutSafety();
+        }
+
+        $instance = $calls->instantiate($call, $arguments);
+        $path = $obligations->assumeEstablished(ObligationEnum::CalleePrecondition, $state->path, $instance->precondition);
+        $results[] = UpdateValueRule::resultName($call);
+        $state = $state
+            ->withPath(SmtBuilder::and($path, $instance->assumption))
+            ->withVariable(UpdateValueRule::resultName($call), $instance->result);
 
         return true;
     }

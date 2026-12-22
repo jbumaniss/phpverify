@@ -12,6 +12,7 @@ use PhpParser\NodeVisitor\NameResolver;
 use PhpParser\Parser;
 use PhpParser\ParserFactory;
 use PHPVerify\Solver\Solver;
+use PHPVerify\Verification\VerificationScope;
 
 /**
  * Verifies every annotated function and static method in a PHP source string.
@@ -33,16 +34,24 @@ readonly class SourceVerifier
     }
 
     /**
-     * Verifies all annotated declarations in the source.
+     * Verifies all annotated declarations in the source, each callee before its callers.
      *
      * @param string $source PHP source code.
      * @return list<VerificationResult> One result per annotated declaration, in source order.
      */
     public function verify(string $source): array
     {
-        $annotated = array_filter($this->declarations($source), $this->functions->hasContract(...));
+        $nodes = $this->parse($source);
+        $scope = $this->functions->scope($nodes);
+        $annotated = array_values(array_filter($this->declarations($nodes), $this->functions->hasContract(...)));
+        foreach ($this->calleesFirst($annotated, $scope) as $function) {
+            $scope->record($function, $this->functions->verify($function, $scope));
+        }
 
-        return array_values(array_map($this->functions->verify(...), $annotated));
+        return array_map(
+            static fn (Stmt\Function_|Stmt\ClassMethod $function): VerificationResult => $scope->result($function) ?? throw new \LogicException('Declaration was not verified.'),
+            $annotated,
+        );
     }
 
     /**
@@ -56,15 +65,57 @@ readonly class SourceVerifier
     }
 
     /**
-     * Parses the source and lists its functions and methods with resolved names.
+     * Orders annotated declarations so that every annotated callee precedes its callers.
+     *
+     * Declarations on a call cycle keep an order in which some callee is still unverified when its caller
+     * is verified, so recursive calls give unknown.
+     *
+     * @param list<Stmt\Function_|Stmt\ClassMethod> $annotated Annotated declarations in source order.
+     * @param VerificationScope $scope Scope resolving calls.
+     * @return list<Stmt\Function_|Stmt\ClassMethod> Declarations in verification order.
+     */
+    protected function calleesFirst(array $annotated, VerificationScope $scope): array
+    {
+        $order = [];
+        $visited = [];
+        $visit = function (Stmt\Function_|Stmt\ClassMethod $function) use (&$visit, &$order, &$visited, $scope): void {
+            if (isset($visited[spl_object_id($function)])) {
+                return;
+            }
+
+            $visited[spl_object_id($function)] = true;
+            foreach ($scope->declarations()->callees($function) as $callee) {
+                if ($this->functions->hasContract($callee)) {
+                    $visit($callee);
+                }
+            }
+
+            $order[] = $function;
+        };
+        array_map($visit, $annotated);
+
+        return $order;
+    }
+
+    /**
+     * Parses the source and resolves names.
      *
      * @param string $source PHP source code.
+     * @return list<Node> Name-resolved top-level nodes.
+     */
+    private function parse(string $source): array
+    {
+        return array_values((new NodeTraverser(new NameResolver()))->traverse($this->parser->parse($source) ?? []));
+    }
+
+    /**
+     * Lists the functions and methods of the source.
+     *
+     * @param list<Node> $nodes Name-resolved top-level nodes.
      * @return list<Stmt\Function_|Stmt\ClassMethod> Declarations in source order.
      */
-    private function declarations(string $source): array
+    private function declarations(array $nodes): array
     {
-        $nodes = (new NodeTraverser(new NameResolver()))->traverse($this->parser->parse($source) ?? []);
-
         return (new NodeFinder())->find(
             $nodes,
             static fn (Node $node): bool => $node instanceof Stmt\Function_ || $node instanceof Stmt\ClassMethod,

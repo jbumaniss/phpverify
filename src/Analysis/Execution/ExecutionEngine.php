@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace PHPVerify\Analysis\Execution;
 
 use PhpParser\Node\Stmt;
+use PHPVerify\Analysis\Call\CallResolverInterface;
+use PHPVerify\Analysis\Compiler\Builtin\BuiltinFunctionRegistry;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Data\ExecutionResultData;
 use PHPVerify\Analysis\Data\ExpressionData;
@@ -58,13 +60,23 @@ class ExecutionEngine
     }
 
     /**
-     * Returns the function call policy of the program compiler, the single authority for built-in function resolution.
+     * Returns the function call policy of the program compiler, the single authority for call resolution.
      *
-     * @return FunctionCallPolicy Policy used when compiling calls.
+     * @return FunctionCallPolicy Policy used when compiling and resolving calls.
      */
     public function functions(): FunctionCallPolicy
     {
         return $this->compiler->functions();
+    }
+
+    /**
+     * Returns the built-in functions of the program compiler, the single authority for built-in semantics.
+     *
+     * @return BuiltinFunctionRegistry Built-in functions used when compiling calls.
+     */
+    public function builtins(): BuiltinFunctionRegistry
+    {
+        return $this->compiler->builtins();
     }
 
     /**
@@ -73,12 +85,13 @@ class ExecutionEngine
      * @param list<Stmt> $statements Function body.
      * @param array<string, ExpressionData> $parameters Initial symbolic value of each parameter.
      * @param SortEnum $returnSort Required sort of returned values.
+     * @param CallResolverInterface|null $calls Contracts of callees; null makes calls of functions and static methods unsupported.
      * @return ExecutionResultData Returns and obligations of the body.
      * @throws UnsupportedException When the body leaves the supported subset or limits.
      */
-    public function analyse(array $statements, array $parameters, SortEnum $returnSort): ExecutionResultData
+    public function analyse(array $statements, array $parameters, SortEnum $returnSort, ?CallResolverInterface $calls = null): ExecutionResultData
     {
-        return (new ControlFlowExecutor($this->compiler, $this->handlers, $this->limits(), $parameters, $returnSort))
+        return (new ControlFlowExecutor($this->compiler, $this->handlers, $this->limits(), $parameters, $returnSort, $calls))
             ->analyse($statements);
     }
 

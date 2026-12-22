@@ -603,7 +603,7 @@ final class SourceVerifierTest extends TestCase
             function guarded(int $x, bool $flag): int { if ($flag && ++$x > 1) { return 1; } return 0; }
             PHP,
             VerificationStatus::Unknown,
-            'Unsupported update in Expr_BinaryOp_BooleanAnd',
+            'Unsupported update or call in Expr_BinaryOp_BooleanAnd',
         ];
 
         yield 'unsupported null-coalescing assignment' => [
@@ -769,7 +769,7 @@ final class SourceVerifierTest extends TestCase
             function quotient(int $x): int { return intdiv($x, 2); }
             PHP,
             VerificationStatus::Unknown,
-            'Expr_FuncCall',
+            'Unsupported call to intdiv()',
         ];
 
         yield 'unsupported imported intdiv' => [
@@ -779,7 +779,7 @@ final class SourceVerifierTest extends TestCase
             function quotient(int $x): int { return intdiv($x, 2); }
             PHP,
             VerificationStatus::Unknown,
-            'Expr_FuncCall',
+            'Unsupported call to App\intdiv()',
         ];
 
         yield 'unsupported intdiv with named arguments' => [
@@ -788,7 +788,7 @@ final class SourceVerifierTest extends TestCase
             function quotient(int $x): int { return \intdiv(num2: 2, num1: $x); }
             PHP,
             VerificationStatus::Unknown,
-            'Expr_FuncCall',
+            'Unsupported call to intdiv()',
         ];
 
         yield 'undefined division in a contract' => [
@@ -809,13 +809,13 @@ final class SourceVerifierTest extends TestCase
             'Expr_PostInc',
         ];
 
-        yield 'unsupported call in assignment' => [
+        yield 'unsupported unknown function in assignment' => [
             <<<'PHP'
             #[\PHPVerify\Ensures('$result >= 0')]
-            function absolute(int $x): int { $y = abs($x); return $y; }
+            function absolute(int $x): int { $y = magnitude($x); return $y; }
             PHP,
             VerificationStatus::Unknown,
-            'Expr_FuncCall',
+            'Unsupported call to magnitude()',
         ];
 
         yield 'unsupported loop' => [
@@ -856,12 +856,13 @@ final class SourceVerifierTest extends TestCase
             'Symbolic expression size limit exceeded.',
         ];
 
-        yield 'unsupported function call' => [
+        yield 'abs of an unbounded value' => [
             <<<'PHP'
             #[\PHPVerify\Ensures('$result >= 0')]
             function absolute(int $x): int { return abs($x); }
             PHP,
             VerificationStatus::Unknown,
+            'Cannot establish integer safety.',
         ];
 
         yield 'static method and aliases' => [

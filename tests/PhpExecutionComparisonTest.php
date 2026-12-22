@@ -71,6 +71,17 @@ final class PhpExecutionComparisonTest extends TestCase
         yield 'intdiv by zero' => ['return intdiv($a, $b);', 1, 0, \DivisionByZeroError::class, $unknown];
         yield 'intdiv of the integer minimum by minus one' => ['return intdiv($a, $b);', self::MIN, -1, \ArithmeticError::class, $unknown];
 
+        yield 'abs of a negative value' => ['return abs($a);', -7, 0, 'int', $verified];
+        yield 'abs of the integer maximum' => ['return abs($a);', self::MAX, 0, 'int', $verified];
+        yield 'abs of the integer minimum plus one' => ['return abs($a);', self::MIN + 1, 0, 'int', $verified];
+        yield 'abs of the integer minimum' => ['return abs($a);', self::MIN, 0, 'float', $unknown];
+        yield 'min of two values' => ['return min($a, $b);', 3, -4, 'int', $verified];
+        yield 'max of two values' => ['return max($a, $b);', 3, -4, 'int', $verified];
+        yield 'max of equal values' => ['return max($a, $b);', 5, 5, 'int', $verified];
+        yield 'min of the integer extremes' => ['return min($a, $b);', self::MAX, self::MIN, 'int', $verified];
+        yield 'max of three values' => ['return max($a, $b, 0);', -3, -4, 'int', $verified];
+        yield 'min of four values' => ['return min($b, $a, 2, $a - 1);', 3, 9, 'int', $verified];
+
         yield 'increment below the maximum' => ['$a++; return $a;', self::MAX - 1, 0, 'int', $verified];
         yield 'increment at the maximum' => ['$a++; return $a;', self::MAX, 0, 'float', $unknown];
         yield 'decrement at the minimum' => ['$a--; return $a;', self::MIN, 0, 'float', $unknown];

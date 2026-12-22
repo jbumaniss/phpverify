@@ -6,6 +6,7 @@ namespace PHPVerify\Analysis\Execution;
 
 use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
+use PHPVerify\Analysis\Call\CallResolverInterface;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Data\EvaluationData;
 use PHPVerify\Analysis\Data\ExecutionResultData;
@@ -38,6 +39,7 @@ final class ControlFlowExecutor implements ExecutionContextInterface
      * @param AnalysisLimitsPolicy $limits Exploration limits.
      * @param array<string, ExpressionData> $parameters Initial symbolic value of each parameter.
      * @param SortEnum $returnSort Required sort of returned values.
+     * @param CallResolverInterface|null $calls Contracts of callees; null makes calls that need one unsupported.
      */
     public function __construct(
         private readonly ExpressionCompiler $compiler,
@@ -45,10 +47,11 @@ final class ControlFlowExecutor implements ExecutionContextInterface
         private readonly AnalysisLimitsPolicy $limits,
         private readonly array $parameters,
         private readonly SortEnum $returnSort,
+        ?CallResolverInterface $calls = null,
     ) {
         $this->obligations = new ProofObligationCollector();
         $this->budget = new ExplorationBudget($limits->maxSteps());
-        $this->effects = new SideEffectEvaluator($compiler, $this->budget);
+        $this->effects = new SideEffectEvaluator($compiler, $this->budget, $calls);
     }
 
     /**
