@@ -8,6 +8,7 @@ use PhpParser\Node\Expr;
 use PhpParser\Node\Expr\BinaryOp;
 use PhpParser\Node\Stmt;
 use PhpParser\ParserFactory;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Compiler\ExpressionRuleInterface;
@@ -115,9 +116,76 @@ final class ExtensionPointTest extends TestCase
         self::assertSame(VerificationStatus::Verified, $bounded->status);
     }
 
+    #[DataProvider('eightBitLiterals')]
+    public function testIntegerModelBoundsLiterals(string $body, VerificationStatus $expected): void
+    {
+        $engine = new ExecutionEngine(new ExpressionCompiler(new BoundedIntegerSemantics($this->eightBitModel())));
+        $source = "<?php\n#[\\PHPVerify\\Ensures('\$result === \$result')]\nfunction literal(): int { {$body} }";
+
+        $result = $this->verifyWith($source, $engine);
+
+        self::assertSame($expected, $result->status, $result->message);
+        self::assertStringContainsString($expected === VerificationStatus::Unknown ? 'Cannot establish integer safety.' : 'hold', $result->message);
+    }
+
+    /**
+     * @return iterable<string, array{string, VerificationStatus}>
+     */
+    public static function eightBitLiterals(): iterable
+    {
+        yield 'largest literal' => ['return 127;', VerificationStatus::Verified];
+        yield 'literal above maximum' => ['return 128;', VerificationStatus::Unknown];
+        yield 'negated largest literal' => ['return -127;', VerificationStatus::Verified];
+        yield 'negated literal above maximum' => ['return -128;', VerificationStatus::Unknown];
+        yield 'assigned literal above maximum' => ['$x = 200; return 1;', VerificationStatus::Unknown];
+        yield 'condition literal above maximum' => ['if (300 > 0) { return 1; } return 1;', VerificationStatus::Unknown];
+        yield 'unreachable literal above maximum' => ['if (false) { return 200; } return 1;', VerificationStatus::Verified];
+    }
+
+    public function testBoundedContractSemanticsBoundLiterals(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            #[\PHPVerify\Ensures('$result < 128')]
+            function identity(int $x): int { return $x; }
+            PHP;
+        $semantics = new BoundedIntegerSemantics($this->eightBitModel());
+
+        $result = $this->verifyWith($source, new ExecutionEngine(new ExpressionCompiler($semantics)), new ExpressionCompiler($semantics));
+
+        self::assertSame(VerificationStatus::Unknown, $result->status);
+        self::assertStringContainsString('Cannot establish contract well-definedness.', $result->message);
+    }
+
+    #[DataProvider('oversizedExpressions')]
+    public function testSizeLimitCoversEveryExpression(string $source): void
+    {
+        $limited = $this->verifyWith($source, $this->engineWithLimits(new AnalysisLimitsPolicy(termLength: 200)));
+
+        self::assertSame(VerificationStatus::Verified, $this->verifyWith($source)->status);
+        self::assertSame(VerificationStatus::Unknown, $limited->status);
+        self::assertStringContainsString('Symbolic expression size limit exceeded.', $limited->message);
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function oversizedExpressions(): iterable
+    {
+        $large = '$b' . str_repeat(' && $b', 30);
+        $function = static fn (string $contracts, string $body): string => "<?php\n{$contracts}\nfunction large(bool \$b): bool { {$body} }";
+        $ensures = "#[\\PHPVerify\\Ensures('\$result === \$b')]";
+
+        yield 'assigned value' => [$function($ensures, "\$c = {$large}; return \$b;")];
+        yield 'returned value' => [$function($ensures, "return {$large};")];
+        yield 'branch condition' => [$function($ensures, "if ({$large}) { return \$b; } return \$b;")];
+        yield 'precondition' => [$function("#[\\PHPVerify\\Requires('{$large} || \$b === \$b')]\n{$ensures}", 'return $b;')];
+        yield 'postcondition' => [$function("#[\\PHPVerify\\Ensures('{$large} || \$result === \$b')]", 'return $b;')];
+    }
+
     public function testCustomLimitsAreEnforced(): void
     {
-        $engine = new ExecutionEngine(limits: new AnalysisLimitsPolicy(steps: 1));
+        $engine = $this->engineWithLimits(new AnalysisLimitsPolicy(steps: 1));
         $source = <<<'PHP'
             <?php
             #[\PHPVerify\Ensures('$result === $x')]
@@ -245,6 +313,17 @@ final class ExtensionPointTest extends TestCase
         self::assertSame(VerificationStatus::Unknown, $prepended->status);
         self::assertStringContainsString('Rejected expression.', $prepended->message);
         self::assertSame(VerificationStatus::Verified, $this->verifyWith($source, $this->engineWithRules(append: [$rejecting]))->status);
+    }
+
+    /**
+     * Builds an engine whose compiler enforces the given limits.
+     *
+     * @param AnalysisLimitsPolicy $limits Exploration and expression-size limits.
+     * @return ExecutionEngine Engine with default handlers.
+     */
+    private function engineWithLimits(AnalysisLimitsPolicy $limits): ExecutionEngine
+    {
+        return new ExecutionEngine(new ExpressionCompiler(limits: $limits));
     }
 
     /**

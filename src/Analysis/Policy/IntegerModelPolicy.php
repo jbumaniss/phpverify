@@ -43,6 +43,17 @@ class IntegerModelPolicy
     }
 
     /**
+     * Tells whether a constant lies in the representable range.
+     *
+     * @param int $value Constant value.
+     * @return bool True when minimum() <= $value <= maximum().
+     */
+    public function contains(int $value): bool
+    {
+        return self::compare($this->minimum(), $value) <= 0 && self::compare($this->maximum(), $value) >= 0;
+    }
+
+    /**
      * Builds the condition that a term lies in the representable range.
      *
      * @param string $term Integer SMT term.
@@ -63,5 +74,25 @@ class IntegerModelPolicy
     public function domain(SortEnum $sort, string $term): string
     {
         return $sort === SortEnum::Int ? $this->range($term) : SmtBuilder::true();
+    }
+
+    /**
+     * Compares an SMT numeral bound with a constant; a bound beyond the host range lies beyond every constant.
+     *
+     * @param string $numeral SMT numeral such as 127 or (- 128).
+     * @param int $value Constant value.
+     * @return int Negative, zero or positive as the bound is below, equal to or above the value.
+     * @throws \LogicException When the bound is not an SMT numeral.
+     */
+    private static function compare(string $numeral, int $value): int
+    {
+        if (preg_match('/^(?:\(- (\d+)\)|(\d+))$/', $numeral, $match) !== 1) {
+            throw new \LogicException("Integer bound is not an SMT numeral: {$numeral}");
+        }
+
+        $decimal = $match[1] !== '' ? '-' . $match[1] : $match[2];
+        $bound = filter_var($decimal, FILTER_VALIDATE_INT);
+
+        return $bound === false ? ($decimal[0] === '-' ? -1 : 1) : $bound <=> $value;
     }
 }

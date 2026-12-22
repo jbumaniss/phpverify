@@ -471,6 +471,12 @@ final class SourceVerifierTest extends TestCase
             'Symbolic expression size limit exceeded.',
         ];
 
+        yield 'expression size limit counts safety conditions' => [
+            '#[\PHPVerify\Ensures(\'$result === $result\')] function chain(int $x): int { return $x' . str_repeat(' + $x', 800) . '; }',
+            VerificationStatus::Unknown,
+            'Symbolic expression size limit exceeded.',
+        ];
+
         yield 'unsupported function call' => [
             <<<'PHP'
             #[\PHPVerify\Ensures('$result >= 0')]

@@ -22,6 +22,14 @@ interface IntegerSemanticsInterface
     public function arithmetic(string $term, string $safe): ExpressionData;
 
     /**
+     * Compiles an integer constant with the condition that it is representable.
+     *
+     * @param int $value Constant value.
+     * @return ExpressionData Integer expression; unsafe when the value lies outside the model.
+     */
+    public function constant(int $value): ExpressionData;
+
+    /**
      * Builds the constraint every value of a declared type satisfies, such as a parameter.
      *
      * @param SortEnum $sort Sort of the value.

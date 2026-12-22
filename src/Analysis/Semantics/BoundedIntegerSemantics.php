@@ -32,6 +32,19 @@ final readonly class BoundedIntegerSemantics implements IntegerSemanticsInterfac
     }
 
     /**
+     * Marks a constant outside the representable range as unsafe.
+     *
+     * @param int $value Constant value.
+     * @return ExpressionData Integer expression; its safety is the literal true or false.
+     */
+    public function constant(int $value): ExpressionData
+    {
+        $safe = $this->model->contains($value) ? SmtBuilder::true() : SmtBuilder::false();
+
+        return new ExpressionData(SortEnum::Int, SmtBuilder::integer($value), $safe);
+    }
+
+    /**
      * Restricts integer values to the representable range of the model.
      *
      * @param SortEnum $sort Sort of the value.

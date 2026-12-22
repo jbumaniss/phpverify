@@ -17,6 +17,7 @@ use PHPVerify\Analysis\Compiler\Rule\VariableReadRule;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Policy\VariablePolicy;
+use PHPVerify\Analysis\Policy\AnalysisLimitsPolicy;
 use PHPVerify\Analysis\Semantics\BoundedIntegerSemantics;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
 
@@ -32,26 +33,32 @@ class ExpressionCompiler
      * @param IntegerSemanticsInterface $integers ArithmeticRule safety semantics.
      * @param VariablePolicy $variables Policy deciding which variable names are locals.
      * @param list<ExpressionRuleInterface>|null $rules Rules in priority order; null uses defaultRules().
+     * @param AnalysisLimitsPolicy $limits Analysis limits; the single authority for expression size and exploration steps.
      */
     public function __construct(
         private readonly IntegerSemanticsInterface $integers = new BoundedIntegerSemantics(),
         private readonly VariablePolicy $variables = new VariablePolicy(),
         ?array $rules = null,
+        private readonly AnalysisLimitsPolicy $limits = new AnalysisLimitsPolicy(),
     ) {
         $this->rules = $rules ?? $this->defaultRules();
     }
 
     /**
-     * Compiles an expression in the given variable scope.
+     * Compiles an expression in the given variable scope; rules call it for every operand.
      *
      * @param Expr $node PHP expression node.
      * @param array<string, ExpressionData> $variables Symbolic value of each initialized variable.
      * @return ExpressionData Compiled expression.
-     * @throws UnsupportedException When no rule supports the node.
+     * @throws UnsupportedException When no rule supports the node or the result exceeds the size limit.
      */
     public function compile(Expr $node, array $variables): ExpressionData
     {
-        return $this->ruleFor($node)->compile($node, $variables, $this);
+        $expression = $this->ruleFor($node)->compile($node, $variables, $this);
+
+        return $this->limits->allowsExpression($expression)
+            ? $expression
+            : throw new UnsupportedException('Symbolic expression size limit exceeded.');
     }
 
     /**
@@ -62,6 +69,16 @@ class ExpressionCompiler
     public function integers(): IntegerSemanticsInterface
     {
         return $this->integers;
+    }
+
+    /**
+     * Returns the analysis limits shared with statement execution.
+     *
+     * @return AnalysisLimitsPolicy Expression-size and exploration limits.
+     */
+    public function limits(): AnalysisLimitsPolicy
+    {
+        return $this->limits;
     }
 
     /**
