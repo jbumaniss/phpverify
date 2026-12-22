@@ -1,0 +1,355 @@
+<?php
+
+declare(strict_types=1);
+
+namespace PHPVerify\Tests;
+
+use PhpParser\Node\Expr;
+use PhpParser\Node\Expr\BinaryOp;
+use PhpParser\Node\Stmt;
+use PhpParser\ParserFactory;
+use PHPUnit\Framework\TestCase;
+use PHPVerify\Analysis\Compiler\ExpressionCompiler;
+use PHPVerify\Analysis\Compiler\ExpressionRuleInterface;
+use PHPVerify\Analysis\Data\ExpressionData;
+use PHPVerify\Analysis\Data\SymbolicStateData;
+use PHPVerify\Analysis\Enum\SortEnum;
+use PHPVerify\Analysis\Exception\UnsupportedException;
+use PHPVerify\Analysis\Execution\ExecutionContextInterface;
+use PHPVerify\Analysis\Execution\ExecutionEngine;
+use PHPVerify\Analysis\Execution\Handler\ReturnHandler;
+use PHPVerify\Analysis\Execution\StatementHandlerInterface;
+use PHPVerify\Analysis\Policy\AnalysisLimitsPolicy;
+use PHPVerify\Analysis\Policy\IntegerModelPolicy;
+use PHPVerify\Analysis\Semantics\BoundedIntegerSemantics;
+use PHPVerify\Analysis\Smt\SmtBuilder;
+use PHPVerify\Contract\SignatureReader;
+use PHPVerify\Contract\TypeMapper;
+use PHPVerify\FunctionVerifier;
+use PHPVerify\Solver\Z3Solver;
+use PHPVerify\SourceVerifier;
+use PHPVerify\VerificationResult;
+use PHPVerify\VerificationStatus;
+
+/**
+ * Proves that the documented extension points change behaviour without editing package code.
+ */
+final class ExtensionPointTest extends TestCase
+{
+    private const string INCREMENT = <<<'PHP'
+        <?php
+        #[\PHPVerify\Requires('$x <= 1000')]
+        #[\PHPVerify\Ensures('$result === $x + 1')]
+        function increment(int $x): int { return $x + 1; }
+        PHP;
+
+    public function testDefaultIntegerModelVerifiesIncrement(): void
+    {
+        self::assertSame(VerificationStatus::Verified, $this->verifyWith(self::INCREMENT)->status);
+    }
+
+    public function testCustomIntegerModelChangesOverflowBounds(): void
+    {
+        $model = new class extends IntegerModelPolicy {
+            public function minimum(): string
+            {
+                return '(- 128)';
+            }
+
+            public function maximum(): string
+            {
+                return '127';
+            }
+        };
+        $engine = new ExecutionEngine(new ExpressionCompiler(new BoundedIntegerSemantics($model)));
+        $signatures = new SignatureReader(new TypeMapper(), integers: $model);
+
+        $result = $this->verifyWith(self::INCREMENT, $engine, $signatures);
+
+        self::assertSame(VerificationStatus::Unknown, $result->status);
+        self::assertStringContainsString('Cannot establish integer safety.', $result->message);
+    }
+
+    public function testCustomLimitsAreEnforced(): void
+    {
+        $engine = new ExecutionEngine(limits: new AnalysisLimitsPolicy(steps: 1));
+        $source = <<<'PHP'
+            <?php
+            #[\PHPVerify\Ensures('$result === $x')]
+            function copy(int $x): int { $y = $x; return $y; }
+            PHP;
+
+        $result = $this->verifyWith($source, $engine);
+
+        self::assertSame(VerificationStatus::Unknown, $result->status);
+        self::assertStringContainsString('Control-flow exploration limit exceeded.', $result->message);
+    }
+
+    public function testCustomStatementHandlerExtendsSupportedSubset(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            #[\PHPVerify\Ensures('$result === $x')]
+            function trace(int $x): int { echo 'tracing'; return $x; }
+            PHP;
+        $engine = new class extends ExecutionEngine {
+            protected function defaultHandlers(): array
+            {
+                return [...parent::defaultHandlers(), new EchoIgnoringHandler()];
+            }
+        };
+
+        self::assertSame(VerificationStatus::Unknown, $this->verifyWith($source)->status);
+        self::assertSame(VerificationStatus::Verified, $this->verifyWith($source, $engine)->status);
+    }
+
+    public function testAppendedHandlerReachesUnclaimedExpressionStatements(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            #[\PHPVerify\Ensures('$result === $x')]
+            function traced(int $x): int { trace($x); return $x; }
+            PHP;
+
+        $default = $this->verifyWith($source);
+
+        self::assertSame(VerificationStatus::Unknown, $default->status);
+        self::assertStringContainsString('Unsupported expression statement: Expr_FuncCall', $default->message);
+        self::assertSame(VerificationStatus::Verified, $this->verifyWith($source, $this->engineWith(append: [new CallIgnoringHandler()]))->status);
+    }
+
+    public function testFirstSupportingHandlerWins(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            #[\PHPVerify\Ensures('$result >= 0')]
+            function absolute(int $x): int { if ($x < 0) { return 0; } return $x; }
+            PHP;
+        $rejecting = new RejectingHandler(Stmt\If_::class);
+
+        $prepended = $this->verifyWith($source, $this->engineWith(prepend: [$rejecting]));
+
+        self::assertSame(VerificationStatus::Unknown, $prepended->status);
+        self::assertStringContainsString('Rejected statement.', $prepended->message);
+        self::assertSame(VerificationStatus::Verified, $this->verifyWith($source, $this->engineWith(append: [$rejecting]))->status);
+    }
+
+    public function testHandlerListReplacesDefaults(): void
+    {
+        $engine = new ExecutionEngine(handlers: [new ReturnHandler()]);
+        $assigning = <<<'PHP'
+            <?php
+            #[\PHPVerify\Ensures('$result === $x')]
+            function copy(int $x): int { $y = $x; return $y; }
+            PHP;
+        $returning = <<<'PHP'
+            <?php
+            #[\PHPVerify\Ensures('$result === $x')]
+            function identity(int $x): int { return $x; }
+            PHP;
+
+        $replaced = $this->verifyWith($assigning, $engine);
+
+        self::assertSame(VerificationStatus::Unknown, $replaced->status);
+        self::assertStringContainsString('Unsupported expression statement: Expr_Assign', $replaced->message);
+        self::assertSame(VerificationStatus::Verified, $this->verifyWith($returning, $engine)->status);
+    }
+
+    public function testCustomExpressionRuleExtendsSupportedSubset(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            #[\PHPVerify\Ensures('$result === ($x === 0)')]
+            function isZero(int $x): bool { return $x == 0; }
+            PHP;
+
+        $default = $this->verifyWith($source);
+
+        self::assertSame(VerificationStatus::Unknown, $default->status);
+        self::assertStringContainsString('Unsupported expression: Expr_BinaryOp_Equal', $default->message);
+        self::assertSame(VerificationStatus::Verified, $this->verifyWith($source, $this->engineWithRules(append: [new IntegerEqualityRule()]))->status);
+    }
+
+    public function testCustomExpressionRuleKeepsOperandOverflowObligations(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            #[\PHPVerify\Ensures('$result === ($x === -1)')]
+            function isMinusOne(int $x): bool { return $x + 1 == 0; }
+            PHP;
+
+        $result = $this->verifyWith($source, $this->engineWithRules(append: [new IntegerEqualityRule()]));
+
+        self::assertSame(VerificationStatus::Unknown, $result->status);
+        self::assertStringContainsString('Cannot establish integer safety.', $result->message);
+        self::assertNotNull($result->counterexample);
+    }
+
+    public function testFirstSupportingRuleWins(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            #[\PHPVerify\Requires('$x >= 0 && $x <= 10')]
+            #[\PHPVerify\Ensures('$result === $x + $x')]
+            function double(int $x): int { return $x * 2; }
+            PHP;
+        $rejecting = new RejectingRule(BinaryOp\Mul::class);
+
+        $prepended = $this->verifyWith($source, $this->engineWithRules(prepend: [$rejecting]));
+
+        self::assertSame(VerificationStatus::Unknown, $prepended->status);
+        self::assertStringContainsString('Rejected expression.', $prepended->message);
+        self::assertSame(VerificationStatus::Verified, $this->verifyWith($source, $this->engineWithRules(append: [$rejecting]))->status);
+    }
+
+    /**
+     * Builds an engine whose default handlers are surrounded by extra handlers.
+     *
+     * @param list<StatementHandlerInterface> $prepend Handlers tried before the defaults.
+     * @param list<StatementHandlerInterface> $append Handlers tried after the defaults.
+     * @return ExecutionEngine Configured engine.
+     */
+    private function engineWith(array $prepend = [], array $append = []): ExecutionEngine
+    {
+        $defaults = (new class extends ExecutionEngine {
+            public function defaults(): array
+            {
+                return $this->defaultHandlers();
+            }
+        })->defaults();
+
+        return new ExecutionEngine(handlers: [...$prepend, ...$defaults, ...$append]);
+    }
+
+    /**
+     * Builds an engine whose program compiler surrounds the default rules with extra rules.
+     *
+     * @param list<ExpressionRuleInterface> $prepend Rules tried before the defaults.
+     * @param list<ExpressionRuleInterface> $append Rules tried after the defaults.
+     * @return ExecutionEngine Configured engine.
+     */
+    private function engineWithRules(array $prepend = [], array $append = []): ExecutionEngine
+    {
+        $defaults = (new class extends ExpressionCompiler {
+            public function defaults(): array
+            {
+                return $this->defaultRules();
+            }
+        })->defaults();
+
+        return new ExecutionEngine(new ExpressionCompiler(rules: [...$prepend, ...$defaults, ...$append]));
+    }
+
+    /**
+     * Verifies the single annotated function in the source with optional replacement collaborators.
+     *
+     * @param string $source PHP source code with one annotated function.
+     * @param ExecutionEngine|null $engine Replacement symbolic executor.
+     * @param SignatureReader|null $signatures Replacement signature reader.
+     * @return VerificationResult Result for the function.
+     */
+    private function verifyWith(string $source, ?ExecutionEngine $engine = null, ?SignatureReader $signatures = null): VerificationResult
+    {
+        $parser = (new ParserFactory())->createForHostVersion();
+        $solver = new Z3Solver(getenv('PHPVERIFY_Z3') ?: 'z3');
+        $functions = new FunctionVerifier($parser, $solver, $signatures, engine: $engine);
+        $results = (new SourceVerifier($solver, $parser, $functions))->verify($source);
+
+        self::assertCount(1, $results);
+
+        return $results[0];
+    }
+}
+
+/**
+ * Test handler that treats echo statements as having no effect on the analysed values.
+ */
+final class EchoIgnoringHandler implements StatementHandlerInterface
+{
+    public function supports(Stmt $statement): bool
+    {
+        return $statement instanceof Stmt\Echo_;
+    }
+
+    public function execute(Stmt $statement, SymbolicStateData $state, ExecutionContextInterface $context): array
+    {
+        return [$state];
+    }
+}
+
+/**
+ * Test handler that treats function-call statements as having no effect on the analysed values.
+ */
+final class CallIgnoringHandler implements StatementHandlerInterface
+{
+    public function supports(Stmt $statement): bool
+    {
+        return $statement instanceof Stmt\Expression && $statement->expr instanceof Expr\FuncCall;
+    }
+
+    public function execute(Stmt $statement, SymbolicStateData $state, ExecutionContextInterface $context): array
+    {
+        return [$state];
+    }
+}
+
+/**
+ * Test handler that refuses one statement class, so the result must stay unknown.
+ */
+final readonly class RejectingHandler implements StatementHandlerInterface
+{
+    /**
+     * @param class-string<Stmt> $statementClass Statement class to refuse.
+     */
+    public function __construct(private string $statementClass) {}
+
+    public function supports(Stmt $statement): bool
+    {
+        return $statement instanceof $this->statementClass;
+    }
+
+    public function execute(Stmt $statement, SymbolicStateData $state, ExecutionContextInterface $context): array
+    {
+        throw new UnsupportedException('Rejected statement.');
+    }
+}
+
+/**
+ * Test rule for loose equality between integers, which PHP evaluates like strict equality.
+ */
+final class IntegerEqualityRule implements ExpressionRuleInterface
+{
+    public function supports(Expr $node): bool
+    {
+        return $node instanceof BinaryOp\Equal;
+    }
+
+    public function compile(Expr $node, array $variables, ExpressionCompiler $compiler): ExpressionData
+    {
+        $left = $compiler->compile($node->left, $variables)->requireSort(SortEnum::Int);
+        $right = $compiler->compile($node->right, $variables)->requireSort(SortEnum::Int);
+
+        return new ExpressionData(SortEnum::Bool, SmtBuilder::apply('=', $left->term, $right->term), SmtBuilder::and($left->safe, $right->safe));
+    }
+}
+
+/**
+ * Test rule that refuses one expression class, so the result must stay unknown.
+ */
+final readonly class RejectingRule implements ExpressionRuleInterface
+{
+    /**
+     * @param class-string<Expr> $expressionClass Expression class to refuse.
+     */
+    public function __construct(private string $expressionClass) {}
+
+    public function supports(Expr $node): bool
+    {
+        return $node instanceof $this->expressionClass;
+    }
+
+    public function compile(Expr $node, array $variables, ExpressionCompiler $compiler): ExpressionData
+    {
+        throw new UnsupportedException('Rejected expression.');
+    }
+}

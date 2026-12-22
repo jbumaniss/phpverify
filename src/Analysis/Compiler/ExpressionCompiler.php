@@ -1,0 +1,114 @@
+<?php
+
+declare(strict_types=1);
+
+namespace PHPVerify\Analysis\Compiler;
+
+use PhpParser\Node\Expr;
+use PHPVerify\Analysis\Compiler\Rule\ArithmeticRule;
+use PHPVerify\Analysis\Compiler\Rule\BooleanConstantRule;
+use PHPVerify\Analysis\Compiler\Rule\BooleanNotRule;
+use PHPVerify\Analysis\Compiler\Rule\ComparisonRule;
+use PHPVerify\Analysis\Compiler\Rule\IntegerLiteralRule;
+use PHPVerify\Analysis\Compiler\Rule\ShortCircuitRule;
+use PHPVerify\Analysis\Compiler\Rule\StrictEqualityRule;
+use PHPVerify\Analysis\Compiler\Rule\UnaryMinusRule;
+use PHPVerify\Analysis\Compiler\Rule\VariableReadRule;
+use PHPVerify\Analysis\Data\ExpressionData;
+use PHPVerify\Analysis\Exception\UnsupportedException;
+use PHPVerify\Analysis\Policy\VariablePolicy;
+use PHPVerify\Analysis\Semantics\BoundedIntegerSemantics;
+use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
+
+/**
+ * Compiles PHP expressions by dispatching each node to the first rule that supports it.
+ */
+class ExpressionCompiler
+{
+    /** @var list<ExpressionRuleInterface> */
+    private readonly array $rules;
+
+    /**
+     * @param IntegerSemanticsInterface $integers ArithmeticRule safety semantics.
+     * @param VariablePolicy $variables Policy deciding which variable names are locals.
+     * @param list<ExpressionRuleInterface>|null $rules Rules in priority order; null uses defaultRules().
+     */
+    public function __construct(
+        private readonly IntegerSemanticsInterface $integers = new BoundedIntegerSemantics(),
+        private readonly VariablePolicy $variables = new VariablePolicy(),
+        ?array $rules = null,
+    ) {
+        $this->rules = $rules ?? $this->defaultRules();
+    }
+
+    /**
+     * Compiles an expression in the given variable scope.
+     *
+     * @param Expr $node PHP expression node.
+     * @param array<string, ExpressionData> $variables Symbolic value of each initialized variable.
+     * @return ExpressionData Compiled expression.
+     * @throws UnsupportedException When no rule supports the node.
+     */
+    public function compile(Expr $node, array $variables): ExpressionData
+    {
+        return $this->ruleFor($node)->compile($node, $variables, $this);
+    }
+
+    /**
+     * Returns the arithmetic semantics shared by all rules.
+     *
+     * @return IntegerSemanticsInterface ArithmeticRule safety semantics.
+     */
+    public function integers(): IntegerSemanticsInterface
+    {
+        return $this->integers;
+    }
+
+    /**
+     * Returns the variable policy shared with statement execution.
+     *
+     * @return VariablePolicy Local variable policy.
+     */
+    public function variables(): VariablePolicy
+    {
+        return $this->variables;
+    }
+
+    /**
+     * Lists the built-in rules; override to add or replace rules.
+     *
+     * @return list<ExpressionRuleInterface> Rules in priority order.
+     */
+    protected function defaultRules(): array
+    {
+        return [
+            new IntegerLiteralRule(),
+            new BooleanConstantRule(),
+            new VariableReadRule($this->variables),
+            new UnaryMinusRule(),
+            new BooleanNotRule(),
+            new ShortCircuitRule(),
+            new StrictEqualityRule(),
+            new ArithmeticRule(),
+            new ComparisonRule(),
+        ];
+    }
+
+    /**
+     * Finds the first rule supporting the node.
+     *
+     * @param Expr $node PHP expression node.
+     * @return ExpressionRuleInterface Matching rule.
+     * @throws UnsupportedException When no rule matches.
+     */
+    private function ruleFor(Expr $node): ExpressionRuleInterface
+    {
+        foreach ($this->rules as $rule) {
+            if ($rule->supports($node)) {
+                return $rule;
+            }
+        }
+
+        throw new UnsupportedException('Unsupported expression: ' . $node->getType());
+    }
+}

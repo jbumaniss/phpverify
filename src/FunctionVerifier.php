@@ -4,180 +4,221 @@ declare(strict_types=1);
 
 namespace PHPVerify;
 
-use PHPVerify\Analysis\ControlFlow;
-use PHPVerify\Analysis\Expression;
-use PHPVerify\Analysis\ExpressionCompiler;
-use PHPVerify\Analysis\Logic;
-use PHPVerify\Analysis\Unsupported;
-use PHPVerify\Solver\Solver;
-use PHPVerify\Solver\SolverStatus;
 use PhpParser\Error;
-use PhpParser\Node;
 use PhpParser\Node\Stmt;
 use PhpParser\Parser;
+use PHPVerify\Analysis\Compiler\ExpressionCompiler;
+use PHPVerify\Analysis\Data\ExecutionResultData;
+use PHPVerify\Analysis\Data\ExpressionData;
+use PHPVerify\Analysis\Enum\SortEnum;
+use PHPVerify\Analysis\Exception\UnsupportedException;
+use PHPVerify\Analysis\Execution\ExecutionEngine;
+use PHPVerify\Analysis\Semantics\MathematicalIntegerSemantics;
+use PHPVerify\Analysis\Smt\SmtBuilder;
+use PHPVerify\Contract\ContractReader;
+use PHPVerify\Contract\Data\ContractsData;
+use PHPVerify\Contract\Data\SignatureData;
+use PHPVerify\Contract\SignatureReader;
+use PHPVerify\Solver\Solver;
+use PHPVerify\Solver\SolverResult;
+use PHPVerify\Solver\SolverStatus;
+use PHPVerify\Verification\Data\ObligationViolationData;
+use PHPVerify\Verification\ObligationChecker;
 
-final readonly class FunctionVerifier
+/**
+ * Verifies one annotated function against its contracts; every collaborator is replaceable.
+ */
+readonly class FunctionVerifier
 {
+    private SignatureReader $signatures;
+    private ContractReader $contracts;
+    private ExecutionEngine $engine;
+    private ExpressionCompiler $contractCompiler;
+    private ObligationChecker $obligations;
+
+    /**
+     * @param Parser $parser Parser for contract expressions.
+     * @param Solver $solver Decides verification conditions.
+     * @param SignatureReader|null $signatures Signature reader; null uses the default.
+     * @param ContractReader|null $contracts Contract reader; null reads Requires/Ensures with $parser.
+     * @param ExecutionEngine|null $engine Symbolic executor; null uses the default.
+     * @param ExpressionCompiler|null $contractCompiler Contract compiler; null uses mathematical integers.
+     * @param ObligationChecker|null $obligations Obligation checker; null uses $solver.
+     */
     public function __construct(
         private Parser $parser,
         private Solver $solver,
-        private ExpressionCompiler $compiler = new ExpressionCompiler(),
-    ) {}
+        ?SignatureReader $signatures = null,
+        ?ContractReader $contracts = null,
+        ?ExecutionEngine $engine = null,
+        ?ExpressionCompiler $contractCompiler = null,
+        ?ObligationChecker $obligations = null,
+    ) {
+        $this->signatures = $signatures ?? new SignatureReader();
+        $this->contracts = $contracts ?? new ContractReader($parser);
+        $this->engine = $engine ?? new ExecutionEngine();
+        $this->contractCompiler = $contractCompiler ?? new ExpressionCompiler(new MathematicalIntegerSemantics());
+        $this->obligations = $obligations ?? new ObligationChecker($solver);
+    }
 
+    /**
+     * Tells whether the function declares a contract.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Function declaration.
+     * @return bool True when the function should be verified.
+     */
     public function hasContract(Stmt\Function_|Stmt\ClassMethod $function): bool
     {
-        foreach ($function->attrGroups as $group) {
-            foreach ($group->attrs as $attribute) {
-                if ($this->contractType($attribute) !== null) {
-                    return true;
-                }
-            }
-        }
-
-        return false;
+        return $this->contracts->hasContract($function);
     }
 
+    /**
+     * Verifies the function, reporting unsupported input as unknown.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Annotated function declaration.
+     * @return VerificationResult Verification outcome.
+     */
     public function verify(Stmt\Function_|Stmt\ClassMethod $function): VerificationResult
     {
-        $name = $function instanceof Stmt\Function_
+        try {
+            return $this->verifySupported($function);
+        } catch (UnsupportedException | Error $exception) {
+            return $this->result($function, VerificationStatus::Unknown, $exception->getMessage());
+        }
+    }
+
+    /**
+     * Runs the verification pipeline on a function assumed to be supported.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Annotated function declaration.
+     * @return VerificationResult Verification outcome.
+     * @throws UnsupportedException When any stage leaves the supported subset.
+     */
+    protected function verifySupported(Stmt\Function_|Stmt\ClassMethod $function): VerificationResult
+    {
+        $signature = $this->signatures->read($function);
+        $contracts = $this->contracts->read($function);
+        $precondition = $this->precondition($signature, $contracts);
+        $execution = $this->engine->analyse($function->stmts ?? [], $signature->parameters, $signature->returnSort);
+        $violation = $this->obligations->firstViolation($signature->symbols, $precondition, $execution->obligations);
+
+        if ($violation !== null) {
+            return $this->violationResult($function, $violation);
+        }
+
+        $postconditions = $this->postconditionViolations($signature, $contracts, $execution);
+
+        return $this->outcome($function, $this->solver->check($signature->symbols, SmtBuilder::and($precondition, $postconditions)));
+    }
+
+    /**
+     * Reports an obligation that could not be established as unknown.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Verified function.
+     * @param ObligationViolationData $violation Unestablished obligation.
+     * @return VerificationResult Unknown result with the solver's counterexample.
+     */
+    private function violationResult(Stmt\Function_|Stmt\ClassMethod $function, ObligationViolationData $violation): VerificationResult
+    {
+        $message = "Cannot establish {$violation->obligation->description()}. " . $violation->result->diagnostic;
+
+        return $this->result($function, VerificationStatus::Unknown, $message, $violation->result->model);
+    }
+
+    /**
+     * Builds the feasible precondition from parameter domains and preconditions.
+     *
+     * @param SignatureData $signature Symbolic signature.
+     * @param ContractsData $contracts Function contracts.
+     * @return string SMT precondition.
+     * @throws UnsupportedException When the precondition is unsatisfiable or undecided.
+     */
+    private function precondition(SignatureData $signature, ContractsData $contracts): string
+    {
+        $requires = array_map(fn (string $expression): string => $this->contract($expression, $signature->parameters), $contracts->requires);
+        $precondition = SmtBuilder::and(...$signature->domain, ...$requires);
+        $feasibility = $this->solver->check($signature->symbols, $precondition);
+
+        return match ($feasibility->status) {
+            SolverStatus::Satisfiable => $precondition,
+            SolverStatus::Unsatisfiable => throw new UnsupportedException('Preconditions are unsatisfiable.'),
+            SolverStatus::Unknown => throw new UnsupportedException('Precondition feasibility unknown. ' . $feasibility->diagnostic),
+        };
+    }
+
+    /**
+     * Builds the condition that some return violates a postcondition; parameters keep their original values.
+     *
+     * @param SignatureData $signature Symbolic signature.
+     * @param ContractsData $contracts Function contracts.
+     * @param ExecutionResultData $execution Explored body.
+     * @return string SMT disjunction of violating return paths.
+     */
+    private function postconditionViolations(SignatureData $signature, ContractsData $contracts, ExecutionResultData $execution): string
+    {
+        $violations = [];
+        foreach ($execution->returns as $return) {
+            $scope = [...$signature->parameters, $this->signatures->naming()->resultVariable() => $return->value];
+            $postconditions = array_map(fn (string $expression): string => $this->contract($expression, $scope), $contracts->ensures);
+            $violations[] = SmtBuilder::and($return->path, SmtBuilder::not(SmtBuilder::and(...$postconditions)));
+        }
+
+        return SmtBuilder::or(...$violations);
+    }
+
+    /**
+     * Compiles one contract expression to a Boolean SMT term.
+     *
+     * @param string $expression Contract expression in PHP syntax.
+     * @param array<string, ExpressionData> $scope Variables visible to the contract.
+     * @return string Boolean SMT term.
+     * @throws UnsupportedException When the expression is unsupported or not Boolean.
+     */
+    private function contract(string $expression, array $scope): string
+    {
+        return $this->contractCompiler->compile($this->contracts->parse($expression), $scope)->requireSort(SortEnum::Bool)->term;
+    }
+
+    /**
+     * Converts the postcondition check into a verification result.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Verified function.
+     * @param SolverResult $check Solver outcome for the violation condition.
+     * @return VerificationResult Verified, disproved or unknown result.
+     */
+    private function outcome(Stmt\Function_|Stmt\ClassMethod $function, SolverResult $check): VerificationResult
+    {
+        return match ($check->status) {
+            SolverStatus::Unsatisfiable => $this->result($function, VerificationStatus::Verified, 'All postconditions hold within the supported model.'),
+            SolverStatus::Satisfiable => $this->result($function, VerificationStatus::Disproved, 'Postcondition violated.', $check->model),
+            SolverStatus::Unknown => $this->result($function, VerificationStatus::Unknown, 'Solver could not decide. ' . $check->diagnostic),
+        };
+    }
+
+    /**
+     * Creates a result for the function.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Verified function.
+     * @param VerificationStatus $status Outcome.
+     * @param string $message Human-readable explanation.
+     * @param string|null $counterexample Solver model, when available.
+     * @return VerificationResult Result naming the function and its line.
+     */
+    private function result(Stmt\Function_|Stmt\ClassMethod $function, VerificationStatus $status, string $message, ?string $counterexample = null): VerificationResult
+    {
+        return new VerificationResult($this->name($function), $function->getStartLine(), $status, $message, $counterexample);
+    }
+
+    /**
+     * Returns the qualified name of a function or the name of a method.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Function declaration.
+     * @return string Display name.
+     */
+    private function name(Stmt\Function_|Stmt\ClassMethod $function): string
+    {
+        return $function instanceof Stmt\Function_
             ? ($function->namespacedName ?? $function->name)->toString()
             : $function->name->toString();
-        $line = $function->getStartLine();
-
-        try {
-            if (PHP_INT_SIZE !== 8 || $function->byRef || $function->stmts === null
-                || ($function instanceof Stmt\ClassMethod && !$function->isStatic())) {
-                throw new Unsupported('Only concrete, non-reference functions and static methods on 64-bit PHP are supported.');
-            }
-
-            $returnSort = $this->sort($function->returnType);
-            $variables = [];
-            $symbols = [];
-            $domain = [];
-
-            foreach ($function->params as $parameter) {
-                $nameOfParameter = $parameter->var->name ?? null;
-                if (!is_string($nameOfParameter) || !preg_match('/^[a-zA-Z_][a-zA-Z_0-9]*$/D', $nameOfParameter)
-                    || $nameOfParameter === 'result' || isset($variables[$nameOfParameter])
-                    || $parameter->byRef || $parameter->variadic
-                    || $parameter->default !== null) {
-                    throw new Unsupported('Unsupported parameter declaration.');
-                }
-
-                $sort = $this->sort($parameter->type);
-                $symbol = 'v_' . $nameOfParameter;
-                $symbols[$symbol] = $sort;
-                $variables[$nameOfParameter] = new Expression($sort, $symbol);
-                if ($sort === 'Int') {
-                    $domain[] = Logic::integerRange($symbol);
-                }
-            }
-
-            [$requires, $ensures] = $this->contracts($function);
-            if ($ensures === []) {
-                throw new Unsupported('At least one postcondition is required.');
-            }
-
-            foreach ($requires as $expression) {
-                $domain[] = $this->contract($expression, $variables);
-            }
-
-            $precondition = Logic::and(...$domain);
-            $feasibility = $this->solver->check($symbols, $precondition);
-            if ($feasibility->status !== SolverStatus::Satisfiable) {
-                throw new Unsupported($feasibility->status === SolverStatus::Unsatisfiable
-                    ? 'Preconditions are unsatisfiable.'
-                    : 'Precondition feasibility unknown. ' . $feasibility->diagnostic);
-            }
-
-            $flow = (new ControlFlow($this->compiler, $variables, $returnSort))->analyse($function->stmts);
-            $safety = $this->solver->check($symbols, Logic::and($precondition, Logic::or(...$flow['unsafe'])));
-            if ($safety->status !== SolverStatus::Unsatisfiable) {
-                return new VerificationResult($name, $line, VerificationStatus::Unknown,
-                    'Cannot establish integer safety or complete return coverage. ' . $safety->diagnostic,
-                    $safety->model);
-            }
-
-            $violations = [];
-            foreach ($flow['returns'] as $return) {
-                $scope = [...$variables, 'result' => $return['value']];
-                $postconditions = [];
-                foreach ($ensures as $expression) {
-                    $postconditions[] = $this->contract($expression, $scope);
-                }
-                $violations[] = Logic::and($return['path'], Logic::not(Logic::and(...$postconditions)));
-            }
-
-            $check = $this->solver->check($symbols, Logic::and($precondition, Logic::or(...$violations)));
-
-            return match ($check->status) {
-                SolverStatus::Unsatisfiable => new VerificationResult($name, $line, VerificationStatus::Verified, 'All postconditions hold within the supported model.'),
-                SolverStatus::Satisfiable => new VerificationResult($name, $line, VerificationStatus::Disproved, 'Postcondition violated.', $check->model),
-                SolverStatus::Unknown => new VerificationResult($name, $line, VerificationStatus::Unknown, 'Solver could not decide. ' . $check->diagnostic),
-            };
-        } catch (Unsupported | Error $exception) {
-            return new VerificationResult($name, $line, VerificationStatus::Unknown, $exception->getMessage());
-        }
-    }
-
-    private function sort(null|Node\Identifier|Node\Name|Node\ComplexType $type): string
-    {
-        return match ($type instanceof Node\Identifier ? strtolower($type->name) : null) {
-            'int' => 'Int',
-            'bool' => 'Bool',
-            default => throw new Unsupported('Only int and bool types are supported.'),
-        };
-    }
-
-    private function contractType(Node\Attribute $attribute): ?string
-    {
-        return match (strtolower($attribute->name->toString())) {
-            strtolower(Requires::class) => 'requires',
-            strtolower(Ensures::class) => 'ensures',
-            default => null,
-        };
-    }
-
-    /** @return array{list<string>, list<string>} */
-    private function contracts(Stmt\Function_|Stmt\ClassMethod $function): array
-    {
-        $requires = [];
-        $ensures = [];
-
-        foreach ($function->attrGroups as $group) {
-            foreach ($group->attrs as $attribute) {
-                $type = $this->contractType($attribute);
-                if ($type === null) {
-                    continue;
-                }
-
-                $argument = $attribute->args[0] ?? null;
-                if (count($attribute->args) !== 1 || !$argument instanceof Node\Arg
-                    || $argument->unpack || $argument->byRef
-                    || ($argument->name !== null && $argument->name->toString() !== 'expression')
-                    || !$argument->value instanceof Node\Scalar\String_) {
-                    throw new Unsupported('Contract requires one literal string.');
-                }
-
-                if ($type === 'requires') {
-                    $requires[] = $argument->value->value;
-                } else {
-                    $ensures[] = $argument->value->value;
-                }
-            }
-        }
-
-        return [$requires, $ensures];
-    }
-
-    /** @param array<string, Expression> $variables */
-    private function contract(string $expression, array $variables): string
-    {
-        $nodes = $this->parser->parse('<?php return ' . $expression . ';');
-        if (count($nodes ?? []) !== 1 || !$nodes[0] instanceof Stmt\Return_ || $nodes[0]->expr === null) {
-            throw new Unsupported('Contract must contain exactly one expression.');
-        }
-
-        return $this->compiler->compile($nodes[0]->expr, $variables, true)->requireSort('Bool')->term;
     }
 }
