@@ -40,12 +40,13 @@ class IfHandler implements StatementHandlerInterface
         $states = [];
         $remaining = $state;
         foreach ([$statement, ...$statement->elseifs] as $branch) {
-            $condition = $context->evaluate($branch->cond, $remaining)?->requireSort(SortEnum::Bool);
-            if ($condition === null) {
+            $evaluation = $context->evaluateWithEffects($branch->cond, $remaining);
+            if ($evaluation === null) {
                 return $states;
             }
 
-            $remaining = $remaining->withPath($context->obligations()->assumeSafe($remaining->path, $condition));
+            $condition = $evaluation->value->requireSort(SortEnum::Bool);
+            $remaining = $evaluation->state->withPath($context->obligations()->assumeSafe($evaluation->state->path, $condition));
             $states = [...$states, ...$context->walk($branch->stmts, [$remaining->assuming($condition->term)])];
             $remaining = $remaining->assuming(SmtBuilder::not($condition->term));
         }

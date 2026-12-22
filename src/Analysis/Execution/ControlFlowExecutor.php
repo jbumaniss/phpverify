@@ -7,13 +7,13 @@ namespace PHPVerify\Analysis\Execution;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
+use PHPVerify\Analysis\Data\EvaluationData;
 use PHPVerify\Analysis\Data\ExecutionResultData;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\ReturnPointData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Enum\ObligationEnum;
 use PHPVerify\Analysis\Enum\SortEnum;
-use PHPVerify\Analysis\Exception\UndefinedVariableException;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Policy\AnalysisLimitsPolicy;
 use PHPVerify\Analysis\Smt\SmtBuilder;
@@ -28,7 +28,9 @@ final class ControlFlowExecutor implements ExecutionContextInterface
 
     private ProofObligationCollector $obligations;
 
-    private int $steps = 0;
+    private ExplorationBudget $budget;
+
+    private SideEffectEvaluator $effects;
 
     /**
      * @param ExpressionCompiler $compiler Compiles program expressions.
@@ -45,6 +47,8 @@ final class ControlFlowExecutor implements ExecutionContextInterface
         private readonly SortEnum $returnSort,
     ) {
         $this->obligations = new ProofObligationCollector();
+        $this->budget = new ExplorationBudget($limits->maxSteps());
+        $this->effects = new SideEffectEvaluator($compiler, $this->budget);
     }
 
     /**
@@ -76,13 +80,13 @@ final class ControlFlowExecutor implements ExecutionContextInterface
     /** @inheritDoc */
     public function evaluate(Expr $expression, SymbolicStateData $state): ?ExpressionData
     {
-        try {
-            return $this->compiler->compile($expression, $state->variables);
-        } catch (UndefinedVariableException) {
-            $this->obligations->add(ObligationEnum::VariableInitialization, $state->path);
+        return $this->effects->evaluateWithoutEffects($expression, $state, $this->obligations);
+    }
 
-            return null;
-        }
+    /** @inheritDoc */
+    public function evaluateWithEffects(Expr $expression, SymbolicStateData $state): ?EvaluationData
+    {
+        return $this->effects->evaluate($expression, $state, $this->obligations);
     }
 
     /** @inheritDoc */
@@ -120,7 +124,7 @@ final class ControlFlowExecutor implements ExecutionContextInterface
     {
         $next = [];
         foreach ($states as $state) {
-            $this->countStep();
+            $this->budget->spend();
             $next = [...$next, ...$this->handlerFor($statement)->execute($statement, $state, $this)];
         }
 
@@ -156,17 +160,5 @@ final class ControlFlowExecutor implements ExecutionContextInterface
         return new UnsupportedException($statement instanceof Stmt\Expression
             ? 'Unsupported expression statement: ' . $statement->expr->getType()
             : 'Unsupported statement: ' . $statement->getType());
-    }
-
-    /**
-     * Counts one statement execution against the step limit.
-     *
-     * @throws UnsupportedException When the limit is exceeded.
-     */
-    private function countStep(): void
-    {
-        if (++$this->steps > $this->limits->maxSteps()) {
-            throw new UnsupportedException('Control-flow exploration limit exceeded.');
-        }
     }
 }

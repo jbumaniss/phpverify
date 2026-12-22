@@ -12,16 +12,18 @@ use PHPVerify\Analysis\Data\ExpressionData;
 class AnalysisLimitsPolicy
 {
     /**
-     * @param int $steps Maximum statement executions across all paths.
+     * @param int $steps Maximum statement executions and variable updates across all paths.
      * @param int $termLength Maximum size in bytes of a compiled expression: its term plus its safety condition.
+     * @param int $expressionNodes Maximum number of AST nodes in one evaluated statement expression.
      */
     public function __construct(
         private readonly int $steps = 2048,
         private readonly int $termLength = 65536,
+        private readonly int $expressionNodes = 4096,
     ) {}
 
     /**
-     * Returns the maximum number of statement executions across all paths.
+     * Returns the maximum number of statement executions and variable updates across all paths.
      *
      * @return int Positive step budget.
      */
@@ -38,6 +40,16 @@ class AnalysisLimitsPolicy
     public function maxTermLength(): int
     {
         return $this->termLength;
+    }
+
+    /**
+     * Returns the maximum number of AST nodes traversed in one evaluated statement expression.
+     *
+     * @return int Positive node budget.
+     */
+    public function maxExpressionNodes(): int
+    {
+        return $this->expressionNodes;
     }
 
     /**

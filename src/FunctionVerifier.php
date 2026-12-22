@@ -59,7 +59,11 @@ readonly class FunctionVerifier
         $this->signatures = $signatures ?? new SignatureReader();
         $this->contracts = $contracts ?? new ContractReader($parser);
         $this->engine = $engine ?? new ExecutionEngine();
-        $this->contractCompiler = $contractCompiler ?? new ExpressionCompiler(new MathematicalIntegerSemantics(), limits: $this->engine->limits());
+        $this->contractCompiler = $contractCompiler ?? new ExpressionCompiler(
+            new MathematicalIntegerSemantics(),
+            limits: $this->engine->limits(),
+            functions: $this->engine->functions(),
+        );
         $this->obligations = $obligations ?? new ObligationChecker($solver);
     }
 
@@ -239,7 +243,7 @@ readonly class FunctionVerifier
      */
     private function contract(string $expression, array $scope): ExpressionData
     {
-        return $this->contractCompiler->compile($this->contracts->parse($expression), $scope)->requireSort(SortEnum::Bool);
+        return $this->contractCompiler->compileSideEffectFree($this->contracts->parse($expression), $scope)->requireSort(SortEnum::Bool);
     }
 
     /**

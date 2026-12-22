@@ -6,6 +6,7 @@ namespace PHPVerify\Analysis\Compiler\Rule;
 
 use PhpParser\Node\Expr;
 use PhpParser\Node\Expr\BinaryOp;
+use PHPVerify\Analysis\Compiler\EvaluationOrderInterface;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Compiler\ExpressionRuleInterface;
 use PHPVerify\Analysis\Data\ExpressionData;
@@ -15,7 +16,7 @@ use PHPVerify\Analysis\Smt\SmtBuilder;
 /**
  * Compiles === and !== between operands of the same sort.
  */
-class StrictEqualityRule implements ExpressionRuleInterface
+class StrictEqualityRule implements ExpressionRuleInterface, EvaluationOrderInterface
 {
     /**
      * Accepts identity and non-identity nodes.
@@ -26,6 +27,17 @@ class StrictEqualityRule implements ExpressionRuleInterface
     public function supports(Expr $node): bool
     {
         return $node instanceof BinaryOp\Identical || $node instanceof BinaryOp\NotIdentical;
+    }
+
+    /**
+     * Lists both operands, left first.
+     *
+     * @param Expr $node Identity node.
+     * @return list<Expr> Operands in evaluation order.
+     */
+    public function evaluationOrder(Expr $node): array
+    {
+        return [$node->left, $node->right];
     }
 
     /**

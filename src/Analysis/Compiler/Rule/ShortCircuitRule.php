@@ -6,6 +6,7 @@ namespace PHPVerify\Analysis\Compiler\Rule;
 
 use PhpParser\Node\Expr;
 use PhpParser\Node\Expr\BinaryOp;
+use PHPVerify\Analysis\Compiler\EvaluationOrderInterface;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Compiler\ExpressionRuleInterface;
 use PHPVerify\Analysis\Data\ExpressionData;
@@ -15,7 +16,7 @@ use PHPVerify\Analysis\Smt\SmtBuilder;
 /**
  * Compiles && and || so the right operand only needs to be safe when it is evaluated.
  */
-class ShortCircuitRule implements ExpressionRuleInterface
+class ShortCircuitRule implements ExpressionRuleInterface, EvaluationOrderInterface
 {
     /**
      * Accepts Boolean and/or nodes.
@@ -26,6 +27,17 @@ class ShortCircuitRule implements ExpressionRuleInterface
     public function supports(Expr $node): bool
     {
         return $node instanceof BinaryOp\BooleanAnd || $node instanceof BinaryOp\BooleanOr;
+    }
+
+    /**
+     * Lists only the left operand; the right one is evaluated conditionally.
+     *
+     * @param Expr $node Boolean and/or node.
+     * @return list<Expr> The left operand.
+     */
+    public function evaluationOrder(Expr $node): array
+    {
+        return [$node->left];
     }
 
     /**

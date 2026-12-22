@@ -36,9 +36,10 @@ class ReturnHandler implements StatementHandlerInterface
      */
     public function execute(Stmt $statement, SymbolicStateData $state, ExecutionContextInterface $context): array
     {
-        $value = $context->evaluate($statement->expr, $state)?->requireSort($context->returnSort());
-        if ($value !== null) {
-            $context->addReturn(new ReturnPointData($context->obligations()->assumeSafe($state->path, $value), $value->withoutSafety()));
+        $evaluation = $context->evaluateWithEffects($statement->expr, $state);
+        if ($evaluation !== null) {
+            $value = $evaluation->value->requireSort($context->returnSort());
+            $context->addReturn(new ReturnPointData($context->obligations()->assumeSafe($evaluation->state->path, $value), $value->withoutSafety()));
         }
 
         return [];

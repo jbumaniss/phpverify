@@ -4,20 +4,25 @@ declare(strict_types=1);
 
 namespace PHPVerify\Analysis\Compiler;
 
+use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PHPVerify\Analysis\Compiler\Rule\ArithmeticRule;
 use PHPVerify\Analysis\Compiler\Rule\BooleanConstantRule;
 use PHPVerify\Analysis\Compiler\Rule\BooleanNotRule;
 use PHPVerify\Analysis\Compiler\Rule\ComparisonRule;
+use PHPVerify\Analysis\Compiler\Rule\IntegerDivisionRule;
 use PHPVerify\Analysis\Compiler\Rule\IntegerLiteralRule;
 use PHPVerify\Analysis\Compiler\Rule\ShortCircuitRule;
 use PHPVerify\Analysis\Compiler\Rule\StrictEqualityRule;
 use PHPVerify\Analysis\Compiler\Rule\UnaryMinusRule;
+use PHPVerify\Analysis\Compiler\Rule\UpdateValueRule;
 use PHPVerify\Analysis\Compiler\Rule\VariableReadRule;
 use PHPVerify\Analysis\Data\ExpressionData;
+use PHPVerify\Analysis\Data\UpdateScanData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
-use PHPVerify\Analysis\Policy\VariablePolicy;
 use PHPVerify\Analysis\Policy\AnalysisLimitsPolicy;
+use PHPVerify\Analysis\Policy\FunctionCallPolicy;
+use PHPVerify\Analysis\Policy\VariablePolicy;
 use PHPVerify\Analysis\Semantics\BoundedIntegerSemantics;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
 
@@ -34,18 +39,42 @@ class ExpressionCompiler
      * @param VariablePolicy $variables Policy deciding which variable names are locals.
      * @param list<ExpressionRuleInterface>|null $rules Rules in priority order; null uses defaultRules().
      * @param AnalysisLimitsPolicy $limits Analysis limits; the single authority for expression size and exploration steps.
+     * @param FunctionCallPolicy $functions Policy deciding which global function a call certainly invokes.
      */
     public function __construct(
         private readonly IntegerSemanticsInterface $integers = new BoundedIntegerSemantics(),
         private readonly VariablePolicy $variables = new VariablePolicy(),
         ?array $rules = null,
         private readonly AnalysisLimitsPolicy $limits = new AnalysisLimitsPolicy(),
+        private readonly FunctionCallPolicy $functions = new FunctionCallPolicy(),
     ) {
         $this->rules = $rules ?? $this->defaultRules();
     }
 
     /**
+     * Compiles a whole expression that must not change variables: the entry point for contracts and side-effect-free evaluation.
+     *
+     * Every node is checked once, within maxExpressionNodes(), before compilation, so an update is rejected even
+     * inside an operand a rule does not compile.
+     *
+     * @param Expr $node PHP expression node.
+     * @param array<string, ExpressionData> $variables Symbolic value of each initialized variable.
+     * @return ExpressionData Compiled expression.
+     * @throws UnsupportedException When the expression contains an update, or exceeds a limit or the supported subset.
+     */
+    public function compileSideEffectFree(Expr $node, array $variables): ExpressionData
+    {
+        $updates = $this->scan($node)->updates;
+
+        return $updates === []
+            ? $this->compile($node, $variables)
+            : throw new UnsupportedException('Unsupported update in an expression evaluated without side effects: ' . $updates[0][0]->getType());
+    }
+
+    /**
      * Compiles an expression in the given variable scope; rules call it for every operand.
+     *
+     * Callers compiling a whole expression use compileSideEffectFree(), or scan() it first.
      *
      * @param Expr $node PHP expression node.
      * @param array<string, ExpressionData> $variables Symbolic value of each initialized variable.
@@ -59,6 +88,22 @@ class ExpressionCompiler
         return $this->limits->allowsExpression($expression)
             ? $expression
             : throw new UnsupportedException('Symbolic expression size limit exceeded.');
+    }
+
+    /**
+     * Collects the update facts of an expression in one traversal bounded by maxExpressionNodes().
+     *
+     * @param Expr $expression Whole expression to scan.
+     * @return UpdateScanData Update counts, variable occurrences and updates with their targets.
+     * @throws UnsupportedException When the node limit is exceeded.
+     */
+    public function scan(Expr $expression): UpdateScanData
+    {
+        $nodes = 0;
+        $updatesBelow = $occurrences = $updates = [];
+        $this->visit($expression, $nodes, $updatesBelow, $occurrences, $updates);
+
+        return new UpdateScanData($updatesBelow, $occurrences, $updates);
     }
 
     /**
@@ -92,6 +137,16 @@ class ExpressionCompiler
     }
 
     /**
+     * Returns the function call policy shared by rules recognising built-in functions.
+     *
+     * @return FunctionCallPolicy Global function resolution policy.
+     */
+    public function functions(): FunctionCallPolicy
+    {
+        return $this->functions;
+    }
+
+    /**
      * Lists the built-in rules; override to add or replace rules.
      *
      * @return list<ExpressionRuleInterface> Rules in priority order.
@@ -107,18 +162,77 @@ class ExpressionCompiler
             new ShortCircuitRule(),
             new StrictEqualityRule(),
             new ArithmeticRule(),
+            new IntegerDivisionRule($this->functions),
             new ComparisonRule(),
+            new UpdateValueRule(),
         ];
     }
 
     /**
-     * Finds the first rule supporting the node.
+     * Visits a node and its descendants, counting nodes, variable occurrences and updates.
+     *
+     * @param Node $node Node to visit.
+     * @param int $nodes Nodes visited so far.
+     * @param array<int, int> $updatesBelow Update count per node containing updates.
+     * @param array<string, int> $occurrences Occurrences per variable name.
+     * @param list<array{Expr, string|null, int}> $updates Each update, its statically named target and the target's occurrences in its assigned expression.
+     * @return int Number of updates in the node's subtree.
+     * @throws UnsupportedException When the node limit is exceeded.
+     */
+    private function visit(Node $node, int &$nodes, array &$updatesBelow, array &$occurrences, array &$updates): int
+    {
+        if (++$nodes > $this->limits->maxExpressionNodes()) {
+            throw new UnsupportedException('Symbolic expression node limit exceeded.');
+        }
+
+        if ($node instanceof Expr\Variable && is_string($node->name)) {
+            $occurrences[$node->name] = ($occurrences[$node->name] ?? 0) + 1;
+        }
+
+        $target = $node instanceof Expr && UpdateValueRule::isUpdate($node) ? self::targetName($node) : null;
+        $before = $target === null ? 0 : $occurrences[$target] ?? 0;
+        $count = 0;
+        foreach ($node->getSubNodeNames() as $name) {
+            foreach (is_array($node->$name) ? $node->$name : [$node->$name] as $child) {
+                if ($child instanceof Node) {
+                    $count += $this->visit($child, $nodes, $updatesBelow, $occurrences, $updates);
+                }
+            }
+        }
+
+        if ($node instanceof Expr && UpdateValueRule::isUpdate($node)) {
+            $updates[] = [$node, $target, $target === null ? 0 : $occurrences[$target] - $before - 1];
+            ++$count;
+        }
+
+        if ($count > 0) {
+            $updatesBelow[spl_object_id($node)] = $count;
+        }
+
+        return $count;
+    }
+
+    /**
+     * Returns the statically named variable an update changes.
+     *
+     * @param Expr $update Update node.
+     * @return string|null Variable name, or null for other targets.
+     */
+    private static function targetName(Expr $update): ?string
+    {
+        $var = $update->var ?? null;
+
+        return $var instanceof Expr\Variable && is_string($var->name) ? $var->name : null;
+    }
+
+    /**
+     * Finds the first rule supporting the node, the rule that compiles it.
      *
      * @param Expr $node PHP expression node.
      * @return ExpressionRuleInterface Matching rule.
      * @throws UnsupportedException When no rule matches.
      */
-    private function ruleFor(Expr $node): ExpressionRuleInterface
+    public function ruleFor(Expr $node): ExpressionRuleInterface
     {
         foreach ($this->rules as $rule) {
             if ($rule->supports($node)) {

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PHPVerify\Analysis\Compiler\Rule;
 
 use PhpParser\Node\Expr;
+use PHPVerify\Analysis\Compiler\EvaluationOrderInterface;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Compiler\ExpressionRuleInterface;
 use PHPVerify\Analysis\Data\ExpressionData;
@@ -14,7 +15,7 @@ use PHPVerify\Analysis\Smt\SmtBuilder;
 /**
  * Compiles Boolean negation.
  */
-class BooleanNotRule implements ExpressionRuleInterface
+class BooleanNotRule implements ExpressionRuleInterface, EvaluationOrderInterface
 {
     /**
      * Accepts Boolean negation nodes.
@@ -25,6 +26,17 @@ class BooleanNotRule implements ExpressionRuleInterface
     public function supports(Expr $node): bool
     {
         return $node instanceof Expr\BooleanNot;
+    }
+
+    /**
+     * Lists the negated operand.
+     *
+     * @param Expr $node Boolean negation node.
+     * @return list<Expr> Operands in evaluation order.
+     */
+    public function evaluationOrder(Expr $node): array
+    {
+        return [$node->expr];
     }
 
     /**

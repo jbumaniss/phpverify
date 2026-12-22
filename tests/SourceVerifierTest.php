@@ -358,24 +358,6 @@ final class SourceVerifierTest extends TestCase
             'Undefined variable: $y.',
         ];
 
-        yield 'unsupported compound assignment' => [
-            <<<'PHP'
-            #[\PHPVerify\Ensures('$result === 1')]
-            function compound(int $x): int { $x += 1; return 1; }
-            PHP,
-            VerificationStatus::Unknown,
-            'Expr_AssignOp_Plus',
-        ];
-
-        yield 'unsupported increment' => [
-            <<<'PHP'
-            #[\PHPVerify\Ensures('$result === 1')]
-            function increment(int $x): int { $x++; return 1; }
-            PHP,
-            VerificationStatus::Unknown,
-            'Expr_PostInc',
-        ];
-
         yield 'unsupported reference assignment' => [
             <<<'PHP'
             #[\PHPVerify\Ensures('$result === 1')]
@@ -412,22 +394,419 @@ final class SourceVerifierTest extends TestCase
             'Only assignments to local variables are supported.',
         ];
 
-        yield 'unsupported chained assignment' => [
+        yield 'postfix increment yields the previous value' => [
             <<<'PHP'
-            #[\PHPVerify\Ensures('$result === 1')]
-            function chained(int $x): int { $a = $b = $x; return 1; }
+            #[\PHPVerify\Requires('$x > -1000 && $x < 1000')]
+            #[\PHPVerify\Ensures('$result === 10 * $x + $x + 1')]
+            function postfix(int $x): int { $y = $x++; return 10 * $y + $x; }
             PHP,
-            VerificationStatus::Unknown,
-            'Expr_Assign',
+            VerificationStatus::Verified,
         ];
 
-        yield 'unsupported assignment inside condition' => [
+        yield 'prefix increment yields the new value' => [
             <<<'PHP'
-            #[\PHPVerify\Ensures('$result === 1')]
-            function inline(int $x): int { if (($y = $x) > 0) { return 1; } return 1; }
+            #[\PHPVerify\Requires('$x > -1000 && $x < 1000')]
+            #[\PHPVerify\Ensures('$result === 11 * ($x + 1)')]
+            function prefix(int $x): int { $y = ++$x; return 10 * $y + $x; }
+            PHP,
+            VerificationStatus::Verified,
+        ];
+
+        yield 'postfix and prefix values are not interchangeable' => [
+            <<<'PHP'
+            #[\PHPVerify\Requires('$x < 1000')]
+            #[\PHPVerify\Ensures('$result === $x + 1')]
+            function postfix(int $x): int { return $x++; }
+            PHP,
+            VerificationStatus::Disproved,
+        ];
+
+        yield 'decrement statements' => [
+            <<<'PHP'
+            #[\PHPVerify\Requires('$x > -1000')]
+            #[\PHPVerify\Ensures('$result === $x - 2')]
+            function decrement(int $x): int { $x--; --$x; return $x; }
+            PHP,
+            VerificationStatus::Verified,
+        ];
+
+        yield 'increment at the integer maximum' => [
+            <<<'PHP'
+            #[\PHPVerify\Requires('$x <= 9223372036854775807')]
+            #[\PHPVerify\Ensures('true')]
+            function increment(int $x): int { $x++; return 0; }
             PHP,
             VerificationStatus::Unknown,
-            'Expr_Assign',
+            'Cannot establish integer safety.',
+        ];
+
+        yield 'increment just below the integer maximum' => [
+            <<<'PHP'
+            #[\PHPVerify\Requires('$x < 9223372036854775807')]
+            #[\PHPVerify\Ensures('$result === $x + 1')]
+            function increment(int $x): int { $x++; return $x; }
+            PHP,
+            VerificationStatus::Verified,
+        ];
+
+        yield 'decrement at the integer minimum' => [
+            <<<'PHP'
+            #[\PHPVerify\Ensures('true')]
+            function decrement(int $x): int { --$x; return 0; }
+            PHP,
+            VerificationStatus::Unknown,
+            'Cannot establish integer safety.',
+        ];
+
+        yield 'postfix increment overflow is checked although its value is the old one' => [
+            <<<'PHP'
+            #[\PHPVerify\Ensures('$result === $x')]
+            function postfix(int $x): int { return $x++; }
+            PHP,
+            VerificationStatus::Unknown,
+            'Cannot establish integer safety.',
+        ];
+
+        yield 'compound assignments' => [
+            <<<'PHP'
+            #[\PHPVerify\Requires('$x >= 0 && $x < 1000 && $y >= 0 && $y < 1000')]
+            #[\PHPVerify\Ensures('$result === 3 * ($x + $y) - $y')]
+            function compound(int $x, int $y): int { $total = $x; $total += $y; $total *= 3; $total -= $y; return $total; }
+            PHP,
+            VerificationStatus::Verified,
+        ];
+
+        yield 'compound assignment reading its own target' => [
+            <<<'PHP'
+            #[\PHPVerify\Requires('$x >= 0 && $x < 1000')]
+            #[\PHPVerify\Ensures('$result === 4 * $x')]
+            function doubled(int $x): int { $x += $x; $x *= 2; return $x; }
+            PHP,
+            VerificationStatus::Verified,
+        ];
+
+        yield 'compound assignment overflow' => [
+            <<<'PHP'
+            #[\PHPVerify\Requires('$x > 0')]
+            #[\PHPVerify\Ensures('true')]
+            function grow(int $x): int { $x *= 2; return 0; }
+            PHP,
+            VerificationStatus::Unknown,
+            'Cannot establish integer safety.',
+        ];
+
+        yield 'incorrect compound assignment' => [
+            <<<'PHP'
+            #[\PHPVerify\Requires('$x >= 0 && $x < 1000')]
+            #[\PHPVerify\Ensures('$result === $x + 1')]
+            function shrink(int $x): int { $x -= 1; return $x; }
+            PHP,
+            VerificationStatus::Disproved,
+        ];
+
+        yield 'compound assignment in a nested expression' => [
+            <<<'PHP'
+            #[\PHPVerify\Requires('$x >= 0 && $x < 1000')]
+            #[\PHPVerify\Ensures('$result === 2 * $x + 1 + 2 * $x')]
+            function nested(int $x): int { $y = ($x *= 2) + 1; return $y + $x; }
+            PHP,
+            VerificationStatus::Verified,
+        ];
+
+        yield 'updates of different variables in one expression' => [
+            <<<'PHP'
+            #[\PHPVerify\Requires('$x >= 0 && $x < 1000 && $y >= 0 && $y < 1000')]
+            #[\PHPVerify\Ensures('$result === 2 * ($x + 1) - $y + 10 * ($x + 1) + 100 * ($y - 1)')]
+            function nested(int $x, int $y): int { $z = 2 * ++$x - $y--; return $z + 10 * $x + 100 * $y; }
+            PHP,
+            VerificationStatus::Verified,
+        ];
+
+        yield 'chained assignment' => [
+            <<<'PHP'
+            #[\PHPVerify\Requires('$x >= 0 && $x < 1000')]
+            #[\PHPVerify\Ensures('$result === 2 * $x')]
+            function chained(int $x): int { $a = $b = $x; return $a + $b; }
+            PHP,
+            VerificationStatus::Verified,
+        ];
+
+        yield 'assignment inside condition' => [
+            <<<'PHP'
+            #[\PHPVerify\Ensures('$result === $x || $result === 0')]
+            function inline(int $x): int { if (($y = $x) > 0) { return $y; } return 0; }
+            PHP,
+            VerificationStatus::Verified,
+        ];
+
+        yield 'increment inside condition applies to every branch' => [
+            <<<'PHP'
+            #[\PHPVerify\Requires('$x >= 0 && $x < 1000')]
+            #[\PHPVerify\Ensures('$result === $x + 1 || $result === -($x + 1)')]
+            #[\PHPVerify\Ensures('($x >= 1 && $result > 0) || ($x < 1 && $result < 0)')]
+            function branch(int $x): int { if (++$x > 1) { return $x; } return 0 - $x; }
+            PHP,
+            VerificationStatus::Verified,
+        ];
+
+        yield 'updates stay isolated to their branch' => [
+            <<<'PHP'
+            #[\PHPVerify\Requires('$x > -1000 && $x < 1000')]
+            #[\PHPVerify\Ensures('($flag && $result === $x + 1) || (!$flag && $result === $x - 1)')]
+            function branch(int $x, bool $flag): int { if ($flag) { $x++; } else { $x--; } return $x; }
+            PHP,
+            VerificationStatus::Verified,
+        ];
+
+        yield 'increment after reassignment' => [
+            <<<'PHP'
+            #[\PHPVerify\Ensures('$result === 6')]
+            function reassigned(int $x): int { $x = 5; $x++; return $x; }
+            PHP,
+            VerificationStatus::Verified,
+        ];
+
+        yield 'unsupported order-dependent read after update' => [
+            <<<'PHP'
+            #[\PHPVerify\Requires('$x < 1000')]
+            #[\PHPVerify\Ensures('$result === 2 * $x + 1')]
+            function ordered(int $x): int { return $x + $x++; }
+            PHP,
+            VerificationStatus::Unknown,
+            'Unsupported evaluation order: $x is updated',
+        ];
+
+        yield 'unsupported order-dependent read in a nested operand' => [
+            <<<'PHP'
+            #[\PHPVerify\Requires('$x < 1000')]
+            #[\PHPVerify\Ensures('$result === 2 * $x')]
+            function ordered(int $x): int { return ($x + 0) + $x++; }
+            PHP,
+            VerificationStatus::Unknown,
+            'Unsupported evaluation order: $x is updated',
+        ];
+
+        yield 'unsupported repeated update of one variable' => [
+            <<<'PHP'
+            #[\PHPVerify\Requires('$x < 1000')]
+            #[\PHPVerify\Ensures('$result === $x')]
+            function ordered(int $x): int { $x = $x++; return $x; }
+            PHP,
+            VerificationStatus::Unknown,
+            'Unsupported evaluation order: $x is updated',
+        ];
+
+        yield 'unsupported update in short-circuit operand' => [
+            <<<'PHP'
+            #[\PHPVerify\Requires('$x < 1000')]
+            #[\PHPVerify\Ensures('$result >= 0')]
+            function guarded(int $x, bool $flag): int { if ($flag && ++$x > 1) { return 1; } return 0; }
+            PHP,
+            VerificationStatus::Unknown,
+            'Unsupported update in Expr_BinaryOp_BooleanAnd',
+        ];
+
+        yield 'unsupported null-coalescing assignment' => [
+            <<<'PHP'
+            #[\PHPVerify\Ensures('$result === 1')]
+            function coalesce(int $x): int { $x ??= 1; return 1; }
+            PHP,
+            VerificationStatus::Unknown,
+            'Expr_AssignOp_Coalesce',
+        ];
+
+        yield 'unsupported compound concatenation' => [
+            <<<'PHP'
+            #[\PHPVerify\Ensures('$result === 1')]
+            function concat(int $x): int { $x .= 1; return 1; }
+            PHP,
+            VerificationStatus::Unknown,
+            'Expr_BinaryOp_Concat',
+        ];
+
+        yield 'increment of an undefined variable' => [
+            <<<'PHP'
+            #[\PHPVerify\Ensures('$result === 1')]
+            function undefined(int $x): int { $y++; return 1; }
+            PHP,
+            VerificationStatus::Unknown,
+            'Cannot establish variable initialization.',
+        ];
+
+        yield 'unsupported Boolean increment' => [
+            <<<'PHP'
+            #[\PHPVerify\Ensures('$result === $flag')]
+            function toggle(bool $flag): bool { $flag++; return $flag; }
+            PHP,
+            VerificationStatus::Unknown,
+            'Expected Int, got Bool.',
+        ];
+
+        yield 'unsupported increment of a superglobal' => [
+            <<<'PHP'
+            #[\PHPVerify\Ensures('$result === 1')]
+            function superglobal(int $x): int { $_GET++; return 1; }
+            PHP,
+            VerificationStatus::Unknown,
+            'Only assignments to local variables are supported.',
+        ];
+
+        yield 'exact division' => [
+            <<<'PHP'
+            #[\PHPVerify\Requires('$x > -1000 && $x < 1000')]
+            #[\PHPVerify\Ensures('$result === $x')]
+            function halve(int $x): int { return (2 * $x) / 2; }
+            PHP,
+            VerificationStatus::Verified,
+        ];
+
+        yield 'inexact division is a float' => [
+            <<<'PHP'
+            #[\PHPVerify\Ensures('true')]
+            function halve(int $x): int { return $x / 2; }
+            PHP,
+            VerificationStatus::Unknown,
+            'Cannot establish integer safety.',
+        ];
+
+        yield 'division by zero' => [
+            <<<'PHP'
+            #[\PHPVerify\Requires('$x === 0')]
+            #[\PHPVerify\Ensures('true')]
+            function divide(int $x, int $y): int { return $y / $x; }
+            PHP,
+            VerificationStatus::Unknown,
+            'Cannot establish integer safety.',
+        ];
+
+        yield 'division of the integer minimum by minus one' => [
+            <<<'PHP'
+            #[\PHPVerify\Requires('$x === -9223372036854775807 - 1')]
+            #[\PHPVerify\Ensures('true')]
+            function divide(int $x): int { return $x / -1; }
+            PHP,
+            VerificationStatus::Unknown,
+            'Cannot establish integer safety.',
+        ];
+
+        yield 'division of the integer minimum by one' => [
+            <<<'PHP'
+            #[\PHPVerify\Requires('$x === -9223372036854775807 - 1')]
+            #[\PHPVerify\Ensures('$result === $x')]
+            function divide(int $x): int { return $x / 1; }
+            PHP,
+            VerificationStatus::Verified,
+        ];
+
+        yield 'division guarded by divisibility' => [
+            <<<'PHP'
+            #[\PHPVerify\Requires('$x >= 0 && $x < 1000')]
+            #[\PHPVerify\Ensures('$result >= 0 && 2 * $result <= $x')]
+            function half(int $x): int { if ($x % 2 === 0) { return $x / 2; } return ($x - 1) / 2; }
+            PHP,
+            VerificationStatus::Verified,
+        ];
+
+        yield 'modulo keeps the sign of the dividend' => [
+            <<<'PHP'
+            #[\PHPVerify\Requires('$d !== 0')]
+            #[\PHPVerify\Ensures('($x >= 0 && $result >= 0) || ($x < 0 && $result <= 0)')]
+            function remainder(int $x, int $d): int { return $x % $d; }
+            PHP,
+            VerificationStatus::Verified,
+        ];
+
+        yield 'modulo is not Euclidean' => [
+            <<<'PHP'
+            #[\PHPVerify\Requires('$d !== 0')]
+            #[\PHPVerify\Ensures('$result >= 0')]
+            function remainder(int $x, int $d): int { return $x % $d; }
+            PHP,
+            VerificationStatus::Disproved,
+        ];
+
+        yield 'modulo by zero' => [
+            <<<'PHP'
+            #[\PHPVerify\Ensures('true')]
+            function remainder(int $x, int $d): int { return $x % $d; }
+            PHP,
+            VerificationStatus::Unknown,
+            'Cannot establish integer safety.',
+        ];
+
+        yield 'compound division and modulo' => [
+            <<<'PHP'
+            #[\PHPVerify\Requires('$x >= 0 && $x < 1000')]
+            #[\PHPVerify\Ensures('$result === 2 * $x % 7')]
+            function compound(int $x): int { $y = 4 * $x; $y /= 2; $y %= 7; return $y; }
+            PHP,
+            VerificationStatus::Verified,
+        ];
+
+        yield 'intdiv truncates toward zero' => [
+            <<<'PHP'
+            #[\PHPVerify\Requires('$d !== 0 && $x !== -9223372036854775807 - 1')]
+            #[\PHPVerify\Ensures('$result === \intdiv($x, $d) && $x - $result * $d === $x % $d')]
+            function quotient(int $x, int $d): int { return intdiv($x, $d); }
+            PHP,
+            VerificationStatus::Verified,
+        ];
+
+        yield 'intdiv of the integer minimum by minus one' => [
+            <<<'PHP'
+            #[\PHPVerify\Requires('$d !== 0')]
+            #[\PHPVerify\Ensures('true')]
+            function quotient(int $x, int $d): int { return \intdiv($x, $d); }
+            PHP,
+            VerificationStatus::Unknown,
+            'Cannot establish integer safety.',
+        ];
+
+        yield 'unsupported unqualified intdiv in a namespace' => [
+            <<<'PHP'
+            namespace App;
+            #[\PHPVerify\Ensures('true')]
+            function quotient(int $x): int { return intdiv($x, 2); }
+            PHP,
+            VerificationStatus::Unknown,
+            'Expr_FuncCall',
+        ];
+
+        yield 'unsupported imported intdiv' => [
+            <<<'PHP'
+            use function App\intdiv;
+            #[\PHPVerify\Ensures('true')]
+            function quotient(int $x): int { return intdiv($x, 2); }
+            PHP,
+            VerificationStatus::Unknown,
+            'Expr_FuncCall',
+        ];
+
+        yield 'unsupported intdiv with named arguments' => [
+            <<<'PHP'
+            #[\PHPVerify\Ensures('true')]
+            function quotient(int $x): int { return \intdiv(num2: 2, num1: $x); }
+            PHP,
+            VerificationStatus::Unknown,
+            'Expr_FuncCall',
+        ];
+
+        yield 'undefined division in a contract' => [
+            <<<'PHP'
+            #[\PHPVerify\Ensures('$result === $x / 2')]
+            function identity(int $x): int { return $x; }
+            PHP,
+            VerificationStatus::Unknown,
+            'Cannot establish contract well-definedness.',
+        ];
+
+        yield 'unsupported increment in a contract' => [
+            <<<'PHP'
+            #[\PHPVerify\Ensures('$result === $x++')]
+            function identity(int $x): int { return $x; }
+            PHP,
+            VerificationStatus::Unknown,
+            'Expr_PostInc',
         ];
 
         yield 'unsupported call in assignment' => [
