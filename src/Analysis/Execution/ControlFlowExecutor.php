@@ -14,7 +14,6 @@ use PHPVerify\Analysis\Data\ReturnPointData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Enum\ObligationEnum;
 use PHPVerify\Analysis\Enum\SortEnum;
-use PHPVerify\Analysis\Exception\UndefinedVariableException;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Policy\AnalysisLimitsPolicy;
 use PHPVerify\Analysis\Smt\SmtBuilder;
@@ -81,19 +80,13 @@ final class ControlFlowExecutor implements ExecutionContextInterface
     /** @inheritDoc */
     public function evaluate(Expr $expression, SymbolicStateData $state): ?ExpressionData
     {
-        try {
-            return $this->compiler->compile($expression, $state->variables);
-        } catch (UndefinedVariableException) {
-            $this->obligations->add(ObligationEnum::VariableInitialization, $state->path);
-
-            return null;
-        }
+        return $this->effects->evaluateWithoutEffects($expression, $state, $this->obligations);
     }
 
     /** @inheritDoc */
     public function evaluateWithEffects(Expr $expression, SymbolicStateData $state): ?EvaluationData
     {
-        return $this->effects->evaluate($expression, $state, $this);
+        return $this->effects->evaluate($expression, $state, $this->obligations);
     }
 
     /** @inheritDoc */

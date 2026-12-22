@@ -34,7 +34,7 @@ interface ExecutionContextInterface
      * @param Expr $expression Expression to compile.
      * @param SymbolicStateData $state State providing variables and the path condition.
      * @return ExpressionData|null Compiled expression, or null when the path reads an undefined variable.
-     * @throws UnsupportedException When the expression assigns, increments or decrements a variable.
+     * @throws UnsupportedException When the expression contains an assignment, increment or decrement anywhere, even in an operand its rule does not compile, or exceeds an analysis limit.
      */
     public function evaluate(Expr $expression, SymbolicStateData $state): ?ExpressionData;
 

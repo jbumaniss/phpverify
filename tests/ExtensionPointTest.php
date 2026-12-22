@@ -7,6 +7,7 @@ namespace PHPVerify\Tests;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Expr\BinaryOp;
 use PhpParser\Node\Expr\FuncCall;
+use PhpParser\Node\Scalar;
 use PhpParser\Node\Stmt;
 use PhpParser\ParserFactory;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -30,6 +31,7 @@ use PHPVerify\Analysis\Policy\FunctionCallPolicy;
 use PHPVerify\Analysis\Policy\IntegerModelPolicy;
 use PHPVerify\Analysis\Policy\VariablePolicy;
 use PHPVerify\Analysis\Semantics\BoundedIntegerSemantics;
+use PHPVerify\Analysis\Semantics\MathematicalIntegerSemantics;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\FunctionVerifier;
 use PHPVerify\Solver\Z3Solver;
@@ -567,6 +569,92 @@ final class ExtensionPointTest extends TestCase
         self::assertStringContainsString('Unsupported update in an expression evaluated without side effects: Expr_PostInc', $result->message);
     }
 
+    public function testSideEffectFreeEvaluationRejectsUpdatesSkippedByRules(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            #[\PHPVerify\Requires('$x < 1000')]
+            #[\PHPVerify\Ensures('$result === $x')]
+            function traced(int $x): int { echo 0 * $x++; return $x; }
+            PHP;
+
+        $result = $this->verifyWith($source, $this->echoEngine(new ZeroProductCompiler()));
+
+        self::assertSame(VerificationStatus::Unknown, $result->status);
+        self::assertStringContainsString('Unsupported update in an expression evaluated without side effects: Expr_PostInc', $result->message);
+    }
+
+    #[DataProvider('sideEffectFreeNodeBudgets')]
+    public function testSideEffectFreeEvaluationIsBoundedByNodeLimit(int $nodes, VerificationStatus $expected): void
+    {
+        $source = <<<'PHP'
+            <?php
+            #[\PHPVerify\Ensures('true')]
+            function traced(int $x): int { echo $x - $x; return $x; }
+            PHP;
+
+        $result = $this->verifyWith($source, $this->echoEngine(new ExpressionCompiler(limits: new AnalysisLimitsPolicy(expressionNodes: $nodes))));
+
+        self::assertSame($expected, $result->status);
+        if ($expected === VerificationStatus::Unknown) {
+            self::assertStringContainsString('Symbolic expression node limit exceeded.', $result->message);
+        }
+    }
+
+    /**
+     * `$x - $x` has three nodes.
+     *
+     * @return iterable<string, array{int, VerificationStatus}>
+     */
+    public static function sideEffectFreeNodeBudgets(): iterable
+    {
+        yield 'at the limit' => [3, VerificationStatus::Verified];
+        yield 'over the limit' => [2, VerificationStatus::Unknown];
+    }
+
+    public function testContractsRejectUpdatesSkippedByRules(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            #[\PHPVerify\Ensures('0 * $x++ === 0')]
+            function same(int $x): int { return $x; }
+            PHP;
+
+        $result = $this->verifyWith($source, contractCompiler: new ZeroProductCompiler(new MathematicalIntegerSemantics()));
+
+        self::assertSame(VerificationStatus::Unknown, $result->status);
+        self::assertStringContainsString('Unsupported update in an expression evaluated without side effects: Expr_PostInc', $result->message);
+    }
+
+    #[DataProvider('contractNodeBudgets')]
+    public function testContractsAreBoundedByNodeLimit(string $contracts, int $nodes, VerificationStatus $expected): void
+    {
+        $source = "<?php\n{$contracts}\nfunction same(int \$x): int { return \$x; }";
+
+        $result = $this->verifyWith($source, $this->engineWithLimits(new AnalysisLimitsPolicy(expressionNodes: $nodes)));
+
+        self::assertSame($expected, $result->status);
+        if ($expected === VerificationStatus::Unknown) {
+            self::assertStringContainsString('Symbolic expression node limit exceeded.', $result->message);
+        }
+    }
+
+    /**
+     * `$result === $x + 0` and `$x >= $x - 1` have five nodes.
+     *
+     * @return iterable<string, array{string, int, VerificationStatus}>
+     */
+    public static function contractNodeBudgets(): iterable
+    {
+        $ensures = "#[\\PHPVerify\\Ensures('\$result === \$x + 0')]";
+        $requires = "#[\\PHPVerify\\Requires('\$x >= \$x - 1')] #[\\PHPVerify\\Ensures('\$result === \$x')]";
+
+        yield 'postcondition at the limit' => [$ensures, 5, VerificationStatus::Verified];
+        yield 'postcondition over the limit' => [$ensures, 4, VerificationStatus::Unknown];
+        yield 'precondition at the limit' => [$requires, 5, VerificationStatus::Verified];
+        yield 'precondition over the limit' => [$requires, 4, VerificationStatus::Unknown];
+    }
+
     public function testCustomHandlerCanEvaluateUpdates(): void
     {
         $source = <<<'PHP'
@@ -627,6 +715,22 @@ final class ExtensionPointTest extends TestCase
         })->defaults();
 
         return new ExecutionEngine(handlers: [...$prepend, ...$defaults, ...$append]);
+    }
+
+    /**
+     * Builds an engine with the default handlers and an echo handler that evaluates without side effects.
+     *
+     * @param ExpressionCompiler $compiler Program compiler.
+     * @return ExecutionEngine Engine trying EchoEvaluatingHandler first.
+     */
+    private function echoEngine(ExpressionCompiler $compiler): ExecutionEngine
+    {
+        return new class ($compiler) extends ExecutionEngine {
+            protected function defaultHandlers(): array
+            {
+                return [new EchoEvaluatingHandler(), ...parent::defaultHandlers()];
+            }
+        };
     }
 
     /**
@@ -830,5 +934,32 @@ final class SubjectFirstMatchRule extends BooleanMatchRule implements Evaluation
     public function evaluationOrder(Expr $node): array
     {
         return [$node->cond];
+    }
+}
+
+/**
+ * Test rule that folds `0 * $operand` to zero without compiling the operand.
+ */
+final class ZeroProductRule implements ExpressionRuleInterface
+{
+    public function supports(Expr $node): bool
+    {
+        return $node instanceof BinaryOp\Mul && $node->left instanceof Scalar\Int_ && $node->left->value === 0;
+    }
+
+    public function compile(Expr $node, array $variables, ExpressionCompiler $compiler): ExpressionData
+    {
+        return $compiler->integers()->arithmetic('0', SmtBuilder::true());
+    }
+}
+
+/**
+ * Test compiler trying ZeroProductRule before the default rules.
+ */
+final class ZeroProductCompiler extends ExpressionCompiler
+{
+    protected function defaultRules(): array
+    {
+        return [new ZeroProductRule(), ...parent::defaultRules()];
     }
 }

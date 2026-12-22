@@ -12,8 +12,11 @@ use PHPVerify\Analysis\Compiler\EvaluationOrderInterface;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Compiler\Rule\UpdateValueRule;
 use PHPVerify\Analysis\Data\EvaluationData;
+use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Data\UpdateScanData;
+use PHPVerify\Analysis\Enum\ObligationEnum;
+use PHPVerify\Analysis\Exception\UndefinedVariableException;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 
 /**
@@ -23,11 +26,12 @@ use PHPVerify\Analysis\Exception\UnsupportedException;
  * (EvaluationOrderInterface). Each update is applied as an assignment whose value the expression compiler
  * computes, so arithmetic and overflow have a single implementation, and its result is bound for
  * UpdateValueRule. Expressions whose value would depend on PHP's operand fetch order are rejected.
+ * Side-effect-free evaluation goes through the compiler's validated entry point instead.
  */
 final class SideEffectEvaluator
 {
     /**
-     * @param ExpressionCompiler $compiler Program compiler: its rules declare evaluation order, its policies bound traversal and targets.
+     * @param ExpressionCompiler $compiler Program compiler: scans and compiles expressions, its rules declare evaluation order and its policies bound targets.
      * @param ExplorationBudget $budget Step budget each applied update spends.
      */
     public function __construct(
@@ -36,103 +40,90 @@ final class SideEffectEvaluator
     ) {}
 
     /**
+     * Compiles an expression that must not change variables, recording a read of an undefined variable.
+     *
+     * @param Expr $expression Expression to compile.
+     * @param SymbolicStateData $state State providing variables and the path condition.
+     * @param ProofObligationCollector $obligations Collector receiving initialization obligations.
+     * @return ExpressionData|null Compiled expression, or null when the path reads an undefined variable.
+     * @throws UnsupportedException When the expression contains an update, or exceeds a limit or the supported subset.
+     */
+    public function evaluateWithoutEffects(Expr $expression, SymbolicStateData $state, ProofObligationCollector $obligations): ?ExpressionData
+    {
+        return $this->guarded(fn (): ExpressionData => $this->compiler->compileSideEffectFree($expression, $state->variables), $state, $obligations);
+    }
+
+    /**
      * Applies the expression's updates to the state and compiles its value.
      *
      * @param Expr $expression Expression to evaluate.
      * @param SymbolicStateData $state State before evaluation.
-     * @param ExecutionContextInterface $context Context compiling values and recording obligations.
+     * @param ProofObligationCollector $obligations Collector receiving safety and initialization obligations.
      * @return EvaluationData|null State after the updates and the value, or null when the path reads an undefined variable.
      * @throws UnsupportedException For an unsupported or order-dependent update, or when a limit is exceeded.
      */
-    public function evaluate(Expr $expression, SymbolicStateData $state, ExecutionContextInterface $context): ?EvaluationData
+    public function evaluate(Expr $expression, SymbolicStateData $state, ProofObligationCollector $obligations): ?EvaluationData
     {
-        $scan = $this->scan($expression);
+        $scan = $this->compiler->scan($expression);
         $this->assertOrderIndependent($scan);
 
         $results = [];
-        if (!$this->walk($expression, $scan, $state, $results, $context)) {
+        if (!$this->walk($expression, $scan, $state, $results, $obligations)) {
             return null;
         }
 
         $value = UpdateValueRule::isUpdate($expression)
             ? $state->variables[UpdateValueRule::resultName($expression)]
-            : $context->evaluate($expression, $state);
+            : $this->compileScanned($expression, $state, $obligations);
 
         return $value === null ? null : new EvaluationData($state->withoutVariables($results), $value);
     }
 
     /**
-     * Collects the update facts of an expression in one traversal bounded by maxExpressionNodes().
+     * Compiles part of an expression already validated by evaluate()'s scan; update results are bound in the state.
      *
-     * @param Expr $expression Expression to scan.
-     * @return UpdateScanData Update counts, variable occurrences and update targets.
-     * @throws UnsupportedException When the node limit is exceeded or an update target is unsupported.
+     * @param Expr $expression Scanned expression or sub-expression.
+     * @param SymbolicStateData $state State binding variables and update results.
+     * @param ProofObligationCollector $obligations Collector receiving initialization obligations.
+     * @return ExpressionData|null Compiled expression, or null when the path reads an undefined variable.
      */
-    private function scan(Expr $expression): UpdateScanData
+    private function compileScanned(Expr $expression, SymbolicStateData $state, ProofObligationCollector $obligations): ?ExpressionData
     {
-        $nodes = 0;
-        $updatesBelow = $occurrences = $targets = [];
-        $this->visit($expression, $nodes, $updatesBelow, $occurrences, $targets);
-
-        return new UpdateScanData($updatesBelow, $occurrences, $targets);
+        return $this->guarded(fn (): ExpressionData => $this->compiler->compile($expression, $state->variables), $state, $obligations);
     }
 
     /**
-     * Visits a node and its descendants, counting nodes, variable occurrences and updates.
+     * Runs a compilation, turning a read of an undefined variable into an initialization obligation on the path.
      *
-     * @param Node $node Node to visit.
-     * @param int $nodes Nodes visited so far.
-     * @param array<int, int> $updatesBelow Update count per node containing updates.
-     * @param array<string, int> $occurrences Occurrences per variable name.
-     * @param list<array{string, int}> $targets Target and own-expression occurrences per update.
-     * @return int Number of updates in the node's subtree.
-     * @throws UnsupportedException When the node limit is exceeded or an update target is unsupported.
+     * @param \Closure(): ExpressionData $compilation Compilation to run.
+     * @param SymbolicStateData $state State whose path reaches the read.
+     * @param ProofObligationCollector $obligations Collector receiving the obligation.
+     * @return ExpressionData|null Compiled expression, or null when an undefined variable is read.
      */
-    private function visit(Node $node, int &$nodes, array &$updatesBelow, array &$occurrences, array &$targets): int
+    private function guarded(\Closure $compilation, SymbolicStateData $state, ProofObligationCollector $obligations): ?ExpressionData
     {
-        if (++$nodes > $this->compiler->limits()->maxExpressionNodes()) {
-            throw new UnsupportedException('Symbolic expression node limit exceeded.');
-        }
+        try {
+            return $compilation();
+        } catch (UndefinedVariableException) {
+            $obligations->add(ObligationEnum::VariableInitialization, $state->path);
 
-        if ($node instanceof Expr\Variable && is_string($node->name)) {
-            $occurrences[$node->name] = ($occurrences[$node->name] ?? 0) + 1;
+            return null;
         }
-
-        $target = UpdateValueRule::isUpdate($node) ? $this->target($node) : null;
-        $before = $target === null ? 0 : $occurrences[$target] ?? 0;
-        $updates = 0;
-        foreach ($node->getSubNodeNames() as $name) {
-            foreach (is_array($node->$name) ? $node->$name : [$node->$name] as $child) {
-                if ($child instanceof Node) {
-                    $updates += $this->visit($child, $nodes, $updatesBelow, $occurrences, $targets);
-                }
-            }
-        }
-
-        if ($target !== null) {
-            $targets[] = [$target, $occurrences[$target] - $before - 1];
-            ++$updates;
-        }
-
-        if ($updates > 0) {
-            $updatesBelow[spl_object_id($node)] = $updates;
-        }
-
-        return $updates;
     }
 
     /**
      * Rejects expressions whose value would depend on when PHP fetches an updated variable.
      *
      * An updated variable may appear only as the update's target or inside the update's own assigned expression.
+     * Updates of other targets are rejected when applied.
      *
      * @param UpdateScanData $scan Scanned expression.
      * @throws UnsupportedException When the expression is order-dependent.
      */
     private function assertOrderIndependent(UpdateScanData $scan): void
     {
-        foreach ($scan->targets as [$target, $own]) {
-            if ($scan->occurrences[$target] !== 1 + $own) {
+        foreach ($scan->updates as [, $target, $own]) {
+            if ($target !== null && $scan->occurrences[$target] !== 1 + $own) {
                 throw new UnsupportedException("Unsupported evaluation order: \${$target} is updated and used elsewhere in the same expression.");
             }
         }
@@ -145,11 +136,11 @@ final class SideEffectEvaluator
      * @param UpdateScanData $scan Scanned expression.
      * @param SymbolicStateData $state State, advanced past each applied update.
      * @param list<string> $results Names of bound update results.
-     * @param ExecutionContextInterface $context Evaluation context.
+     * @param ProofObligationCollector $obligations Collector receiving safety and initialization obligations.
      * @return bool False when the path reads an undefined variable.
      * @throws UnsupportedException When an update lies outside the operands the node's rule declares.
      */
-    private function walk(Expr $node, UpdateScanData $scan, SymbolicStateData &$state, array &$results, ExecutionContextInterface $context): bool
+    private function walk(Expr $node, UpdateScanData $scan, SymbolicStateData &$state, array &$results, ProofObligationCollector $obligations): bool
     {
         $updates = $scan->updatesIn($node);
         if ($updates === 0) {
@@ -159,8 +150,8 @@ final class SideEffectEvaluator
         if (UpdateValueRule::isUpdate($node)) {
             $assigns = $node instanceof Expr\Assign || $node instanceof Expr\AssignOp;
 
-            return (!$assigns || $this->walk($node->expr, $scan, $state, $results, $context))
-                && $this->apply($node, $state, $results, $context);
+            return (!$assigns || $this->walk($node->expr, $scan, $state, $results, $obligations))
+                && $this->apply($node, $state, $results, $obligations);
         }
 
         $operands = $this->evaluationOrder($node);
@@ -169,7 +160,7 @@ final class SideEffectEvaluator
         }
 
         foreach ($operands as $operand) {
-            if (!$this->walk($operand, $scan, $state, $results, $context)) {
+            if (!$this->walk($operand, $scan, $state, $results, $obligations)) {
                 return false;
             }
         }
@@ -197,11 +188,11 @@ final class SideEffectEvaluator
      * @param Expr $update Update node whose operands have been evaluated.
      * @param SymbolicStateData $state State, advanced past the update.
      * @param list<string> $results Names of bound update results.
-     * @param ExecutionContextInterface $context Evaluation context.
+     * @param ProofObligationCollector $obligations Collector receiving safety and initialization obligations.
      * @return bool False when the path reads an undefined variable.
      * @throws UnsupportedException For a reference or null-coalescing assignment, or when the step limit is exceeded.
      */
-    private function apply(Expr $update, SymbolicStateData &$state, array &$results, ExecutionContextInterface $context): bool
+    private function apply(Expr $update, SymbolicStateData &$state, array &$results, ProofObligationCollector $obligations): bool
     {
         $this->budget->spend();
         $target = $this->target($update);
@@ -213,7 +204,7 @@ final class SideEffectEvaluator
             default => throw new UnsupportedException('Unsupported update expression: ' . $update->getType()),
         };
         $previous = $state->variables[$target] ?? null;
-        $value = $context->evaluate($assigned, $state);
+        $value = $this->compileScanned($assigned, $state, $obligations);
         if ($value === null) {
             return false;
         }
@@ -223,7 +214,7 @@ final class SideEffectEvaluator
             : $value->withoutSafety();
         $results[] = UpdateValueRule::resultName($update);
         $state = $state
-            ->withPath($context->obligations()->assumeSafe($state->path, $value))
+            ->withPath($obligations->assumeSafe($state->path, $value))
             ->withVariable($target, $value->withoutSafety())
             ->withVariable(UpdateValueRule::resultName($update), $result);
 

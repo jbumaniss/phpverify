@@ -243,7 +243,7 @@ readonly class FunctionVerifier
      */
     private function contract(string $expression, array $scope): ExpressionData
     {
-        return $this->contractCompiler->compile($this->contracts->parse($expression), $scope)->requireSort(SortEnum::Bool);
+        return $this->contractCompiler->compileSideEffectFree($this->contracts->parse($expression), $scope)->requireSort(SortEnum::Bool);
     }
 
     /**
