@@ -6,10 +6,12 @@ namespace PHPVerify\Analysis\Execution;
 
 use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
+use PHPVerify\Analysis\Data\EvaluationData;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\ReturnPointData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Enum\SortEnum;
+use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Policy\AnalysisLimitsPolicy;
 
 /**
@@ -27,13 +29,26 @@ interface ExecutionContextInterface
     public function walk(array $statements, array $states): array;
 
     /**
-     * Compiles an expression in a state, recording a read of an undefined variable.
+     * Compiles an expression without side effects in a state, recording a read of an undefined variable.
      *
      * @param Expr $expression Expression to compile.
      * @param SymbolicStateData $state State providing variables and the path condition.
      * @return ExpressionData|null Compiled expression, or null when the path reads an undefined variable.
+     * @throws UnsupportedException When the expression assigns, increments or decrements a variable.
      */
     public function evaluate(Expr $expression, SymbolicStateData $state): ?ExpressionData;
+
+    /**
+     * Evaluates an expression that may assign, increment or decrement variables, in PHP evaluation order.
+     *
+     * Integer safety of each update is recorded as an obligation and assumed on the returned state's path.
+     *
+     * @param Expr $expression Expression to evaluate.
+     * @param SymbolicStateData $state State before evaluation.
+     * @return EvaluationData|null State after the updates and the expression's value, or null when the path reads an undefined variable.
+     * @throws UnsupportedException For an unsupported update or an expression whose value depends on operand fetch order.
+     */
+    public function evaluateWithEffects(Expr $expression, SymbolicStateData $state): ?EvaluationData;
 
     /**
      * Returns the obligations collected for this body.

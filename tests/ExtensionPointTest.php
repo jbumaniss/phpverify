@@ -315,6 +315,72 @@ final class ExtensionPointTest extends TestCase
         self::assertSame(VerificationStatus::Verified, $this->verifyWith($source, $this->engineWithRules(append: [$rejecting]))->status);
     }
 
+    public function testUpdatesUseTheCompilerArithmeticRules(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            #[\PHPVerify\Requires('$x >= 0 && $x <= 10')]
+            #[\PHPVerify\Ensures('$result === 2 * $x + 1')]
+            function update(int $x): int { $x *= 2; $x++; return $x; }
+            PHP;
+
+        $rejectingIncrement = $this->verifyWith($source, $this->engineWithRules(prepend: [new RejectingRule(BinaryOp\Plus::class)]));
+        $rejectingCompound = $this->verifyWith($source, $this->engineWithRules(prepend: [new RejectingRule(BinaryOp\Mul::class)]));
+
+        self::assertSame(VerificationStatus::Verified, $this->verifyWith($source)->status);
+        self::assertSame(VerificationStatus::Unknown, $rejectingIncrement->status);
+        self::assertStringContainsString('Rejected expression.', $rejectingIncrement->message);
+        self::assertSame(VerificationStatus::Unknown, $rejectingCompound->status);
+        self::assertStringContainsString('Rejected expression.', $rejectingCompound->message);
+    }
+
+    #[DataProvider('eightBitOperations')]
+    public function testIntegerModelBoundsUpdatesAndDivision(string $body, string $precondition, VerificationStatus $expected): void
+    {
+        $source = "<?php #[\\PHPVerify\\Requires('{$precondition}')] #[\\PHPVerify\\Ensures('true')] function bounded(int \$x): int { {$body} }";
+        $engine = new ExecutionEngine(new ExpressionCompiler(new BoundedIntegerSemantics($this->eightBitModel())));
+
+        self::assertSame(VerificationStatus::Verified, $this->verifyWith($source)->status);
+        self::assertSame($expected, $this->verifyWith($source, $engine)->status);
+    }
+
+    public static function eightBitOperations(): iterable
+    {
+        yield 'increment below the maximum' => ['$x++; return $x;', '$x === 126', VerificationStatus::Verified];
+        yield 'increment at the maximum' => ['$x++; return $x;', '$x === 127', VerificationStatus::Unknown];
+        yield 'decrement at the minimum' => ['$x--; return $x;', '$x === -128', VerificationStatus::Unknown];
+        yield 'compound addition past the maximum' => ['$x += 2; return $x;', '$x === 126', VerificationStatus::Unknown];
+        yield 'division of the minimum by minus one' => ['return $x / -1;', '$x === -128', VerificationStatus::Unknown];
+        yield 'intdiv of the minimum by minus one' => ['return \intdiv($x, -1);', '$x === -128', VerificationStatus::Unknown];
+        yield 'modulo of the minimum by minus one' => ['return $x % -1;', '$x === -128', VerificationStatus::Verified];
+    }
+
+    public function testSideEffectFreeEvaluationRejectsUpdates(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            #[\PHPVerify\Ensures('$result === $x')]
+            function traced(int $x): int { echo $x++; return $x; }
+            PHP;
+
+        $result = $this->verifyWith($source, $this->engineWith(append: [new EchoEvaluatingHandler()]));
+
+        self::assertSame(VerificationStatus::Unknown, $result->status);
+        self::assertStringContainsString('Unsupported update in an expression evaluated without side effects.', $result->message);
+    }
+
+    public function testCustomHandlerCanEvaluateUpdates(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            #[\PHPVerify\Requires('$x < 1000')]
+            #[\PHPVerify\Ensures('$result === $x + 1')]
+            function traced(int $x): int { print $x++; return $x; }
+            PHP;
+
+        self::assertSame(VerificationStatus::Verified, $this->verifyWith($source, $this->engineWith(append: [new PrintEvaluatingHandler()]))->status);
+    }
+
     /**
      * Builds an engine whose compiler enforces the given limits.
      *
@@ -495,5 +561,41 @@ final readonly class RejectingRule implements ExpressionRuleInterface
     public function compile(Expr $node, array $variables, ExpressionCompiler $compiler): ExpressionData
     {
         throw new UnsupportedException('Rejected expression.');
+    }
+}
+
+/**
+ * Test handler that evaluates the echoed expression without side effects and keeps the state.
+ */
+final class EchoEvaluatingHandler implements StatementHandlerInterface
+{
+    public function supports(Stmt $statement): bool
+    {
+        return $statement instanceof Stmt\Echo_;
+    }
+
+    public function execute(Stmt $statement, SymbolicStateData $state, ExecutionContextInterface $context): array
+    {
+        return $context->evaluate($statement->exprs[0], $state) === null ? [] : [$state];
+    }
+}
+
+/**
+ * Test handler that evaluates a printed expression with its side effects.
+ */
+final class PrintEvaluatingHandler implements StatementHandlerInterface
+{
+    public function supports(Stmt $statement): bool
+    {
+        return $statement instanceof Stmt\Expression && $statement->expr instanceof Expr\Print_;
+    }
+
+    public function execute(Stmt $statement, SymbolicStateData $state, ExecutionContextInterface $context): array
+    {
+        $evaluation = $statement instanceof Stmt\Expression && $statement->expr instanceof Expr\Print_
+            ? $context->evaluateWithEffects($statement->expr->expr, $state)
+            : null;
+
+        return $evaluation === null ? [] : [$evaluation->state->withPath($context->obligations()->assumeSafe($evaluation->state->path, $evaluation->value))];
     }
 }

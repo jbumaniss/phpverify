@@ -81,7 +81,7 @@ class ExecutionEngine
         return [
             new NopHandler(),
             new ReturnHandler(),
-            new AssignmentHandler($this->compiler->variables()),
+            new AssignmentHandler(),
             new IfHandler(),
         ];
     }

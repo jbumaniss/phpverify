@@ -7,6 +7,7 @@ namespace PHPVerify\Analysis\Execution;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
+use PHPVerify\Analysis\Data\EvaluationData;
 use PHPVerify\Analysis\Data\ExecutionResultData;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\ReturnPointData;
@@ -28,6 +29,8 @@ final class ControlFlowExecutor implements ExecutionContextInterface
 
     private ProofObligationCollector $obligations;
 
+    private SideEffectEvaluator $effects;
+
     private int $steps = 0;
 
     /**
@@ -45,6 +48,7 @@ final class ControlFlowExecutor implements ExecutionContextInterface
         private readonly SortEnum $returnSort,
     ) {
         $this->obligations = new ProofObligationCollector();
+        $this->effects = new SideEffectEvaluator($compiler->variables());
     }
 
     /**
@@ -76,6 +80,10 @@ final class ControlFlowExecutor implements ExecutionContextInterface
     /** @inheritDoc */
     public function evaluate(Expr $expression, SymbolicStateData $state): ?ExpressionData
     {
+        if ($this->effects->hasUpdates($expression)) {
+            throw new UnsupportedException('Unsupported update in an expression evaluated without side effects.');
+        }
+
         try {
             return $this->compiler->compile($expression, $state->variables);
         } catch (UndefinedVariableException) {
@@ -83,6 +91,12 @@ final class ControlFlowExecutor implements ExecutionContextInterface
 
             return null;
         }
+    }
+
+    /** @inheritDoc */
+    public function evaluateWithEffects(Expr $expression, SymbolicStateData $state): ?EvaluationData
+    {
+        return $this->effects->evaluate($expression, $state, $this);
     }
 
     /** @inheritDoc */

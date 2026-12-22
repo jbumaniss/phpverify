@@ -9,6 +9,7 @@ use PHPVerify\Analysis\Compiler\Rule\ArithmeticRule;
 use PHPVerify\Analysis\Compiler\Rule\BooleanConstantRule;
 use PHPVerify\Analysis\Compiler\Rule\BooleanNotRule;
 use PHPVerify\Analysis\Compiler\Rule\ComparisonRule;
+use PHPVerify\Analysis\Compiler\Rule\IntegerDivisionRule;
 use PHPVerify\Analysis\Compiler\Rule\IntegerLiteralRule;
 use PHPVerify\Analysis\Compiler\Rule\ShortCircuitRule;
 use PHPVerify\Analysis\Compiler\Rule\StrictEqualityRule;
@@ -107,6 +108,7 @@ class ExpressionCompiler
             new ShortCircuitRule(),
             new StrictEqualityRule(),
             new ArithmeticRule(),
+            new IntegerDivisionRule(),
             new ComparisonRule(),
         ];
     }

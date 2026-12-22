@@ -53,4 +53,15 @@ final readonly class SymbolicStateData
     {
         return new self($this->path, [...$this->variables, $name => $value]);
     }
+
+    /**
+     * Returns a copy without the given variables.
+     *
+     * @param list<string> $names Variable names without the dollar sign.
+     * @return self State without those bindings.
+     */
+    public function withoutVariables(array $names): self
+    {
+        return new self($this->path, array_diff_key($this->variables, array_flip($names)));
+    }
 }

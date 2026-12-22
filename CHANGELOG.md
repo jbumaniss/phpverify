@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Compound assignments `+=`, `-=`, `*=`, `/=` and `%=`, and prefix and postfix increment and decrement of `int` local variables and parameters. Prefix operators yield the new value and postfix operators the previous one; the new value is computed by the same expression rule as the corresponding binary operator and checked for overflow.
+- Assignments, compound assignments and increments inside expressions and `if` conditions, including chained assignment (`$a = $b = $x`), applied in PHP evaluation order.
+- Integer division `/` where the quotient is exact, truncated remainder `%`, and the global `intdiv()` function. A zero divisor, an inexact `/` (a float in PHP) and `PHP_INT_MIN / -1` or `intdiv(PHP_INT_MIN, -1)` are integer-safety failures and give unknown. The same operators are available in contracts, where `intdiv` must be written `\intdiv`.
+- `ExecutionContextInterface::evaluateWithEffects()` returning the new `EvaluationData` (updated state and value), and `SymbolicStateData::withoutVariables()`.
+- Tests comparing the symbolic model with actual PHP execution for division, remainder, increments, compound assignments and evaluation-order edge cases.
+
+### Changed
+
+- `ExecutionContextInterface::evaluate()` now rejects expressions containing an assignment, compound assignment or increment with `UnsupportedException`, so a custom statement handler cannot drop the update; use `evaluateWithEffects()`. Code that implements `ExecutionContextInterface` itself must add `evaluateWithEffects()`.
+- `AssignmentHandler` now executes every update statement (assignment, compound assignment, increment and decrement). Its `VariablePolicy` constructor parameter and the protected `target()` method were removed: targets are validated with the program `ExpressionCompiler`'s `VariablePolicy`, the single authority for local variables. Migration: construct it as `new AssignmentHandler()` and override `VariablePolicy::nonLocal()` instead of `target()`.
+
+### Known limitations
+
+- An expression in which an updated variable is also read or written outside that update's own right-hand side (`$x + $x++`, `$x = $x++`) gives unknown, because PHP's result depends on when it fetches the variable operand. Updates in the right operand of `&&` and `||` give unknown.
+- `??=`, `.=`, `**=` and the bitwise and shift operators and assignments are not supported.
+
 ## [0.1.0] - 2026-12-22
 
 First experimental release. The verification engine is not yet independently validated and must not be relied on as the only evidence of correctness in production.
