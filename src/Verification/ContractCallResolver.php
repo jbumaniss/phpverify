@@ -54,7 +54,8 @@ final class ContractCallResolver implements CallResolverInterface
         $contracts = $this->contracts->read($callee);
         $name = $this->scope->result($callee)?->name ?? $callee->name->toString();
         if (count($arguments) !== count($signature->parameters)) {
-            throw new UnsupportedException("Call to {$name}() must pass exactly " . count($signature->parameters) . ' arguments.');
+            $expected = count($signature->parameters);
+            throw new UnsupportedException("Call to {$name}() must pass exactly {$expected} " . ($expected === 1 ? 'argument.' : 'arguments.'));
         }
 
         $scope = [];

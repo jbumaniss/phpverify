@@ -25,7 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `FunctionVerifier::verifySupported()` takes an optional `VerificationScope`. Migration: a subclass overriding it must add the parameter `?VerificationScope $scope = null` and pass it on.
 - `ObligationEnum` has the new case `CalleePrecondition`, checked after `IntegerSafety`; an exhaustive `match` over the enum must handle it.
 - `AnalysisLimitsPolicy::maxSteps()` also counts calls, and instantiated callee contracts are subject to the expression limits.
-- A call of a function or static method in an expression evaluated without side effects, such as a contract, is rejected with `Unsupported call in an expression evaluated without side effects`. An update or call in an operand a rule does not declare reports `Unsupported update or call in …`.
+- A call of a function or static method in an expression evaluated without side effects, such as a contract, is rejected with `Unsupported call in an expression evaluated without side effects`; for the unqualified name of a built-in function the message suggests the fully qualified form, such as `\abs(...)`. An update or call in an operand a rule does not declare reports `Unsupported update or call in …`.
 
 ### Known limitations
 

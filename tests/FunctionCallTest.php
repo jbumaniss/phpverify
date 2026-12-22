@@ -239,13 +239,27 @@ final class FunctionCallTest extends TestCase
         yield 'too few arguments' => [self::POSITIVE_ONLY . <<<'PHP'
             #[\PHPVerify\Ensures('true')]
             function tooFew(int $y): int { return predecessor(); }
-            PHP, 'tooFew', $unknown, 'must pass exactly 1 arguments'];
+            PHP, 'tooFew', $unknown, 'must pass exactly 1 argument.'];
 
         yield 'extra arguments' => [self::POSITIVE_ONLY . <<<'PHP'
             #[\PHPVerify\Requires('$y > 0')]
             #[\PHPVerify\Ensures('true')]
             function tooMany(int $y): int { return predecessor($y, $y); }
-            PHP, 'tooMany', $unknown, 'must pass exactly 1 arguments'];
+            PHP, 'tooMany', $unknown, 'must pass exactly 1 argument.'];
+
+        yield 'too few of several arguments' => [self::POSITIVE_ONLY . <<<'PHP'
+            #[\PHPVerify\Ensures('$result === $a')]
+            function first(int $a, int $b): int { return $a; }
+
+            #[\PHPVerify\Ensures('true')]
+            function tooFewOfTwo(int $y): int { return first($y); }
+            PHP, 'tooFewOfTwo', $unknown, 'must pass exactly 2 arguments.'];
+
+        yield 'unqualified built-in in a contract' => [<<<'PHP'
+            #[\PHPVerify\Requires('$y > 0 && $y < 100')]
+            #[\PHPVerify\Ensures('$result === abs($y)')]
+            function unqualifiedBuiltin(int $y): int { return $y; }
+            PHP, 'unqualifiedBuiltin', $unknown, 'Expr_FuncCall. Write \\abs(...) to call the built-in function.'];
 
         yield 'argument of another type' => [self::POSITIVE_ONLY . <<<'PHP'
             #[\PHPVerify\Ensures('true')]

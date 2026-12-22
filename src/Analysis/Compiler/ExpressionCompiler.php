@@ -73,7 +73,7 @@ class ExpressionCompiler
 
         return match (true) {
             $updates === [] => $this->compile($node, $variables),
-            $this->isCall($updates[0][0]) => throw new UnsupportedException('Unsupported call in an expression evaluated without side effects: ' . $updates[0][0]->getType()),
+            $this->isCall($updates[0][0]) => throw new UnsupportedException('Unsupported call in an expression evaluated without side effects: ' . $updates[0][0]->getType() . $this->builtinHint($updates[0][0])),
             default => throw new UnsupportedException('Unsupported update in an expression evaluated without side effects: ' . $updates[0][0]->getType()),
         };
     }
@@ -175,6 +175,23 @@ class ExpressionCompiler
     public function isCall(Expr $node): bool
     {
         return CallResultRule::isCall($node) && $this->findRule($node) instanceof CallResultRule;
+    }
+
+    /**
+     * Suggests the fully qualified form of a call written with the unqualified name of a built-in function.
+     *
+     * @param Expr $call Call rejected as needing a call resolver.
+     * @return string Hint starting with a separator, or an empty string.
+     */
+    private function builtinHint(Expr $call): string
+    {
+        $name = $call instanceof Expr\FuncCall && $call->name instanceof Node\Name && !$call->name instanceof Node\Name\FullyQualified
+            ? $call->name->toString()
+            : null;
+
+        return $name !== null && $this->builtins->find($name) !== null
+            ? ". Write \\{$name}(...) to call the built-in function."
+            : '';
     }
 
     /**
