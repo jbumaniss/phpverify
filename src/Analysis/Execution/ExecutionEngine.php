@@ -15,6 +15,7 @@ use PHPVerify\Analysis\Execution\Handler\IfHandler;
 use PHPVerify\Analysis\Execution\Handler\NopHandler;
 use PHPVerify\Analysis\Execution\Handler\ReturnHandler;
 use PHPVerify\Analysis\Policy\AnalysisLimitsPolicy;
+use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
 
 /**
  * Configured, reusable symbolic executor; creates a fresh ControlFlowExecutor per function body.
@@ -35,6 +36,16 @@ class ExecutionEngine
         ?array $handlers = null,
     ) {
         $this->handlers = $handlers ?? $this->defaultHandlers();
+    }
+
+    /**
+     * Returns the program integer semantics, the single authority for integer bounds and parameter domains.
+     *
+     * @return IntegerSemanticsInterface Semantics used when compiling program expressions.
+     */
+    public function integers(): IntegerSemanticsInterface
+    {
+        return $this->compiler->integers();
     }
 
     /**

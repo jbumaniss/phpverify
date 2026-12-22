@@ -8,7 +8,7 @@ use PhpParser\Node;
 use PhpParser\Node\Stmt;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
-use PHPVerify\Analysis\Policy\IntegerModelPolicy;
+use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
 use PHPVerify\Contract\Data\SignatureData;
 use PHPVerify\Contract\Policy\SymbolNamingPolicy;
 
@@ -20,12 +20,10 @@ class SignatureReader
     /**
      * @param TypeMapper $types Maps declared types to sorts.
      * @param SymbolNamingPolicy $naming Shared symbol and result names.
-     * @param IntegerModelPolicy $integers Integer range for parameter domains.
      */
     public function __construct(
         private readonly TypeMapper $types = new TypeMapper(),
         private readonly SymbolNamingPolicy $naming = new SymbolNamingPolicy(),
-        private readonly IntegerModelPolicy $integers = new IntegerModelPolicy(),
     ) {}
 
     /**
@@ -42,12 +40,13 @@ class SignatureReader
      * Reads parameters and return type into a symbolic signature.
      *
      * @param Stmt\Function_|Stmt\ClassMethod $function Function declaration.
+     * @param IntegerSemanticsInterface $integers Program integer semantics that define the parameter domains.
      * @return SignatureData Symbolic signature.
      * @throws UnsupportedException When the declaration is outside the supported subset.
      */
-    public function read(Stmt\Function_|Stmt\ClassMethod $function): SignatureData
+    public function read(Stmt\Function_|Stmt\ClassMethod $function, IntegerSemanticsInterface $integers): SignatureData
     {
-        $this->assertSupported($function);
+        $this->assertSupported($function, $integers);
         $returnSort = $this->types->sortFor($function->returnType);
         $parameters = [];
         $symbols = [];
@@ -59,7 +58,7 @@ class SignatureReader
             $symbol = $this->naming->symbolFor($name);
             $parameters[$name] = new ExpressionData($sort, $symbol);
             $symbols[$symbol] = $sort->smtName();
-            $domain[] = $this->integers->domain($sort, $symbol);
+            $domain[] = $integers->domain($sort, $symbol);
         }
 
         return new SignatureData($parameters, $symbols, $domain, $returnSort);
@@ -69,12 +68,13 @@ class SignatureReader
      * Rejects declarations the model cannot represent.
      *
      * @param Stmt\Function_|Stmt\ClassMethod $function Function declaration.
+     * @param IntegerSemanticsInterface $integers Program integer semantics.
      * @throws UnsupportedException For abstract, by-reference or instance methods, or an unsupported host.
      */
-    protected function assertSupported(Stmt\Function_|Stmt\ClassMethod $function): void
+    protected function assertSupported(Stmt\Function_|Stmt\ClassMethod $function, IntegerSemanticsInterface $integers): void
     {
         $instanceMethod = $function instanceof Stmt\ClassMethod && !$function->isStatic();
-        if (!$this->integers->isSupportedByHost() || $function->byRef || $function->stmts === null || $instanceMethod) {
+        if (!$integers->isSupportedByHost() || $function->byRef || $function->stmts === null || $instanceMethod) {
             throw new UnsupportedException('Only concrete, non-reference functions and static methods on 64-bit PHP are supported.');
         }
     }

@@ -30,4 +30,26 @@ final readonly class BoundedIntegerSemantics implements IntegerSemanticsInterfac
     {
         return new ExpressionData(SortEnum::Int, $term, SmtBuilder::and($safe, $this->model->range($term)));
     }
+
+    /**
+     * Restricts integer values to the representable range of the model.
+     *
+     * @param SortEnum $sort Sort of the value.
+     * @param string $term SMT term of the value.
+     * @return string Boolean SMT term.
+     */
+    public function domain(SortEnum $sort, string $term): string
+    {
+        return $this->model->domain($sort, $term);
+    }
+
+    /**
+     * Delegates the host check to the integer model.
+     *
+     * @return bool True when the host integer width matches the model.
+     */
+    public function isSupportedByHost(): bool
+    {
+        return $this->model->isSupportedByHost();
+    }
 }

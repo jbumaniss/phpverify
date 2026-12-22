@@ -6,6 +6,7 @@ namespace PHPVerify\Analysis\Semantics;
 
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Enum\SortEnum;
+use PHPVerify\Analysis\Smt\SmtBuilder;
 
 /**
  * Contract semantics: arithmetic on unbounded mathematical integers.
@@ -22,5 +23,27 @@ final readonly class MathematicalIntegerSemantics implements IntegerSemanticsInt
     public function arithmetic(string $term, string $safe): ExpressionData
     {
         return new ExpressionData(SortEnum::Int, $term, $safe);
+    }
+
+    /**
+     * Leaves values unconstrained; mathematical integers have no range.
+     *
+     * @param SortEnum $sort Sort of the value.
+     * @param string $term SMT term of the value.
+     * @return string The true literal.
+     */
+    public function domain(SortEnum $sort, string $term): string
+    {
+        return SmtBuilder::true();
+    }
+
+    /**
+     * Mathematical integers do not depend on the host integer width.
+     *
+     * @return bool Always true.
+     */
+    public function isSupportedByHost(): bool
+    {
+        return true;
     }
 }
