@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-22
+
+Second experimental release: extended integer operators and side-effecting expressions. The verification engine is not yet independently validated and must not be relied on as the only evidence of correctness in production.
+
 ### Added
 
 - Compound assignments `+=`, `-=`, `*=`, `/=` and `%=`, and prefix and postfix increment and decrement of `int` local variables and parameters. Prefix operators yield the new value and postfix operators the previous one; the new value is computed by the same expression rule as the corresponding binary operator and checked for overflow.
@@ -56,5 +60,6 @@ First experimental release. The verification engine is not yet independently val
 - A verified result covers only the specified contracts, typed inputs and supported model.
 - Public API and extension contracts may still change in 0.x minor releases; changes are documented here with migration notes.
 
-[Unreleased]: https://github.com/jbumaniss/phpverify/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/jbumaniss/phpverify/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/jbumaniss/phpverify/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/jbumaniss/phpverify/releases/tag/v0.1.0
