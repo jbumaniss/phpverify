@@ -1,0 +1,88 @@
+<?php
+
+declare(strict_types=1);
+
+namespace PHPVerify\Analysis\Execution;
+
+use PhpParser\Node\Stmt;
+use PHPVerify\Analysis\Compiler\ExpressionCompiler;
+use PHPVerify\Analysis\Data\ExecutionResultData;
+use PHPVerify\Analysis\Data\ExpressionData;
+use PHPVerify\Analysis\Enum\SortEnum;
+use PHPVerify\Analysis\Exception\UnsupportedException;
+use PHPVerify\Analysis\Execution\Handler\AssignmentHandler;
+use PHPVerify\Analysis\Execution\Handler\IfHandler;
+use PHPVerify\Analysis\Execution\Handler\NopHandler;
+use PHPVerify\Analysis\Execution\Handler\ReturnHandler;
+use PHPVerify\Analysis\Policy\AnalysisLimitsPolicy;
+use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
+
+/**
+ * Configured, reusable symbolic executor; creates a fresh ControlFlowExecutor per function body.
+ */
+class ExecutionEngine
+{
+    /** @var list<StatementHandlerInterface> */
+    private readonly array $handlers;
+
+    /**
+     * @param ExpressionCompiler $compiler Compiles program expressions and owns the integer semantics and limits.
+     * @param list<StatementHandlerInterface>|null $handlers Handlers in priority order; null uses defaultHandlers().
+     */
+    public function __construct(
+        private readonly ExpressionCompiler $compiler = new ExpressionCompiler(),
+        ?array $handlers = null,
+    ) {
+        $this->handlers = $handlers ?? $this->defaultHandlers();
+    }
+
+    /**
+     * Returns the program integer semantics, the single authority for integer bounds and parameter domains.
+     *
+     * @return IntegerSemanticsInterface Semantics used when compiling program expressions.
+     */
+    public function integers(): IntegerSemanticsInterface
+    {
+        return $this->compiler->integers();
+    }
+
+    /**
+     * Returns the analysis limits of the program compiler, the single authority for steps and expression size.
+     *
+     * @return AnalysisLimitsPolicy Limits used when exploring and compiling.
+     */
+    public function limits(): AnalysisLimitsPolicy
+    {
+        return $this->compiler->limits();
+    }
+
+    /**
+     * Explores a function body.
+     *
+     * @param list<Stmt> $statements Function body.
+     * @param array<string, ExpressionData> $parameters Initial symbolic value of each parameter.
+     * @param SortEnum $returnSort Required sort of returned values.
+     * @return ExecutionResultData Returns and obligations of the body.
+     * @throws UnsupportedException When the body leaves the supported subset or limits.
+     */
+    public function analyse(array $statements, array $parameters, SortEnum $returnSort): ExecutionResultData
+    {
+        return (new ControlFlowExecutor($this->compiler, $this->handlers, $this->limits(), $parameters, $returnSort))
+            ->analyse($statements);
+    }
+
+    /**
+     * Lists the built-in statement handlers; override to add or replace handlers.
+     *
+     * @return list<StatementHandlerInterface> Handlers in priority order.
+     */
+    protected function defaultHandlers(): array
+    {
+        return [
+            new NopHandler(),
+            new ReturnHandler(),
+            new AssignmentHandler($this->compiler->variables()),
+            new IfHandler(),
+        ];
+    }
+}

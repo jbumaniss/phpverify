@@ -1,0 +1,63 @@
+<?php
+
+declare(strict_types=1);
+
+namespace PHPVerify\Contract\Policy;
+
+/**
+ * Names shared between source, contracts and solver symbols.
+ */
+class SymbolNamingPolicy
+{
+    /**
+     * Returns the prefix of solver constants derived from parameters.
+     *
+     * @return string Symbol prefix.
+     */
+    public function prefix(): string
+    {
+        return 'v_';
+    }
+
+    /**
+     * Returns the solver constant name for a parameter.
+     *
+     * @param string $parameter Parameter name without the dollar sign.
+     * @return string Solver constant name.
+     */
+    public function symbolFor(string $parameter): string
+    {
+        return $this->prefix() . $parameter;
+    }
+
+    /**
+     * Returns the contract variable that denotes the return value.
+     *
+     * @return string Variable name without the dollar sign.
+     */
+    public function resultVariable(): string
+    {
+        return 'result';
+    }
+
+    /**
+     * Returns the pattern a parameter name must match to be usable as a solver symbol.
+     *
+     * @return string PCRE pattern.
+     */
+    public function namePattern(): string
+    {
+        return '/^[a-zA-Z_][a-zA-Z_0-9]*$/D';
+    }
+
+    /**
+     * Tells whether a parameter name can be modelled.
+     *
+     * @param string $name Parameter name without the dollar sign.
+     * @return bool True when valid and distinct from the result variable.
+     */
+    public function isValidParameter(string $name): bool
+    {
+        return preg_match($this->namePattern(), $name) === 1 && $name !== $this->resultVariable();
+    }
+}
