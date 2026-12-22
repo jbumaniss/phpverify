@@ -17,5 +17,6 @@
     "bin": ["bin/phpverify"],
     "scripts": {
         "test": "phpunit"
-    }
+    },
+    "license": ["MIT"]
 }
