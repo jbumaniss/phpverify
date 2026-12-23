@@ -11,7 +11,7 @@ use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 
 /**
- * Compiles empty() of a local variable: true when it does not exist or its value is falsy.
+ * Compiles empty() of a local variable or an element: true when it does not exist or its value is falsy.
  */
 class EmptyRule extends AbstractPresenceRule
 {
@@ -36,8 +36,13 @@ class EmptyRule extends AbstractPresenceRule
      */
     public function compile(Expr $node, array $variables, ExpressionCompiler $compiler): ExpressionData
     {
-        $value = $this->presence($node->expr, $variables, $compiler);
+        $tested = $this->presence($node->expr, $variables, $compiler);
+        $value = $tested->value;
 
-        return new ExpressionData(SortEnum::Bool, $value === null ? SmtBuilder::true() : $value->sort->falsy($value->term));
+        return new ExpressionData(
+            SortEnum::Bool,
+            $value === null ? SmtBuilder::true() : SmtBuilder::or(SmtBuilder::not($tested->exists), $value->sort->falsy($value->term)),
+            $tested->safe(),
+        );
     }
 }

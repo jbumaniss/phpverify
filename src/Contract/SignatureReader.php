@@ -10,6 +10,7 @@ use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
 use PHPVerify\Contract\Data\SignatureData;
+use PHPVerify\Contract\PhpDoc\PhpDocReader;
 use PHPVerify\Contract\Policy\SymbolNamingPolicy;
 
 /**
@@ -24,6 +25,7 @@ class SignatureReader
     public function __construct(
         private readonly TypeMapper $types = new TypeMapper(),
         private readonly SymbolNamingPolicy $naming = new SymbolNamingPolicy(),
+        private readonly PhpDocReader $documentation = new PhpDocReader(),
     ) {}
 
     /**
@@ -47,21 +49,25 @@ class SignatureReader
     public function read(Stmt\Function_|Stmt\ClassMethod $function, IntegerSemanticsInterface $integers): SignatureData
     {
         $this->assertSupported($function, $integers);
-        $returnSort = $this->types->sortFor($function->returnType);
+        $doc = $function->getDocComment()?->getText();
+        $documented = $this->documentation->parameters($doc);
+        $returnSort = $this->types->declared($function->returnType, $this->documentation->returnType($doc))->type;
         $parameters = [];
         $symbols = [];
         $domain = [];
+        $declarations = [];
 
         foreach ($function->params as $parameter) {
             $name = $this->parameterName($parameter, $parameters);
-            $sort = $this->types->sortFor($parameter->type);
+            $declarations[$name] = $this->types->declared($parameter->type, $documented[$name] ?? null);
+            $sort = $declarations[$name]->type;
             $symbol = $this->naming->symbolFor($name);
             $parameters[$name] = new ExpressionData($sort, $symbol);
             $symbols[$symbol] = $sort->smtSort();
             $domain[] = $sort->domain($symbol, $integers);
         }
 
-        return new SignatureData($parameters, $symbols, $domain, $returnSort);
+        return new SignatureData($parameters, $symbols, $domain, $returnSort, $declarations);
     }
 
     /**

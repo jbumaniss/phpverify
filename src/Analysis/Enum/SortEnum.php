@@ -91,6 +91,12 @@ enum SortEnum: string implements TypeInterface
     }
 
     /** @inheritDoc */
+    public function identical(string $left, string $right): string
+    {
+        return SmtBuilder::apply('=', $left, $right);
+    }
+
+    /** @inheritDoc */
     public function accept(ExpressionData $value): ExpressionData
     {
         return $value->requireSort($this);

@@ -10,6 +10,7 @@ namespace PHPVerify\Analysis\Enum;
 enum ObligationEnum
 {
     case VariableInitialization;
+    /** Every operation evaluates without a warning, error or change of type: integer ranges, offsets, keys and appends. */
     case IntegerSafety;
     case CalleePrecondition;
     case LoopInvariantInitialization;
@@ -27,7 +28,7 @@ enum ObligationEnum
     {
         return match ($this) {
             self::VariableInitialization => 'variable initialization',
-            self::IntegerSafety => 'integer safety',
+            self::IntegerSafety => 'operation safety',
             self::CalleePrecondition => 'callee precondition',
             self::LoopInvariantInitialization => 'loop invariant initialization',
             self::LoopInvariantPreservation => 'loop invariant preservation',

@@ -73,6 +73,12 @@ final readonly class NullType implements TypeInterface
     }
 
     /** @inheritDoc */
+    public function identical(string $left, string $right): string
+    {
+        return SmtBuilder::true();
+    }
+
+    /** @inheritDoc */
     public function accept(ExpressionData $value): ExpressionData
     {
         return $value->sort->equals($this) ? $value : throw new UnsupportedException("Expected null, got {$value->sort->name()}.");

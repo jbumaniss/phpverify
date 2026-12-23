@@ -69,7 +69,7 @@ final class ExtensionPointTest extends TestCase
         $result = $this->verifyWith(self::INCREMENT, $engine);
 
         self::assertSame(VerificationStatus::Unknown, $result->status);
-        self::assertStringContainsString('Cannot establish integer safety.', $result->message);
+        self::assertStringContainsString('Cannot establish operation safety.', $result->message);
     }
 
     public function testIntegerModelAlsoBoundsParameterDomains(): void
@@ -140,7 +140,7 @@ final class ExtensionPointTest extends TestCase
         $result = $this->verifyWith($source, $engine);
 
         self::assertSame($expected, $result->status, $result->message);
-        self::assertStringContainsString($expected === VerificationStatus::Unknown ? 'Cannot establish integer safety.' : 'hold', $result->message);
+        self::assertStringContainsString($expected === VerificationStatus::Unknown ? 'Cannot establish operation safety.' : 'hold', $result->message);
     }
 
     /**
@@ -519,7 +519,7 @@ final class ExtensionPointTest extends TestCase
         $result = $this->verifyWith($source, $this->engineWithRules(append: [new IntegerEqualityRule()]));
 
         self::assertSame(VerificationStatus::Unknown, $result->status);
-        self::assertStringContainsString('Cannot establish integer safety.', $result->message);
+        self::assertStringContainsString('Cannot establish operation safety.', $result->message);
         self::assertNotNull($result->counterexample);
     }
 

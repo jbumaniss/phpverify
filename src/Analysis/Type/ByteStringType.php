@@ -4,10 +4,10 @@ declare(strict_types=1);
 
 namespace PHPVerify\Analysis\Type;
 
-use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
+use PHPVerify\Analysis\Smt\PhpArraySmt;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 
 /**
@@ -80,28 +80,43 @@ final readonly class ByteStringType implements TypeInterface, OffsetReadableInte
     }
 
     /**
-     * Reads the one-byte string at an int offset; a negative offset counts from the end.
-     *
-     * PHP warns and returns "" for an offset outside the string, so the read is safe only within it.
+     * An int offset exists from minus the length up to the length, exclusive; PHP warns outside.
      *
      * @inheritDoc
      */
-    public function readOffset(ExpressionData $container, ExpressionData $offset, ExpressionCompiler $compiler): ExpressionData
+    public function offsetExists(ExpressionData $container, ExpressionData $offset): string
+    {
+        return PhpArraySmt::bind(
+            [$container->requireSort($this)->term, $offset->requireSort(SortEnum::Int)->term],
+            static fn (string $s, string $i): string => SmtBuilder::and(
+                SmtBuilder::apply('<=', SmtBuilder::apply('-', self::length($s)), $i),
+                SmtBuilder::apply('<', $i, self::length($s)),
+            ),
+        );
+    }
+
+    /**
+     * Reads the one-byte string at an int offset; a negative offset counts from the end.
+     *
+     * @inheritDoc
+     */
+    public function offsetValue(ExpressionData $container, ExpressionData $offset): ExpressionData
     {
         $string = $container->requireSort($this);
         $index = $offset->requireSort(SortEnum::Int);
-        $s = SmtBuilder::unusedName('s!', [$string->term, $index->term]);
-        $i = SmtBuilder::unusedName('i!', [$string->term, $index->term]);
-        $length = self::length($s);
-        $position = SmtBuilder::apply('ite', SmtBuilder::apply('<', $i, '0'), SmtBuilder::apply('+', $length, $i), $i);
-        $within = SmtBuilder::and(SmtBuilder::apply('<=', SmtBuilder::apply('-', $length), $i), SmtBuilder::apply('<', $i, $length));
-        $bind = static fn (string $body): string => SmtBuilder::let($s, $string->term, SmtBuilder::let($i, $index->term, $body));
+        $term = PhpArraySmt::bind([$string->term, $index->term], static fn (string $s, string $i): string => SmtBuilder::apply(
+            'str.at',
+            $s,
+            SmtBuilder::apply('ite', SmtBuilder::apply('<', $i, '0'), SmtBuilder::apply('+', self::length($s), $i), $i),
+        ));
 
-        return new ExpressionData(
-            $this,
-            $bind(SmtBuilder::apply('str.at', $s, $position)),
-            SmtBuilder::and($string->safe, $index->safe, $bind($within)),
-        );
+        return new ExpressionData($this, $term, SmtBuilder::and($string->safe, $index->safe));
+    }
+
+    /** @inheritDoc */
+    public function identical(string $left, string $right): string
+    {
+        return SmtBuilder::apply('=', $left, $right);
     }
 
     /**

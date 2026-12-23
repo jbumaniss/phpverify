@@ -58,7 +58,7 @@ class StrictEqualityRule implements ExpressionRuleInterface, EvaluationOrderInte
         $right = $compiler->compile($node->right, $variables);
         $common = $right->convertsTo($left->sort) || !$left->convertsTo($right->sort) ? $left->sort : $right->sort;
         [$left, $right] = [$left->convertTo($common), $right->convertTo($common)];
-        $equal = SmtBuilder::apply('=', $left->term, $right->term);
+        $equal = $common->identical($left->term, $right->term);
 
         return new ExpressionData(
             SortEnum::Bool,

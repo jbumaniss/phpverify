@@ -17,9 +17,14 @@ use PHPVerify\Analysis\Data\EvaluationData;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Data\UpdateScanData;
+use PHPVerify\Analysis\Enum\InitializationEnum;
 use PHPVerify\Analysis\Enum\ObligationEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
+use PHPVerify\Analysis\Smt\PhpArraySmt;
 use PHPVerify\Analysis\Smt\SmtBuilder;
+use PHPVerify\Analysis\Type\ArrayType;
+use PHPVerify\Analysis\Type\NullType;
+use PHPVerify\Analysis\Type\OffsetWritableInterface;
 
 /**
  * Evaluates expressions containing assignments, compound assignments, increments and calls in PHP evaluation order.
@@ -235,14 +240,14 @@ final class SideEffectEvaluator
     }
 
     /**
-     * Assigns the update's new value to its variable and binds the update's result.
+     * Assigns the update's new value to its variable or element and binds the update's result.
      *
      * @param Expr $update Update node whose operands have been evaluated.
      * @param SymbolicStateData $state State, advanced past the update.
      * @param list<string> $results Names of bound update results.
      * @param ProofObligationCollector $obligations Collector receiving safety and initialization obligations.
      * @return bool False when the path reads an undefined variable.
-     * @throws UnsupportedException For a reference or null-coalescing assignment, or when the step limit is exceeded.
+     * @throws UnsupportedException For a reference or null-coalescing assignment, an unsupported target, or when the step limit is exceeded.
      */
     private function apply(Expr $update, SymbolicStateData &$state, array &$results, ProofObligationCollector $obligations): bool
     {
@@ -255,39 +260,137 @@ final class SideEffectEvaluator
             $update instanceof Expr\PreDec, $update instanceof Expr\PostDec => new BinaryOp\Minus($update->var, new Scalar\Int_(1)),
             default => throw new UnsupportedException('Unsupported update expression: ' . $update->getType()),
         };
-        $previous = $state->variables[$target] ?? null;
-        $value = $this->compileScanned($assigned, $state, $obligations);
-        if ($value === null) {
+        $postfix = $update instanceof Expr\PostInc || $update instanceof Expr\PostDec;
+        [$scope, $shared] = self::aliased($update->var, $target, $state);
+        $previous = $postfix ? $this->compileScanned($update->var, $scope, $obligations) : null;
+        $value = $this->compileScanned($assigned, $scope, $obligations);
+        $stored = $value === null ? null : $this->stored($update->var, $value->withoutSafety(), $scope, $obligations);
+        if ($value === null || $stored === null || ($postfix && $previous === null)) {
             return false;
         }
 
-        $result = $update instanceof Expr\PostInc || $update instanceof Expr\PostDec
-            ? $previous ?? throw new \LogicException("Incremented variable \${$target} had no value.")
-            : $value->withoutSafety();
+        [$previous, $value, $stored] = array_map($shared, [$previous, $value, $stored]);
+
         $results[] = UpdateValueRule::resultName($update);
         $state = $state
-            ->withPath($obligations->assumeSafe($state->path, $value))
-            ->withVariable($target, $value->withoutSafety())
-            ->withVariable(UpdateValueRule::resultName($update), $result);
+            ->withPath($obligations->assumeSafe($obligations->assumeSafe($state->path, $value), $stored))
+            ->withVariable($target, $stored->withoutSafety())
+            ->withVariable(UpdateValueRule::resultName($update), $previous?->withoutSafety() ?? $value->withoutSafety());
 
         return true;
     }
 
     /**
-     * Returns the local variable an update changes.
+     * Binds the variable of an element update to one alias, so the update reads and rewrites it without copying its term.
+     *
+     * @param Expr $target Assigned variable or element.
+     * @param string $name Name of the variable the target belongs to.
+     * @param SymbolicStateData $state State before the update.
+     * @return array{SymbolicStateData, \Closure(ExpressionData|null): (ExpressionData|null)} State binding the variable to the alias, and a function binding the alias in a compiled result.
+     */
+    private static function aliased(Expr $target, string $name, SymbolicStateData $state): array
+    {
+        $current = $state->variables[$name] ?? null;
+        if (!$target instanceof Expr\ArrayDimFetch || $current === null || preg_match('/^[^\s()"]+$/', $current->term) === 1) {
+            return [$state, static fn (?ExpressionData $data): ?ExpressionData => $data];
+        }
+
+        $alias = SmtBuilder::unusedName('r!', [$current->term]);
+        $bind = static fn (?ExpressionData $data): ?ExpressionData => $data === null ? null : new ExpressionData(
+            $data->sort,
+            SmtBuilder::let($alias, $current->term, $data->term),
+            SmtBuilder::let($alias, $current->term, $data->safe),
+        );
+
+        return [$state->withVariable($name, new ExpressionData($current->sort, $alias)), $bind];
+    }
+
+    /**
+     * Builds the new value of the target's variable after storing a value into the target.
+     *
+     * Storing into an element of a variable that is uninitialized or null starts from the empty array, as PHP does;
+     * an element below another element requires that element to exist.
+     *
+     * @param Expr $target Assigned variable or element.
+     * @param ExpressionData $value Value to store.
+     * @param SymbolicStateData $state State before the update.
+     * @param ProofObligationCollector $obligations Collector receiving initialization obligations.
+     * @return ExpressionData|null New value of the variable, safe where PHP stores without a warning; null when the path reads an undefined variable.
+     * @throws UnsupportedException For offsets with effects, containers without offset writes or potentially initialized variables.
+     */
+    private function stored(Expr $target, ExpressionData $value, SymbolicStateData $state, ProofObligationCollector $obligations): ?ExpressionData
+    {
+        if (!$target instanceof Expr\ArrayDimFetch) {
+            return $value;
+        }
+
+        $offset = $target->dim === null ? null : $this->offset($target->dim, $state, $obligations);
+        $container = $this->container($target->var, $state, $obligations);
+        $type = $container?->sort;
+        if ($container === null || ($target->dim !== null && $offset === null)) {
+            return null;
+        }
+
+        return $type instanceof OffsetWritableInterface
+            ? $this->stored($target->var, $type->writeOffset($container, $offset, $value), $state, $obligations)
+            : throw new UnsupportedException("Unsupported offset write to {$type->name()}.");
+    }
+
+    /**
+     * Compiles the offset of an assignment target, which must not have effects.
+     *
+     * @param Expr $offset Offset expression.
+     * @param SymbolicStateData $state State before the update.
+     * @param ProofObligationCollector $obligations Collector receiving initialization obligations.
+     * @return ExpressionData|null Offset value; null when the path reads an undefined variable.
+     * @throws UnsupportedException When the offset contains an update or a call.
+     */
+    private function offset(Expr $offset, SymbolicStateData $state, ProofObligationCollector $obligations): ?ExpressionData
+    {
+        return $this->compiler->scan($offset)->updates === []
+            ? $this->compileScanned($offset, $state, $obligations)
+            : throw new UnsupportedException('Unsupported update or call in the offset of an assignment target.');
+    }
+
+    /**
+     * Returns the current value of a container an element is stored into.
+     *
+     * @param Expr $container Container variable or element.
+     * @param SymbolicStateData $state State before the update.
+     * @param ProofObligationCollector $obligations Collector receiving initialization obligations.
+     * @return ExpressionData|null Container value; the empty array for an uninitialized or null variable; null when the path reads an undefined variable.
+     * @throws UnsupportedException For a potentially initialized variable.
+     */
+    private function container(Expr $container, SymbolicStateData $state, ProofObligationCollector $obligations): ?ExpressionData
+    {
+        $name = $container instanceof Expr\Variable && is_string($container->name) ? $container->name : null;
+        if ($name === null) {
+            return $this->compileScanned($container, $state, $obligations);
+        }
+
+        $value = $state->variables[$name] ?? null;
+
+        return match (true) {
+            $value !== null && !$value->sort instanceof NullType => $value,
+            $value !== null, $state->initialization($name) === InitializationEnum::Uninitialized => new ExpressionData(ArrayType::empty(), PhpArraySmt::empty(ArrayType::empty()->value->smtSort())),
+            default => throw new UnsupportedException("Cannot establish whether \${$name} is initialized."),
+        };
+    }
+
+    /**
+     * Returns the local variable an update changes, directly or through its elements.
      *
      * @param Node $update Update node.
      * @return string Variable name without the dollar sign.
-     * @throws UnsupportedException When the target is not an ordinary local variable.
+     * @throws UnsupportedException When the target is not an ordinary local variable or an element of one.
      */
     private function target(Node $update): string
     {
-        $var = $update->var ?? null;
-        $name = $var instanceof Expr\Variable ? $var->name : null;
+        $name = $update instanceof Expr ? UpdateValueRule::targetName($update) : null;
 
-        return is_string($name) && $this->compiler->variables()->isLocal($name)
+        return $name !== null && $this->compiler->variables()->isLocal($name)
             ? $name
-            : throw new UnsupportedException('Only assignments to local variables are supported.');
+            : throw new UnsupportedException('Only assignments to local variables and their elements are supported.');
     }
 
     /**

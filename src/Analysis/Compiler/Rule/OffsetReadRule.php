@@ -13,7 +13,7 @@ use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Type\OffsetReadableInterface;
 
 /**
- * Compiles `$value[$offset]` reads by delegating to the container's type.
+ * Compiles `$value[$offset]` reads by delegating to the container's type; a read is safe only where the offset exists.
  */
 class OffsetReadRule implements ExpressionRuleInterface, EvaluationOrderInterface
 {
@@ -54,7 +54,7 @@ class OffsetReadRule implements ExpressionRuleInterface, EvaluationOrderInterfac
         $type = $container->sort;
 
         return $type instanceof OffsetReadableInterface
-            ? $type->readOffset($container, $offset, $compiler)
+            ? $type->offsetValue($container, $offset)->withSafety($type->offsetExists($container, $offset))
             : throw new UnsupportedException("Unsupported offset read of {$type->name()}.");
     }
 }

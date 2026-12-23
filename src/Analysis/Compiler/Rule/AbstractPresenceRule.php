@@ -8,12 +8,15 @@ use PhpParser\Node\Expr;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Compiler\ExpressionRuleInterface;
 use PHPVerify\Analysis\Data\ExpressionData;
+use PHPVerify\Analysis\Data\PresenceData;
 use PHPVerify\Analysis\Enum\InitializationEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Policy\VariablePolicy;
+use PHPVerify\Analysis\Smt\SmtBuilder;
+use PHPVerify\Analysis\Type\OffsetReadableInterface;
 
 /**
- * Shared basis of the constructs that test a variable without requiring it to exist: isset(), empty() and ??.
+ * Shared basis of the constructs that test a variable or an element without requiring it to exist: isset(), empty() and ??.
  *
  * A variable is read only where the state establishes it as definitely initialized or definitely uninitialized;
  * a potentially initialized variable gives unknown, since a missing binding is never proof of absence.
@@ -26,23 +29,61 @@ abstract class AbstractPresenceRule implements ExpressionRuleInterface
     public function __construct(private readonly VariablePolicy $policy) {}
 
     /**
-     * Returns a tested variable's value, or null when it definitely does not exist.
+     * Describes where a tested variable or element exists and its value there.
+     *
+     * An element `$container[$offset]` exists where its container exists and holds the offset; its offset is
+     * evaluated as usual.
      *
      * @param Expr $node Tested expression.
      * @param array<string, ExpressionData> $variables Variable scope of the compilation.
-     * @param ExpressionCompiler $compiler Compiler providing what the state establishes.
-     * @return ExpressionData|null Value of an initialized variable; null for an uninitialized one.
-     * @throws UnsupportedException For other expressions, non-local variables and potentially initialized variables.
+     * @param ExpressionCompiler $compiler Compiler providing what the state establishes and compiling offsets.
+     * @return PresenceData Existence condition and value.
+     * @throws UnsupportedException For other expressions, non-local and potentially initialized variables, and containers without offsets.
      */
-    protected function presence(Expr $node, array $variables, ExpressionCompiler $compiler): ?ExpressionData
+    protected function presence(Expr $node, array $variables, ExpressionCompiler $compiler): PresenceData
     {
-        $name = $this->localName($node);
+        return $node instanceof Expr\ArrayDimFetch && $node->dim !== null
+            ? $this->elementPresence($this->presence($node->var, $variables, $compiler), $compiler->compile($node->dim, $variables))
+            : $this->variablePresence($this->localName($node), $variables, $compiler);
+    }
 
+    /**
+     * Describes a local variable by what the state establishes about its initialization.
+     *
+     * @param string $name Variable name without the dollar sign.
+     * @param array<string, ExpressionData> $variables Variable scope of the compilation.
+     * @param ExpressionCompiler $compiler Compiler providing what the state establishes.
+     * @return PresenceData Present for an initialized variable, absent for an uninitialized one.
+     * @throws UnsupportedException For a potentially initialized variable.
+     */
+    private function variablePresence(string $name, array $variables, ExpressionCompiler $compiler): PresenceData
+    {
         return match ($compiler->initialization($name, $variables)) {
-            InitializationEnum::Initialized => $variables[$name],
-            InitializationEnum::Uninitialized => null,
+            InitializationEnum::Initialized => PresenceData::present($variables[$name]),
+            InitializationEnum::Uninitialized => PresenceData::absent(),
             InitializationEnum::Potential => throw new UnsupportedException("Cannot establish whether \${$name} is initialized."),
         };
+    }
+
+    /**
+     * Describes an element of a container through the container type's offset semantics.
+     *
+     * @param PresenceData $container Container presence.
+     * @param ExpressionData $offset Offset value.
+     * @return PresenceData Element presence; absent when the container never exists.
+     * @throws UnsupportedException When the container's type has no offsets.
+     */
+    private function elementPresence(PresenceData $container, ExpressionData $offset): PresenceData
+    {
+        $value = $container->value;
+        $type = $value?->sort;
+        if ($value === null) {
+            return PresenceData::absent();
+        }
+
+        return $type instanceof OffsetReadableInterface
+            ? new PresenceData(SmtBuilder::and($container->exists, $type->offsetExists($value, $offset)), $type->offsetValue($value, $offset))
+            : throw new UnsupportedException("Unsupported offset test of {$type->name()}.");
     }
 
     /**

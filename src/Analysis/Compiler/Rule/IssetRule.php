@@ -7,11 +7,12 @@ namespace PHPVerify\Analysis\Compiler\Rule;
 use PhpParser\Node\Expr;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Data\ExpressionData;
+use PHPVerify\Analysis\Data\PresenceData;
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 
 /**
- * Compiles isset() of local variables: true when every variable exists and is not null.
+ * Compiles isset() of local variables and their elements: true when every one exists and is not null.
  */
 class IssetRule extends AbstractPresenceRule
 {
@@ -27,7 +28,7 @@ class IssetRule extends AbstractPresenceRule
     }
 
     /**
-     * Conjoins the presence of every variable.
+     * Conjoins the presence of every variable or element; their offsets are always evaluated.
      *
      * @param Expr $node isset() node.
      * @param array<string, ExpressionData> $variables Variable scope of the compilation.
@@ -36,19 +37,12 @@ class IssetRule extends AbstractPresenceRule
      */
     public function compile(Expr $node, array $variables, ExpressionCompiler $compiler): ExpressionData
     {
-        $present = array_map(fn (Expr $var): string => $this->isSet($this->presence($var, $variables, $compiler)), $node->vars);
+        $tested = array_map(fn (Expr $var): PresenceData => $this->presence($var, $variables, $compiler), $node->vars);
 
-        return new ExpressionData(SortEnum::Bool, SmtBuilder::and(...$present));
-    }
-
-    /**
-     * Builds the condition that a tested variable is set.
-     *
-     * @param ExpressionData|null $value Value of the variable; null when it does not exist.
-     * @return string Boolean SMT term.
-     */
-    private function isSet(?ExpressionData $value): string
-    {
-        return $value === null ? SmtBuilder::false() : SmtBuilder::not($value->sort->nullness($value->term));
+        return new ExpressionData(
+            SortEnum::Bool,
+            SmtBuilder::and(...array_map(static fn (PresenceData $presence): string => $presence->isSet(), $tested)),
+            SmtBuilder::and(...array_map(static fn (PresenceData $presence): string => $presence->safe(), $tested)),
+        );
     }
 }

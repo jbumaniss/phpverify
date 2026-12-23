@@ -71,7 +71,7 @@ final class ContractCallResolver implements CallResolverInterface
         $ensures = ($this->clauses)($contracts->ensures, [...$scope, $this->signatures->naming()->resultVariable() => $result]);
 
         return new CallInstanceData(
-            SmtBuilder::and($requires->safe, $requires->term),
+            SmtBuilder::and($signature->refinement($scope), $requires->safe, $requires->term),
             $result,
             SmtBuilder::and($signature->returnSort->domain($symbol, $this->integers), $ensures->safe, $ensures->term),
         );

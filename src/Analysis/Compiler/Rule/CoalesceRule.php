@@ -8,6 +8,7 @@ use PhpParser\Node\Expr;
 use PHPVerify\Analysis\Compiler\EvaluationOrderInterface;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Data\ExpressionData;
+use PHPVerify\Analysis\Data\PresenceData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\TypeInterface;
@@ -15,7 +16,7 @@ use PHPVerify\Analysis\Type\TypeInterface;
 /**
  * Compiles `$left ?? $right`: the left value when it exists and is not null, otherwise the right operand.
  *
- * A variable on the left may be absent; any other left operand is evaluated as usual. The result has the type
+ * A variable or element on the left may be absent; any other left operand is evaluated as usual. The result has the type
  * that accepts both the non-null left value and the right operand (the right operand's, the non-null left type or
  * the left operand's, in that order), and the right operand needs to be safe
  * only where it is evaluated.
@@ -55,25 +56,29 @@ class CoalesceRule extends AbstractPresenceRule implements EvaluationOrderInterf
      */
     public function compile(Expr $node, array $variables, ExpressionCompiler $compiler): ExpressionData
     {
-        $left = $node->left instanceof Expr\Variable ? $this->presence($node->left, $variables, $compiler) : $compiler->compile($node->left, $variables);
+        $left = $node->left instanceof Expr\Variable || $node->left instanceof Expr\ArrayDimFetch
+            ? $this->presence($node->left, $variables, $compiler)
+            : PresenceData::present($compiler->compile($node->left, $variables));
         $right = $compiler->compile($node->right, $variables);
-        $present = $left?->sort->withoutNull($left);
+        $value = $left->value;
+        $present = $value?->sort->withoutNull($value);
 
-        return $left === null || $present === null ? $right : $this->select($left, $present, $right);
+        return $value === null || $present === null ? $right->withSafety($left->safe()) : $this->select($left, $value, $present, $right);
     }
 
     /**
-     * Combines a left value that may be null with the right operand.
+     * Combines a left value that may be absent or null with the right operand.
      *
+     * @param PresenceData $tested Left operand presence.
      * @param ExpressionData $left Left value.
      * @param ExpressionData $present Left value as its non-null type.
      * @param ExpressionData $right Right operand.
      * @return ExpressionData Value of the common type.
      * @throws UnsupportedException When no type accepts both operands.
      */
-    private function select(ExpressionData $left, ExpressionData $present, ExpressionData $right): ExpressionData
+    private function select(PresenceData $tested, ExpressionData $left, ExpressionData $present, ExpressionData $right): ExpressionData
     {
-        $null = $left->sort->nullness($left->term);
+        $null = SmtBuilder::not($tested->isSet());
         $type = self::common([$right->sort, $present->sort, $left->sort], $present, $right);
         $chosen = $type->accept($present->withoutSafety());
         $fallback = $type->accept($right->withoutSafety());

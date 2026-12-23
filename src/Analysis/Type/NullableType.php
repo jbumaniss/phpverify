@@ -7,6 +7,7 @@ namespace PHPVerify\Analysis\Type;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
+use PHPVerify\Analysis\Smt\PhpArraySmt;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 
 /**
@@ -71,6 +72,23 @@ final readonly class NullableType implements TypeInterface
     public function stringValue(string $term): string
     {
         return SmtBuilder::apply('ite', $this->nullness($term), SmtBuilder::string(''), $this->inner->stringValue(SmtBuilder::nonNull($term)));
+    }
+
+    /**
+     * Two nullable values are identical when both are null, or both are not and their inner values are identical.
+     *
+     * @inheritDoc
+     */
+    public function identical(string $left, string $right): string
+    {
+        return PhpArraySmt::bind([$left, $right], fn (string $l, string $r): string => SmtBuilder::or(
+            SmtBuilder::and($this->nullness($l), $this->nullness($r)),
+            SmtBuilder::and(
+                SmtBuilder::not($this->nullness($l)),
+                SmtBuilder::not($this->nullness($r)),
+                $this->inner->identical(SmtBuilder::nonNull($l), SmtBuilder::nonNull($r)),
+            ),
+        ));
     }
 
     /**

@@ -73,8 +73,18 @@ interface TypeInterface
      *
      * @param string $term SMT term of the value.
      * @return string SMT string term.
+     * @throws UnsupportedException When PHP's conversion is not supported, as for arrays.
      */
     public function stringValue(string $term): string;
+
+    /**
+     * Builds PHP's identity (`===`) of two values of this type.
+     *
+     * @param string $left SMT term of one value.
+     * @param string $right SMT term of the other value.
+     * @return string Boolean SMT term.
+     */
+    public function identical(string $left, string $right): string;
 
     /**
      * Converts a value to this type where PHP passes it unchanged, as when returning it from a function declaring this type.

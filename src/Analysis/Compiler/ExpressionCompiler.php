@@ -8,6 +8,7 @@ use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PHPVerify\Analysis\Compiler\Builtin\BuiltinFunctionRegistry;
 use PHPVerify\Analysis\Compiler\Rule\ArithmeticRule;
+use PHPVerify\Analysis\Compiler\Rule\ArrayLiteralRule;
 use PHPVerify\Analysis\Compiler\Rule\BooleanConstantRule;
 use PHPVerify\Analysis\Compiler\Rule\BooleanNotRule;
 use PHPVerify\Analysis\Compiler\Rule\BuiltinFunctionRule;
@@ -302,6 +303,7 @@ class ExpressionCompiler
         return [
             new IntegerLiteralRule(),
             new StringLiteralRule(),
+            new ArrayLiteralRule(),
             new BooleanConstantRule(),
             new NullConstantRule(),
             new IssetRule($this->variables),

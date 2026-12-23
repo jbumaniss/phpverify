@@ -226,7 +226,7 @@ final class LoopTest extends TestCase
             /** @invariant 0 <= $i && $i <= $n @variant $n - $i */
             while ($i < $n) { $i++; $x = $x * 2; }
             return $i;
-            PHP, $unknown, 'Cannot establish integer safety.'];
+            PHP, $unknown, 'Cannot establish operation safety.'];
         yield 'invariant using a parameter reassigned before the loop' => ['$n >= 0 && $n < 100', '$result === $n + 1', <<<'PHP'
             $n = $n + 1; $i = 0;
             /** @invariant 0 <= $i && $i <= $n @variant $n - $i */

@@ -184,7 +184,7 @@ readonly class FunctionVerifier
     }
 
     /**
-     * Builds the feasible, well-defined precondition from parameter domains and preconditions.
+     * Builds the feasible, well-defined precondition from parameter domains, declared refinements and preconditions.
      *
      * @param SignatureData $signature Symbolic signature.
      * @param ContractsData $contracts Function contracts.
@@ -195,7 +195,7 @@ readonly class FunctionVerifier
     {
         $requires = $this->clauses($contracts->requires, $signature->parameters);
         $this->assertDefined($signature, $requires);
-        $precondition = SmtBuilder::and(...[...$signature->domain, $requires->term]);
+        $precondition = SmtBuilder::and(...[...$signature->domain, $signature->refinement($signature->parameters), $requires->term]);
         $feasibility = $this->solver->check($signature->symbols, $precondition);
 
         return match ($feasibility->status) {
@@ -214,7 +214,7 @@ readonly class FunctionVerifier
      */
     private function assertDefined(SignatureData $signature, ExpressionData $requires): void
     {
-        $undefined = $requires->isSafe() ? null : $this->solver->check($signature->symbols, SmtBuilder::and(...[...$signature->domain, SmtBuilder::not($requires->safe)]));
+        $undefined = $requires->isSafe() ? null : $this->solver->check($signature->symbols, SmtBuilder::and(...[...$signature->domain, $signature->refinement($signature->parameters), SmtBuilder::not($requires->safe)]));
         if ($undefined !== null && $undefined->status !== SolverStatus::Unsatisfiable) {
             throw new UnsupportedException('Cannot establish ' . ObligationEnum::ContractDefinedness->description() . '. ' . $undefined->diagnostic);
         }

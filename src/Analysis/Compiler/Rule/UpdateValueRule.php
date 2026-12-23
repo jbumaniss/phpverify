@@ -43,11 +43,14 @@ class UpdateValueRule implements ExpressionRuleInterface
      * Returns the statically named variable an update changes.
      *
      * @param Expr $update Update node.
-     * @return string|null Variable name, or null for other targets.
+     * @return string|null Name of the variable, or of the variable whose element is the target, or null for other targets.
      */
     public static function targetName(Expr $update): ?string
     {
         $var = $update->var ?? null;
+        while ($var instanceof Expr\ArrayDimFetch) {
+            $var = $var->var;
+        }
 
         return $var instanceof Expr\Variable && is_string($var->name) ? $var->name : null;
     }

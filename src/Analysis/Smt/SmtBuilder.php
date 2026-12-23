@@ -189,7 +189,7 @@ final class SmtBuilder
      */
     public static function preamble(): array
     {
-        return ['(declare-datatypes (T) ((Nullable null (some (some_value T)))))'];
+        return ['(declare-datatypes (T) ((Nullable null (some (some_value T)))))', ...PhpArraySmt::declarations()];
     }
 
     /**
