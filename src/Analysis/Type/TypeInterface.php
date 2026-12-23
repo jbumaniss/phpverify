@@ -45,6 +45,30 @@ interface TypeInterface
     public function domain(string $term, IntegerSemanticsInterface $integers): string;
 
     /**
+     * Builds the condition that a value of this type is null.
+     *
+     * @param string $term SMT term of the value.
+     * @return string Boolean SMT term; false for types without null.
+     */
+    public function nullness(string $term): string;
+
+    /**
+     * Returns a value of this type as a value of its non-null part, meaningful where the value is not null.
+     *
+     * @param ExpressionData $value Value of this type.
+     * @return ExpressionData|null Value of the non-null type with the same safety; null when the type admits only null.
+     */
+    public function withoutNull(ExpressionData $value): ?ExpressionData;
+
+    /**
+     * Builds the condition that a value of this type is falsy in PHP, as `empty()` and `!` test.
+     *
+     * @param string $term SMT term of the value.
+     * @return string Boolean SMT term.
+     */
+    public function falsy(string $term): string;
+
+    /**
      * Converts a value to this type where PHP passes it unchanged, as when returning it from a function declaring this type.
      *
      * @param ExpressionData $value Value to convert.

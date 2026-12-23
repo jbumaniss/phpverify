@@ -49,6 +49,24 @@ final readonly class NullableType implements TypeInterface
         return SmtBuilder::or(SmtBuilder::isNull($term, $this->smtSort()), $this->inner->domain(SmtBuilder::nonNull($term), $integers));
     }
 
+    /** @inheritDoc */
+    public function nullness(string $term): string
+    {
+        return SmtBuilder::isNull($term, $this->smtSort());
+    }
+
+    /** @inheritDoc */
+    public function withoutNull(ExpressionData $value): ExpressionData
+    {
+        return new ExpressionData($this->inner, SmtBuilder::nonNull($value->requireSort($this)->term), $value->safe);
+    }
+
+    /** @inheritDoc */
+    public function falsy(string $term): string
+    {
+        return SmtBuilder::or($this->nullness($term), $this->inner->falsy(SmtBuilder::nonNull($term)));
+    }
+
     /**
      * Converts null, a value of this type or a value the inner type accepts.
      *
@@ -73,7 +91,7 @@ final readonly class NullableType implements TypeInterface
      */
     public function isNull(ExpressionData $value): string
     {
-        return SmtBuilder::isNull($value->requireSort($this)->term, $this->smtSort());
+        return $this->nullness($value->requireSort($this)->term);
     }
 
     /**
@@ -84,7 +102,7 @@ final readonly class NullableType implements TypeInterface
      */
     public function unwrap(ExpressionData $value): ExpressionData
     {
-        return new ExpressionData($this->inner, SmtBuilder::nonNull($value->requireSort($this)->term), SmtBuilder::and($value->safe, SmtBuilder::not($this->isNull($value))));
+        return $this->withoutNull($value)->withSafety(SmtBuilder::not($this->isNull($value)));
     }
 
     /**

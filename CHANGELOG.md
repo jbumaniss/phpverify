@@ -13,6 +13,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Tests for initialization states through branches, loops, nested loops, calls, `unset()` and custom handlers, compared with PHP execution.
 - Nullable types: `?int`, `?bool` and `int|null` parameters and return types, the `null` constant (`NullConstantRule`), and strict equality between a nullable value and `null` or a value of its inner type. `TypeInterface`, implemented by `SortEnum`, `NullableType` and `NullType`, defines a value's SMT sort, domain and accepted values; `ExpressionData::convertTo()` converts a value to a type that accepts it, as returns and call arguments do. `SmtBuilder::preamble()` declares the `Nullable` datatype, and `SmtBuilder::nullableSort()`, `null()`, `some()`, `isNull()` and `nonNull()` build its terms.
 - Tests for nullable values, parameters, returns, calls and loops, compared with PHP execution.
+- `isset()`, `empty()` and `??` of local variables (`IssetRule`, `EmptyRule`, `CoalesceRule`, sharing `AbstractPresenceRule`). They give unknown for a potentially initialized variable. `ExpressionCompiler::inScope()` and `initialization()` let rules ask what the evaluated state establishes about a variable without a value; outside a state, as in contracts, an unbound variable is potentially initialized.
+- `TypeInterface::nullness()`, `falsy()` and `withoutNull()`, `ExpressionData::withSafety()` and `convertsTo()`.
+- Tests for presence tests through branches, `unset()`, loops and contracts, compared with PHP execution.
 
 ### Changed
 
@@ -20,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `SymbolicStateData::withoutVariables()` now records the removed variables as definitely uninitialized when the state does not already establish it for unlisted variables.
 - `unset()` of local variables is supported instead of giving unknown. A custom handler for `unset` must be prepended to take precedence over `UnsetHandler`.
 - `ExpressionData::$sort`, `ExpressionData::requireSort()`, `SignatureData::$returnSort`, `ExecutionContextInterface::returnSort()`, `ExecutionEngine::analyse()`, `TypeMapper::sortFor()` and `LoopContractResolverInterface::fresh()` use `TypeInterface` instead of `SortEnum`. `SortEnum` implements `TypeInterface`, so comparisons with `SortEnum::Int` and `SortEnum::Bool` keep working; compare other types with `equals()`, use `name()` instead of `->value` and `smtSort()` instead of `smtName()`. Migration: a custom `LoopContractResolverInterface` must declare `fresh(string $variable, TypeInterface $sort)`, and a subclass of `ExecutionEngine` overriding `analyse()` must accept a `TypeInterface` return type. `IntegerSemanticsInterface::domain()` is unchanged; types delegate integer ranges to it.
+- `TypeInterface` gained `nullness()`, `falsy()` and `withoutNull()`; a custom type must implement them.
 - A custom `Solver` must declare `SmtBuilder::preamble()` before the constants of each query; `Z3Solver::script()` does.
 - `ReturnHandler` converts returned values to the declared return type (`convertTo()`), and callee arguments are converted to the parameter types, instead of requiring the same type.
 - Unsupported declared types report `Only int and bool types, optionally nullable, are supported.`

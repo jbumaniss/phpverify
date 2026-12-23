@@ -65,6 +65,23 @@ final readonly class ExpressionData
     }
 
     /**
+     * Tells whether a type accepts the expression's values unchanged, as convertTo() requires.
+     *
+     * @param TypeInterface $type Candidate type.
+     * @return bool True when convertTo() succeeds.
+     */
+    public function convertsTo(TypeInterface $type): bool
+    {
+        try {
+            $type->accept($this);
+
+            return true;
+        } catch (UnsupportedException) {
+            return false;
+        }
+    }
+
+    /**
      * Returns the same value without its safety condition, for use once the path implies it.
      *
      * @return self Expression that is unconditionally safe.
@@ -72,5 +89,16 @@ final readonly class ExpressionData
     public function withoutSafety(): self
     {
         return new self($this->sort, $this->term);
+    }
+
+    /**
+     * Returns the same value whose safety additionally requires a condition.
+     *
+     * @param string $condition Boolean SMT term evaluation must also satisfy.
+     * @return self Value with the strengthened safety condition.
+     */
+    public function withSafety(string $condition): self
+    {
+        return new self($this->sort, $this->term, SmtBuilder::and($this->safe, $condition));
     }
 }

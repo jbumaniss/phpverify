@@ -12,9 +12,12 @@ use PHPVerify\Analysis\Compiler\Rule\BooleanConstantRule;
 use PHPVerify\Analysis\Compiler\Rule\BooleanNotRule;
 use PHPVerify\Analysis\Compiler\Rule\BuiltinFunctionRule;
 use PHPVerify\Analysis\Compiler\Rule\CallResultRule;
+use PHPVerify\Analysis\Compiler\Rule\CoalesceRule;
 use PHPVerify\Analysis\Compiler\Rule\ComparisonRule;
+use PHPVerify\Analysis\Compiler\Rule\EmptyRule;
 use PHPVerify\Analysis\Compiler\Rule\IntegerDivisionRule;
 use PHPVerify\Analysis\Compiler\Rule\IntegerLiteralRule;
+use PHPVerify\Analysis\Compiler\Rule\IssetRule;
 use PHPVerify\Analysis\Compiler\Rule\NullConstantRule;
 use PHPVerify\Analysis\Compiler\Rule\ShortCircuitRule;
 use PHPVerify\Analysis\Compiler\Rule\StrictEqualityRule;
@@ -22,7 +25,9 @@ use PHPVerify\Analysis\Compiler\Rule\UnaryMinusRule;
 use PHPVerify\Analysis\Compiler\Rule\UpdateValueRule;
 use PHPVerify\Analysis\Compiler\Rule\VariableReadRule;
 use PHPVerify\Analysis\Data\ExpressionData;
+use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Data\UpdateScanData;
+use PHPVerify\Analysis\Enum\InitializationEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Policy\AnalysisLimitsPolicy;
 use PHPVerify\Analysis\Policy\FunctionCallPolicy;
@@ -37,6 +42,8 @@ class ExpressionCompiler
 {
     /** @var list<ExpressionRuleInterface> */
     private readonly array $rules;
+
+    private ?SymbolicStateData $scope = null;
 
     /**
      * @param IntegerSemanticsInterface $integers ArithmeticRule safety semantics.
@@ -94,6 +101,42 @@ class ExpressionCompiler
         $expression = $this->ruleFor($node)->compile($node, $variables, $this);
 
         return $this->limits->allowsExpression($expression) ? $expression : throw self::sizeLimitExceeded();
+    }
+
+    /**
+     * Runs a compilation in the state being evaluated, so that rules can ask what it establishes about variables without a value.
+     *
+     * @template T
+     * @param SymbolicStateData $state State whose variables the compilation reads.
+     * @param \Closure(): T $compilation Compilation to run.
+     * @return T Result of the compilation.
+     */
+    public function inScope(SymbolicStateData $state, \Closure $compilation): mixed
+    {
+        $outer = $this->scope;
+        $this->scope = $state;
+        try {
+            return $compilation();
+        } finally {
+            $this->scope = $outer;
+        }
+    }
+
+    /**
+     * Tells what the compilation's state establishes about a variable's existence.
+     *
+     * Outside inScope(), as for contracts, an unbound variable is potentially initialized: a missing binding is
+     * never proof that a variable does not exist.
+     *
+     * @param string $name Variable name without the dollar sign.
+     * @param array<string, ExpressionData> $variables Variable scope of the compilation.
+     * @return InitializationEnum Initialized when bound in the scope; otherwise as the state establishes.
+     */
+    public function initialization(string $name, array $variables): InitializationEnum
+    {
+        return isset($variables[$name])
+            ? InitializationEnum::Initialized
+            : $this->scope?->initialization($name) ?? InitializationEnum::Potential;
     }
 
     /**
@@ -257,6 +300,9 @@ class ExpressionCompiler
             new IntegerLiteralRule(),
             new BooleanConstantRule(),
             new NullConstantRule(),
+            new IssetRule($this->variables),
+            new EmptyRule($this->variables),
+            new CoalesceRule($this->variables),
             new VariableReadRule($this->variables),
             new UnaryMinusRule(),
             new BooleanNotRule(),

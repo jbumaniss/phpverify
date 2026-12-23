@@ -124,7 +124,7 @@ final class SideEffectEvaluator
      */
     private function guarded(\Closure $compilation, SymbolicStateData $state, ProofObligationCollector $obligations): ?ExpressionData
     {
-        return $obligations->initialized($state->path, $compilation);
+        return $obligations->initialized($state->path, fn (): ExpressionData => $this->compiler->inScope($state, $compilation));
     }
 
     /**

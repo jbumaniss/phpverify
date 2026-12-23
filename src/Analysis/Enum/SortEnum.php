@@ -6,6 +6,7 @@ namespace PHPVerify\Analysis\Enum;
 
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
+use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\TypeInterface;
 
 /**
@@ -48,6 +49,27 @@ enum SortEnum: string implements TypeInterface
     public function domain(string $term, IntegerSemanticsInterface $integers): string
     {
         return $integers->domain($this, $term);
+    }
+
+    /** @inheritDoc */
+    public function nullness(string $term): string
+    {
+        return SmtBuilder::false();
+    }
+
+    /** @inheritDoc */
+    public function withoutNull(ExpressionData $value): ExpressionData
+    {
+        return $value->requireSort($this);
+    }
+
+    /** @inheritDoc */
+    public function falsy(string $term): string
+    {
+        return match ($this) {
+            self::Int => SmtBuilder::apply('=', $term, SmtBuilder::integer(0)),
+            self::Bool => SmtBuilder::not($term),
+        };
     }
 
     /** @inheritDoc */

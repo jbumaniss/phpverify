@@ -13,7 +13,6 @@ use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Smt\SmtBuilder;
-use PHPVerify\Analysis\Type\TypeInterface;
 
 /**
  * Compiles === and !== between operands of the same sort.
@@ -57,7 +56,7 @@ class StrictEqualityRule implements ExpressionRuleInterface, EvaluationOrderInte
     {
         $left = $compiler->compile($node->left, $variables);
         $right = $compiler->compile($node->right, $variables);
-        $common = self::accepts($left->sort, $right) || !self::accepts($right->sort, $left) ? $left->sort : $right->sort;
+        $common = $right->convertsTo($left->sort) || !$left->convertsTo($right->sort) ? $left->sort : $right->sort;
         [$left, $right] = [$left->convertTo($common), $right->convertTo($common)];
         $equal = SmtBuilder::apply('=', $left->term, $right->term);
 
@@ -66,23 +65,5 @@ class StrictEqualityRule implements ExpressionRuleInterface, EvaluationOrderInte
             $node instanceof BinaryOp\NotIdentical ? SmtBuilder::not($equal) : $equal,
             SmtBuilder::and($left->safe, $right->safe),
         );
-    }
-
-    /**
-     * Tells whether a type accepts a value unchanged.
-     *
-     * @param TypeInterface $type Candidate common type.
-     * @param ExpressionData $value Value to convert.
-     * @return bool True when the conversion succeeds.
-     */
-    private static function accepts(TypeInterface $type, ExpressionData $value): bool
-    {
-        try {
-            $type->accept($value);
-
-            return true;
-        } catch (UnsupportedException) {
-            return false;
-        }
     }
 }
