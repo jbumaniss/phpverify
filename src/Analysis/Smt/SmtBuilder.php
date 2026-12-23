@@ -132,4 +132,73 @@ final class SmtBuilder
             default => self::apply($operator, ...$terms),
         };
     }
+
+    /**
+     * Lists the declarations every script using these terms must contain before its constants.
+     *
+     * @return list<string> SMT-LIB declarations.
+     */
+    public static function preamble(): array
+    {
+        return ['(declare-datatypes (T) ((Nullable null (some (some_value T)))))'];
+    }
+
+    /**
+     * Returns the sort of values that are null or of the inner sort.
+     *
+     * @param string $inner SMT sort of the non-null values.
+     * @return string SMT sort.
+     */
+    public static function nullableSort(string $inner): string
+    {
+        return "(Nullable {$inner})";
+    }
+
+    /**
+     * Returns the null value of a nullable sort.
+     *
+     * @param string $sort Nullable SMT sort.
+     * @return string SMT term.
+     */
+    public static function null(string $sort): string
+    {
+        return "(as null {$sort})";
+    }
+
+    /**
+     * Wraps a non-null value in its nullable sort.
+     *
+     * The constructor is qualified with its sort, which solvers cannot always infer for parametric datatypes.
+     *
+     * @param string $term SMT term of the inner value.
+     * @param string $sort Nullable SMT sort.
+     * @return string SMT term.
+     */
+    public static function some(string $term, string $sort): string
+    {
+        return "((as some {$sort}) {$term})";
+    }
+
+    /**
+     * Tests whether a nullable value is null, by comparison with the null of its sort rather than a recognizer, which solvers may resolve to another instance of the datatype.
+     *
+     * @param string $term SMT term of a nullable sort.
+     * @param string $sort Nullable SMT sort.
+     * @return string Boolean SMT term.
+     */
+    public static function isNull(string $term, string $sort): string
+    {
+        return self::apply('=', $term, self::null($sort));
+    }
+
+    /**
+     * Returns the inner value of a non-null nullable value; unspecified for null.
+     *
+     * @param string $term SMT term of a nullable sort.
+     * @return string SMT term of the inner sort.
+     */
+    public static function nonNull(string $term): string
+    {
+        return "(some_value {$term})";
+    }
 }

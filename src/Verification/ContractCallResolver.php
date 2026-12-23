@@ -13,6 +13,7 @@ use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
 use PHPVerify\Analysis\Smt\SmtBuilder;
+use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Contract\ContractReader;
 use PHPVerify\Contract\SignatureReader;
 use PHPVerify\VerificationStatus;
@@ -60,13 +61,11 @@ final class ContractCallResolver implements CallResolverInterface
 
         $scope = [];
         foreach (array_keys($signature->parameters) as $index => $parameter) {
-            $scope[$parameter] = $arguments[$index]->sort === $signature->parameters[$parameter]->sort
-                ? $arguments[$index]
-                : throw new UnsupportedException("Call to {$name}() passes a value of another type to \${$parameter}.");
+            $scope[$parameter] = $this->argument($arguments[$index], $signature->parameters[$parameter]->sort, $name, $parameter);
         }
 
         $symbol = $this->signatures->naming()->callResultSymbol(count($this->symbols) + 1);
-        $this->symbols[$symbol] = $signature->returnSort->smtName();
+        $this->symbols[$symbol] = $signature->returnSort->smtSort();
         $result = new ExpressionData($signature->returnSort, $symbol);
         $requires = ($this->clauses)($contracts->requires, $scope);
         $ensures = ($this->clauses)($contracts->ensures, [...$scope, $this->signatures->naming()->resultVariable() => $result]);
@@ -74,8 +73,27 @@ final class ContractCallResolver implements CallResolverInterface
         return new CallInstanceData(
             SmtBuilder::and($requires->safe, $requires->term),
             $result,
-            SmtBuilder::and($this->integers->domain($signature->returnSort, $symbol), $ensures->safe, $ensures->term),
+            SmtBuilder::and($signature->returnSort->domain($symbol, $this->integers), $ensures->safe, $ensures->term),
         );
+    }
+
+    /**
+     * Converts an argument to its parameter's declared type, as PHP passes it.
+     *
+     * @param ExpressionData $argument Argument value.
+     * @param TypeInterface $type Declared parameter type.
+     * @param string $callee Callee name for messages.
+     * @param string $parameter Parameter name for messages.
+     * @return ExpressionData Argument of the parameter type.
+     * @throws UnsupportedException When the parameter type does not accept the argument.
+     */
+    private function argument(ExpressionData $argument, TypeInterface $type, string $callee, string $parameter): ExpressionData
+    {
+        try {
+            return $argument->convertTo($type);
+        } catch (UnsupportedException) {
+            throw new UnsupportedException("Call to {$callee}() passes a value of another type to \${$parameter}.");
+        }
     }
 
     /**

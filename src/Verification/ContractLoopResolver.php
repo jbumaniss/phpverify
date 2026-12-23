@@ -8,6 +8,7 @@ use PhpParser\Node\Stmt;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Loop\LoopContractResolverInterface;
+use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Contract\Data\LoopContractsData;
 use PHPVerify\Contract\LoopContractReader;
 use PHPVerify\Contract\Policy\SymbolNamingPolicy;
@@ -57,10 +58,10 @@ final class ContractLoopResolver implements LoopContractResolverInterface
     }
 
     /** @inheritDoc */
-    public function fresh(string $variable, SortEnum $sort): string
+    public function fresh(string $variable, TypeInterface $sort): string
     {
         $symbol = $this->naming->loopSymbol(count($this->symbols) + 1, $variable);
-        $this->symbols[$symbol] = $sort->smtName();
+        $this->symbols[$symbol] = $sort->smtSort();
 
         return $symbol;
     }

@@ -10,7 +10,7 @@ use PHPVerify\Analysis\Compiler\Builtin\BuiltinFunctionRegistry;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Data\ExecutionResultData;
 use PHPVerify\Analysis\Data\ExpressionData;
-use PHPVerify\Analysis\Enum\SortEnum;
+use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\Handler\AssignmentHandler;
 use PHPVerify\Analysis\Execution\Handler\DoWhileHandler;
@@ -90,13 +90,13 @@ class ExecutionEngine
      *
      * @param list<Stmt> $statements Function body.
      * @param array<string, ExpressionData> $parameters Initial symbolic value of each parameter.
-     * @param SortEnum $returnSort Required sort of returned values.
+     * @param TypeInterface $returnSort Required type of returned values.
      * @param CallResolverInterface|null $calls Contracts of callees; null makes calls of functions and static methods unsupported.
      * @param LoopContractResolverInterface|null $loops Loop invariants and measures; null makes loops unsupported.
      * @return ExecutionResultData Returns and obligations of the body.
      * @throws UnsupportedException When the body leaves the supported subset or limits.
      */
-    public function analyse(array $statements, array $parameters, SortEnum $returnSort, ?CallResolverInterface $calls = null, ?LoopContractResolverInterface $loops = null): ExecutionResultData
+    public function analyse(array $statements, array $parameters, TypeInterface $returnSort, ?CallResolverInterface $calls = null, ?LoopContractResolverInterface $loops = null): ExecutionResultData
     {
         return (new ControlFlowExecutor($this->compiler, $this->handlers, $this->limits(), $parameters, $returnSort, $calls, $loops))
             ->analyse($statements);

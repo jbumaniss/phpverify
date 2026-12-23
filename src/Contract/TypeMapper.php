@@ -7,9 +7,11 @@ namespace PHPVerify\Contract;
 use PhpParser\Node;
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
+use PHPVerify\Analysis\Type\NullableType;
+use PHPVerify\Analysis\Type\TypeInterface;
 
 /**
- * Maps declared PHP types to symbolic sorts.
+ * Maps declared PHP types to symbolic types: the mapped scalar types and their nullable forms (`?int`, `int|null`).
  */
 class TypeMapper
 {
@@ -24,16 +26,44 @@ class TypeMapper
     }
 
     /**
-     * Returns the sort of a declared type.
+     * Returns the symbolic type of a declared type.
      *
      * @param Node|null $type Declared type node; null when no type is declared.
-     * @return SortEnum Sort of the type.
+     * @return TypeInterface Type of the declaration.
      * @throws UnsupportedException When the type is missing or not mapped.
      */
-    public function sortFor(?Node $type): SortEnum
+    public function sortFor(?Node $type): TypeInterface
+    {
+        $nullable = $type instanceof Node\NullableType ? $type->type : $this->nonNullMember($type);
+
+        return $nullable !== null ? new NullableType($this->named($nullable)) : $this->named($type);
+    }
+
+    /**
+     * Returns the mapped type of a named type.
+     *
+     * @param Node|null $type Declared type node.
+     * @return SortEnum Mapped type.
+     * @throws UnsupportedException When the type is not a mapped name.
+     */
+    protected function named(?Node $type): SortEnum
     {
         $name = $type instanceof Node\Identifier ? $type->toLowerString() : null;
 
-        return $this->sorts()[$name] ?? throw new UnsupportedException('Only int and bool types are supported.');
+        return $this->sorts()[$name] ?? throw new UnsupportedException('Only int and bool types, optionally nullable, are supported.');
+    }
+
+    /**
+     * Returns the other member of a two-member union with null, such as `int|null`.
+     *
+     * @param Node|null $type Declared type node.
+     * @return Node|null Non-null member, or null for any other type.
+     */
+    private function nonNullMember(?Node $type): ?Node
+    {
+        $members = $type instanceof Node\UnionType ? $type->types : [];
+        $others = array_values(array_filter($members, static fn (Node $member): bool => !($member instanceof Node\Identifier && $member->toLowerString() === 'null')));
+
+        return count($members) === 2 && count($others) === 1 ? $others[0] : null;
     }
 }

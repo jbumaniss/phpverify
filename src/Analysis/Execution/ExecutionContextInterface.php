@@ -11,7 +11,7 @@ use PHPVerify\Analysis\Data\EvaluationData;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\ReturnPointData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
-use PHPVerify\Analysis\Enum\SortEnum;
+use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\Loop\LoopContext;
 use PHPVerify\Analysis\Policy\AnalysisLimitsPolicy;
@@ -80,9 +80,9 @@ interface ExecutionContextInterface
     /**
      * Returns the declared return sort of the function.
      *
-     * @return SortEnum Required sort of returned values.
+     * @return TypeInterface Required type of returned values.
      */
-    public function returnSort(): SortEnum;
+    public function returnSort(): TypeInterface;
 
     /**
      * Returns the loop services of this body: loop contracts and the enclosing loops receiving break and continue.

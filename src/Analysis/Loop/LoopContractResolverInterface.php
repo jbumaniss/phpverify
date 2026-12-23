@@ -6,7 +6,7 @@ namespace PHPVerify\Analysis\Loop;
 
 use PhpParser\Node\Stmt;
 use PHPVerify\Analysis\Data\ExpressionData;
-use PHPVerify\Analysis\Enum\SortEnum;
+use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Analysis\Exception\UndefinedVariableException;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 
@@ -50,8 +50,8 @@ interface LoopContractResolverInterface
      * Introduces a fresh solver constant for the value of a variable at the head of an arbitrary iteration.
      *
      * @param string $variable Variable name without the dollar sign.
-     * @param SortEnum $sort Sort of the variable.
+     * @param TypeInterface $sort Type of the variable.
      * @return string Solver constant name, distinct from every other symbol of the function.
      */
-    public function fresh(string $variable, SortEnum $sort): string;
+    public function fresh(string $variable, TypeInterface $sort): string;
 }

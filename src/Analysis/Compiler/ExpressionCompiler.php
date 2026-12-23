@@ -15,6 +15,7 @@ use PHPVerify\Analysis\Compiler\Rule\CallResultRule;
 use PHPVerify\Analysis\Compiler\Rule\ComparisonRule;
 use PHPVerify\Analysis\Compiler\Rule\IntegerDivisionRule;
 use PHPVerify\Analysis\Compiler\Rule\IntegerLiteralRule;
+use PHPVerify\Analysis\Compiler\Rule\NullConstantRule;
 use PHPVerify\Analysis\Compiler\Rule\ShortCircuitRule;
 use PHPVerify\Analysis\Compiler\Rule\StrictEqualityRule;
 use PHPVerify\Analysis\Compiler\Rule\UnaryMinusRule;
@@ -255,6 +256,7 @@ class ExpressionCompiler
         return [
             new IntegerLiteralRule(),
             new BooleanConstantRule(),
+            new NullConstantRule(),
             new VariableReadRule($this->variables),
             new UnaryMinusRule(),
             new BooleanNotRule(),

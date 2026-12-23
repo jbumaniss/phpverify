@@ -57,8 +57,8 @@ class SignatureReader
             $sort = $this->types->sortFor($parameter->type);
             $symbol = $this->naming->symbolFor($name);
             $parameters[$name] = new ExpressionData($sort, $symbol);
-            $symbols[$symbol] = $sort->smtName();
-            $domain[] = $integers->domain($sort, $symbol);
+            $symbols[$symbol] = $sort->smtSort();
+            $domain[] = $sort->domain($symbol, $integers);
         }
 
         return new SignatureData($parameters, $symbols, $domain, $returnSort);

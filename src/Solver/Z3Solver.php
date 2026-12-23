@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PHPVerify\Solver;
 
+use PHPVerify\Analysis\Smt\SmtBuilder;
 use RuntimeException;
 
 /**
@@ -84,6 +85,7 @@ readonly class Z3Solver implements Solver
 
         return "(set-option :produce-models true)\n"
             . '(set-option :timeout ' . ($this->timeoutSeconds * 1000) . ")\n"
+            . implode('', array_map(static fn (string $declaration): string => "{$declaration}\n", SmtBuilder::preamble()))
             . implode('', $declarations)
             . "(assert $formula)\n(check-sat)\n";
     }

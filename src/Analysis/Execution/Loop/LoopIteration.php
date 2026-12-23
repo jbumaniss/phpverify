@@ -69,7 +69,7 @@ final class LoopIteration
             $symbol = $loops->contracts()->fresh($name, $value->sort);
             $havocked[$name] = true;
             $head = $head
-                ->assuming($loops->integers()->domain($value->sort, $symbol))
+                ->assuming($value->sort->domain($symbol, $loops->integers()))
                 ->withVariable($name, new ExpressionData($value->sort, $symbol));
         }
 
@@ -128,7 +128,7 @@ final class LoopIteration
     private function requireFramed(string $name, ExpressionData $atHead, ?ExpressionData $value): void
     {
         $problem = match (true) {
-            $value?->sort !== $atHead->sort => "changes from {$atHead->sort->value} to " . ($value?->sort->value ?? 'no value'),
+            $value === null || !$value->sort->equals($atHead->sort) => "changes from {$atHead->sort->name()} to " . ($value?->sort->name() ?? 'no value'),
             isset($this->modified[$name]), $value->term === $atHead->term => null,
             default => 'changes without being declared modified',
         };
