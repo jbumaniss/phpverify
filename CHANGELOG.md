@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-23
+
+Fifth experimental release: byte strings, arrays as ordered maps, `foreach`, nullable types, explicit initialization states, presence tests and collection contracts. The verification engine is not yet independently validated and must not be relied on as the only evidence of correctness in production.
+
 ### Added
 
 - Explicit initialization states: `InitializationEnum` (`Initialized`, `Uninitialized`, `Potential`), `SymbolicStateData::initialization()`, `listed()`, `withPotential()` and `entry()`, and the optional constructor arguments `$initialization` and `$unlisted`. A missing binding is no longer the only record of a variable's existence: a function body starts from `SymbolicStateData::entry()`, in which only the parameters exist, and a state built with the constructor treats unlisted variables as potentially initialized.
@@ -46,6 +50,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `foreach` is supported instead of giving unknown. A custom handler for `foreach` must be prepended to take precedence over `ForeachHandler`.
 - Element assignments (`$a[$k] = ...`, `$a[] = ...`) are supported instead of giving unknown; unsupported assignment targets report `Only assignments to local variables and their elements are supported.`
 - `SignatureData` has an optional `$declarations` argument; `SignatureReader` takes an optional `PhpDocReader` and `TypeMapper` an optional `PhpDocTypeParser`.
+
+### Known limitations
+
+- All elements of an array have one type, optionally nullable; mixed element types, references, spreads, list destructuring, `foreach` by reference and array functions other than `count()`, `array_key_exists()`, `key_exists()` and `array_is_list()` give unknown.
+- Element refinements of nested arrays (`list<list<int>>`) are neither assumed nor checked, and `@var` declares only a variable's type, not its refinements.
+- Array queries involve quantifiers over positions, so the solver may answer unknown for satisfiable ones, notably for string values of `int|string` array parameters; long sequences of writes to large nested arrays can exceed the expression limits.
+- Strings are byte sequences: string ordering, loose comparison, interpolation, offset writes, numeric strings used as numbers or offsets, `mb_*` and other string functions give unknown.
+- A potentially initialized variable, such as one first assigned inside a loop and read after it, gives unknown in reads, presence tests and `unset()`.
+- Objects, properties, instance methods, `switch`, `goto` and non-literal `break`/`continue` levels give unknown.
 
 ## [0.4.0] - 2026-12-23
 
@@ -163,7 +176,8 @@ First experimental release. The verification engine is not yet independently val
 - A verified result covers only the specified contracts, typed inputs and supported model.
 - Public API and extension contracts may still change in 0.x minor releases; changes are documented here with migration notes.
 
-[Unreleased]: https://github.com/jbumaniss/phpverify/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/jbumaniss/phpverify/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/jbumaniss/phpverify/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/jbumaniss/phpverify/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/jbumaniss/phpverify/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/jbumaniss/phpverify/compare/v0.1.0...v0.2.0
