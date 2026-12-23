@@ -4,7 +4,7 @@ Experimental, framework-independent verification of PHP functions against explic
 
 ## Release status
 
-The current release line is **0.4**, an experimental release of the symbolic verification engine with loops verified through invariants and termination measures. It verifies the [supported subset](#supported-subset) only and has not been independently validated; do not use it as the only evidence of correctness in production. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+The current release line is **0.5**, an experimental release of the symbolic verification engine with byte strings, arrays as ordered maps, `foreach` and collection contracts. It verifies the [supported subset](#supported-subset) only and has not been independently validated; do not use it as the only evidence of correctness in production. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Requirements
 
@@ -24,10 +24,10 @@ The package is not yet published on Packagist. Install a tagged release from Git
 
 ```sh
 composer config repositories.phpverify vcs https://github.com/jbumaniss/phpverify
-composer require --dev jbumaniss/phpverify:^0.4
+composer require --dev jbumaniss/phpverify:^0.5
 ```
 
-Before 1.0, `^0.4` accepts patch releases of 0.4 only; a new minor release must be required explicitly.
+Before 1.0, `^0.5` accepts patch releases of 0.5 only; a new minor release must be required explicitly.
 
 ## Contracts
 
@@ -269,8 +269,8 @@ Provisional milestones, not release commitments. Actual versions follow the chan
 | 0.1.0 | Symbolic verification engine |
 | 0.2.0 | Extended operators and arithmetic |
 | 0.3.0 | Function calls and contract composition |
-| 0.4.0 | Loops, invariants and termination (current) |
-| 0.5.0 | Arrays, strings and collections |
+| 0.4.0 | Loops, invariants and termination |
+| 0.5.0 | Arrays, strings and collections (current) |
 | 0.6.0 | Objects and instance methods |
 | 0.7.0 | Laravel and Symfony integrations |
 | 0.8.0 | Automated test generation |
