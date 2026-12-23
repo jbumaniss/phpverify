@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PHPVerify\Tests;
 
+use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Expr\BinaryOp;
 use PhpParser\Node\Expr\FuncCall;
@@ -16,6 +17,7 @@ use PHPVerify\Analysis\Compiler\EvaluationOrderInterface;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Compiler\ExpressionRuleInterface;
 use PHPVerify\Analysis\Compiler\Rule\ArithmeticRule;
+use PHPVerify\Analysis\Compiler\Rule\CallResultRule;
 use PHPVerify\Analysis\Compiler\Rule\IntegerLiteralRule;
 use PHPVerify\Analysis\Compiler\Rule\VariableReadRule;
 use PHPVerify\Analysis\Data\ExpressionData;
@@ -28,12 +30,15 @@ use PHPVerify\Analysis\Execution\Handler\ReturnHandler;
 use PHPVerify\Analysis\Execution\StatementHandlerInterface;
 use PHPVerify\Analysis\Policy\AnalysisLimitsPolicy;
 use PHPVerify\Analysis\Policy\FunctionCallPolicy;
+use PHPVerify\Analysis\Compiler\Builtin\BuiltinFunctionInterface;
+use PHPVerify\Analysis\Compiler\Builtin\BuiltinFunctionRegistry;
 use PHPVerify\Analysis\Policy\IntegerModelPolicy;
 use PHPVerify\Analysis\Policy\VariablePolicy;
 use PHPVerify\Analysis\Semantics\BoundedIntegerSemantics;
 use PHPVerify\Analysis\Semantics\MathematicalIntegerSemantics;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\FunctionVerifier;
+use PHPVerify\Solver\SolverStatus;
 use PHPVerify\Solver\Z3Solver;
 use PHPVerify\SourceVerifier;
 use PHPVerify\VerificationResult;
@@ -291,6 +296,65 @@ final class ExtensionPointTest extends TestCase
         yield 'contract call' => ["<?php #[\\PHPVerify\\Ensures('\\\\intdiv(\$x, 1) === \$result')] function same(int \$x): int { return \$x; }"];
     }
 
+    #[DataProvider('intdivUses')]
+    public function testBuiltinRegistryGovernsProgramAndContracts(string $source): void
+    {
+        $engine = new ExecutionEngine(new ExpressionCompiler(builtins: new BuiltinFunctionRegistry([])));
+
+        self::assertSame(VerificationStatus::Unknown, $this->verifyWith($source, $engine)->status);
+    }
+
+    public function testRegisteredBuiltinIsUsableInProgramAndContracts(): void
+    {
+        $source = "<?php #[\\PHPVerify\\Requires('\$x >= 0 && \$x < 1000')] #[\\PHPVerify\\Ensures('\$result === \\\\twice(\$x)')] function same(int \$x): int { return twice(\$x); }";
+        $twice = new class implements BuiltinFunctionInterface {
+            public function name(): string
+            {
+                return 'twice';
+            }
+
+            public function accepts(int $arguments): bool
+            {
+                return $arguments === 1;
+            }
+
+            public function compile(array $arguments, ExpressionCompiler $compiler): ExpressionData
+            {
+                return $compiler->integers()->arithmetic(SmtBuilder::apply('*', '2', $arguments[0]->term), $arguments[0]->safe);
+            }
+        };
+        $engine = new ExecutionEngine(new ExpressionCompiler(builtins: new BuiltinFunctionRegistry([$twice])));
+
+        self::assertSame(VerificationStatus::Unknown, $this->verifyWith($source)->status);
+        self::assertSame(VerificationStatus::Verified, $this->verifyWith($source, $engine)->status);
+    }
+
+    public function testFunctionCallPolicyGovernsCallsOfDeclaredFunctions(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            #[\PHPVerify\Ensures('$result === $x')]
+            function identity(int $x): int { return $x; }
+            #[\PHPVerify\Ensures('$result === $y')]
+            function caller(int $y): int { return identity($y); }
+            PHP;
+        $untrusting = new class extends FunctionCallPolicy {
+            public function declaredFunction(FuncCall $call): ?string
+            {
+                return null;
+            }
+        };
+        $verify = static function (?ExecutionEngine $engine) use ($source): VerificationStatus {
+            $parser = (new ParserFactory())->createForHostVersion();
+            $solver = new Z3Solver(getenv('PHPVERIFY_Z3') ?: 'z3');
+
+            return (new SourceVerifier($solver, $parser, new FunctionVerifier($parser, $solver, engine: $engine)))->verify($source)[1]->status;
+        };
+
+        self::assertSame(VerificationStatus::Verified, $verify(null));
+        self::assertSame(VerificationStatus::Unknown, $verify(new ExecutionEngine(new ExpressionCompiler(functions: $untrusting))));
+    }
+
     public function testOverriddenLimitMethodsBoundUpdates(): void
     {
         $limits = new class extends AnalysisLimitsPolicy {
@@ -361,7 +425,22 @@ final class ExtensionPointTest extends TestCase
         self::assertSame(VerificationStatus::Verified, $this->verifyWith($source, $engine)->status);
     }
 
-    public function testAppendedHandlerReachesUnclaimedExpressionStatements(): void
+    public function testAppendedHandlerReachesUnclaimedStatements(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            #[\PHPVerify\Ensures('$result === $x')]
+            function traced(int $x): int { echo $x; return $x; }
+            PHP;
+
+        $default = $this->verifyWith($source);
+
+        self::assertSame(VerificationStatus::Unknown, $default->status);
+        self::assertStringContainsString('Unsupported statement: Stmt_Echo', $default->message);
+        self::assertSame(VerificationStatus::Verified, $this->verifyWith($source, $this->engineWith(append: [new EchoIgnoringHandler()]))->status);
+    }
+
+    public function testPrependedHandlerOverridesCallStatements(): void
     {
         $source = <<<'PHP'
             <?php
@@ -372,8 +451,8 @@ final class ExtensionPointTest extends TestCase
         $default = $this->verifyWith($source);
 
         self::assertSame(VerificationStatus::Unknown, $default->status);
-        self::assertStringContainsString('Unsupported expression statement: Expr_FuncCall', $default->message);
-        self::assertSame(VerificationStatus::Verified, $this->verifyWith($source, $this->engineWith(append: [new CallIgnoringHandler()]))->status);
+        self::assertStringContainsString('Unsupported call to trace()', $default->message);
+        self::assertSame(VerificationStatus::Verified, $this->verifyWith($source, $this->engineWith(prepend: [new CallIgnoringHandler()]))->status);
     }
 
     public function testFirstSupportingHandlerWins(): void
@@ -509,7 +588,7 @@ final class ExtensionPointTest extends TestCase
         $result = $this->verifyWith($source, $this->engineWithRules(append: [new BooleanMatchRule()]));
 
         self::assertSame(VerificationStatus::Unknown, $result->status);
-        self::assertStringContainsString('Unsupported update in Expr_Match', $result->message);
+        self::assertStringContainsString('Unsupported update or call in Expr_Match', $result->message);
     }
 
     public static function updatesInsideUndeclaredRule(): iterable
@@ -530,7 +609,7 @@ final class ExtensionPointTest extends TestCase
 
         self::assertSame(VerificationStatus::Verified, $subject->status);
         self::assertSame(VerificationStatus::Unknown, $arm->status);
-        self::assertStringContainsString('Unsupported update in Expr_Match', $arm->message);
+        self::assertStringContainsString('Unsupported update or call in Expr_Match', $arm->message);
     }
 
     public function testCompleteRuleListWithoutUpdateRuleKeepsUpdateStatements(): void
@@ -624,6 +703,173 @@ final class ExtensionPointTest extends TestCase
 
         self::assertSame(VerificationStatus::Unknown, $result->status);
         self::assertStringContainsString('Unsupported update in an expression evaluated without side effects: Expr_PostInc', $result->message);
+    }
+
+    /**
+     * @param class-string<ExpressionCompiler> $compiler
+     */
+    #[DataProvider('skippedCalls')]
+    public function testProgramRejectsCallsSkippedByRules(string $call, string $compiler, string $type): void
+    {
+        $source = "<?php\nclass Box {}\n#[\\PHPVerify\\Ensures('\$result === 0')]\nfunction zero(int \$x): int { return 0 * {$call}; }";
+
+        $result = $this->verifyWith($source, new ExecutionEngine(new $compiler()));
+
+        self::assertSame(VerificationStatus::Unknown, $result->status, $type);
+        self::assertStringContainsString('Unsupported update or call in Expr_BinaryOp_Mul', $result->message);
+    }
+
+    /**
+     * @param class-string<ExpressionCompiler> $compiler
+     */
+    #[DataProvider('skippedCalls')]
+    public function testContractsRejectCallsSkippedByRules(string $call, string $compiler, string $type): void
+    {
+        $source = "<?php\n#[\\PHPVerify\\Ensures('0 * {$call} === 0')]\nfunction same(int \$x): int { return \$x; }";
+
+        $result = $this->verifyWith($source, contractCompiler: new $compiler(new MathematicalIntegerSemantics()));
+
+        self::assertSame(VerificationStatus::Unknown, $result->status);
+        self::assertStringContainsString("Unsupported call in an expression evaluated without side effects: {$type}", $result->message);
+    }
+
+    public function testSideEffectFreeEvaluationRejectsCallsWithoutCallResultRule(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            #[\PHPVerify\Ensures('$result === $x')]
+            function traced(int $x): int { echo 0 * missing(); return $x; }
+            PHP;
+
+        $result = $this->verifyWith($source, $this->echoEngine(new ZeroProductWithoutCallResultCompiler()));
+
+        self::assertSame(VerificationStatus::Unknown, $result->status);
+        self::assertStringContainsString('Unsupported call in an expression evaluated without side effects: Expr_FuncCall', $result->message);
+    }
+
+    /**
+     * Every call form, with and without CallResultRule installed.
+     *
+     * @return iterable<string, array{string, class-string<ExpressionCompiler>, string}>
+     */
+    public static function skippedCalls(): iterable
+    {
+        $calls = [
+            'unknown function' => ['missing()', 'Expr_FuncCall'],
+            'qualified function' => ['\missing()', 'Expr_FuncCall'],
+            'static method' => ['Box::make()', 'Expr_StaticCall'],
+            'object creation' => ['new Box()', 'Expr_New'],
+            'dynamic function' => ['$x()', 'Expr_FuncCall'],
+            'first-class callable' => ['strlen(...)', 'Expr_FuncCall'],
+        ];
+        foreach ($calls as $name => [$call, $type]) {
+            yield "{$name} with CallResultRule" => [$call, ZeroProductCompiler::class, $type];
+            yield "{$name} without CallResultRule" => [$call, ZeroProductWithoutCallResultCompiler::class, $type];
+        }
+    }
+
+    public function testPureCallRulesNeedNoCallResultRule(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            #[\PHPVerify\Requires('$x > -10 && $x < 10')]
+            #[\PHPVerify\Ensures('$result === seven() + \abs($x)')]
+            function lucky(int $x): int { return seven() + \abs($x); }
+            PHP;
+        $engine = new ExecutionEngine(new SevenWithoutCallResultCompiler());
+
+        $result = $this->verifyWith($source, $engine, new SevenWithoutCallResultCompiler(new MathematicalIntegerSemantics()));
+
+        self::assertSame(VerificationStatus::Verified, $result->status);
+    }
+
+    #[DataProvider('minMaxFunctions')]
+    public function testMinMaxTermGrowsLinearlyWithArguments(string $function): void
+    {
+        $argument = new ExpressionData(SortEnum::Int, SmtBuilder::apply('+', ...array_fill(0, 200, 'v_a')));
+        $arguments = implode(', ', array_fill(0, 64, '$a'));
+        $compiler = new ExpressionCompiler(limits: new AnalysisLimitsPolicy(termLength: PHP_INT_MAX));
+
+        $result = $compiler->compileSideEffectFree($this->parseExpression("\\{$function}({$arguments})"), ['a' => $argument]);
+
+        self::assertLessThanOrEqual(64 * (strlen($argument->term) + 64), strlen($result->term));
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function minMaxFunctions(): iterable
+    {
+        yield 'min' => ['min'];
+        yield 'max' => ['max'];
+    }
+
+    public function testDefaultLimitsBoundBuiltinCallsWithManyLargeArguments(): void
+    {
+        $body = '$a = $x;' . str_repeat(' $a = $a + $a;', 9);
+        $arguments = implode(', ', array_fill(0, 200, '$a'));
+        $source = "<?php #[\\PHPVerify\\Requires('\$x >= 0 && \$x < 2')] #[\\PHPVerify\\Ensures('true')] function large(int \$x): int { {$body} return \\max({$arguments}); }";
+
+        [$status, $message] = $this->verifyInSubprocess($source, '64M');
+
+        self::assertSame(VerificationStatus::Unknown->value, $status);
+        self::assertSame('Symbolic expression size limit exceeded.', $message);
+    }
+
+    #[DataProvider('minMaxFunctions')]
+    public function testMinMaxBindsNoSymbolOfItsArguments(string $function): void
+    {
+        $variables = ['a' => new ExpressionData(SortEnum::Int, 's!0'), 'b' => new ExpressionData(SortEnum::Int, 'a!0')];
+        $comparison = $function === 'min' ? '<=' : '>=';
+        $expected = SmtBuilder::apply('ite', SmtBuilder::apply($comparison, 'a!0', 's!0'), 'a!0', 's!0');
+
+        $result = (new ExpressionCompiler())->compileSideEffectFree($this->parseExpression("\\{$function}(\$b, \$b, \$a)"), $variables);
+        $check = (new Z3Solver(getenv('PHPVERIFY_Z3') ?: 'z3'))->check(['s!0' => 'Int', 'a!0' => 'Int'], SmtBuilder::not(SmtBuilder::apply('=', $result->term, $expected)));
+
+        self::assertSame(SolverStatus::Unsatisfiable, $check->status);
+    }
+
+    #[DataProvider('builtinArgumentBudgets')]
+    public function testBuiltinArgumentsTogetherRespectTermLength(AnalysisLimitsPolicy $limits, bool $allowed): void
+    {
+        $compiler = new ExpressionCompiler(limits: $limits, builtins: new BuiltinFunctionRegistry([new FirstArgumentFunction()]));
+        $variables = ['a' => new ExpressionData(SortEnum::Int, 'v_a')];
+
+        if (!$allowed) {
+            $this->expectException(UnsupportedException::class);
+            $this->expectExceptionMessage('Symbolic expression size limit exceeded.');
+        }
+
+        $result = $compiler->compileSideEffectFree($this->parseExpression('\first($a, $a, $a)'), $variables);
+
+        self::assertSame('v_a', $result->term);
+    }
+
+    /**
+     * Each argument `v_a` with safety `true` has seven bytes, so the three arguments have 21.
+     *
+     * @return iterable<string, array{AnalysisLimitsPolicy, bool}>
+     */
+    public static function builtinArgumentBudgets(): iterable
+    {
+        yield 'at the limit' => [new AnalysisLimitsPolicy(termLength: 21), true];
+        yield 'over the limit' => [new AnalysisLimitsPolicy(termLength: 20), false];
+        yield 'over an overridden limit' => [new class extends AnalysisLimitsPolicy {
+            public function maxTermLength(): int
+            {
+                return 20;
+            }
+        }, false];
+    }
+
+    public function testBuiltinIsNotCompiledWhenItsArgumentsExceedTermLength(): void
+    {
+        $compiler = new ExpressionCompiler(limits: new AnalysisLimitsPolicy(termLength: 20), builtins: new BuiltinFunctionRegistry([new UnreachableFunction()]));
+
+        $this->expectException(UnsupportedException::class);
+        $this->expectExceptionMessage('Symbolic expression size limit exceeded.');
+
+        $compiler->compileSideEffectFree($this->parseExpression('\unreachable($a, $a, $a)'), ['a' => new ExpressionData(SortEnum::Int, 'v_a')]);
     }
 
     #[DataProvider('contractNodeBudgets')]
@@ -760,6 +1006,36 @@ final class ExtensionPointTest extends TestCase
      * @param ExpressionCompiler|null $contractCompiler Replacement contract compiler.
      * @return VerificationResult Result for the function.
      */
+    /**
+     * Verifies a single-function source in a PHP process with a memory limit, so exhausting it fails the test.
+     *
+     * @return array{string, string} Status value and message, or the process output when it did not finish.
+     */
+    private function verifyInSubprocess(string $source, string $memoryLimit): array
+    {
+        $script = sprintf(
+            'require %s; $r = (new PHPVerify\SourceVerifier(new PHPVerify\Solver\Z3Solver(getenv("PHPVERIFY_Z3") ?: "z3")))->verify(stream_get_contents(STDIN))[0]; echo $r->status->value, "\n", $r->message;',
+            var_export(dirname(__DIR__) . '/vendor/autoload.php', true),
+        );
+        $process = proc_open([PHP_BINARY, '-d', "memory_limit={$memoryLimit}", '-r', $script], [['pipe', 'r'], ['pipe', 'w'], ['pipe', 'w']], $pipes);
+        self::assertIsResource($process);
+        fwrite($pipes[0], $source);
+        fclose($pipes[0]);
+        $output = stream_get_contents($pipes[1]) . stream_get_contents($pipes[2]);
+        proc_close($process);
+        $lines = explode("\n", trim((string) $output), 2);
+
+        return [$lines[0], $lines[1] ?? ''];
+    }
+
+    private function parseExpression(string $expression): Expr
+    {
+        $statement = (new ParserFactory())->createForHostVersion()->parse("<?php {$expression};")[0] ?? null;
+        self::assertInstanceOf(Stmt\Expression::class, $statement);
+
+        return $statement->expr;
+    }
+
     private function verifyWith(string $source, ?ExecutionEngine $engine = null, ?ExpressionCompiler $contractCompiler = null): VerificationResult
     {
         $parser = (new ParserFactory())->createForHostVersion();
@@ -950,6 +1226,86 @@ final class ZeroProductRule implements ExpressionRuleInterface
     public function compile(Expr $node, array $variables, ExpressionCompiler $compiler): ExpressionData
     {
         return $compiler->integers()->arithmetic('0', SmtBuilder::true());
+    }
+}
+
+/**
+ * Test compiler trying ZeroProductRule before the default rules, without CallResultRule.
+ */
+final class ZeroProductWithoutCallResultCompiler extends ExpressionCompiler
+{
+    protected function defaultRules(): array
+    {
+        return [new ZeroProductRule(), ...array_values(array_filter(parent::defaultRules(), static fn (ExpressionRuleInterface $rule): bool => !$rule instanceof CallResultRule))];
+    }
+}
+
+/**
+ * Test rule compiling the pure call `seven()` to 7.
+ */
+final class SevenRule implements ExpressionRuleInterface
+{
+    public function supports(Expr $node): bool
+    {
+        return $node instanceof FuncCall && $node->name instanceof Node\Name && $node->name->toLowerString() === 'seven' && $node->getArgs() === [];
+    }
+
+    public function compile(Expr $node, array $variables, ExpressionCompiler $compiler): ExpressionData
+    {
+        return $compiler->integers()->arithmetic('7', SmtBuilder::true());
+    }
+}
+
+/**
+ * Test compiler trying SevenRule before the default rules, without CallResultRule.
+ */
+final class SevenWithoutCallResultCompiler extends ExpressionCompiler
+{
+    protected function defaultRules(): array
+    {
+        return [new SevenRule(), ...array_values(array_filter(parent::defaultRules(), static fn (ExpressionRuleInterface $rule): bool => !$rule instanceof CallResultRule))];
+    }
+}
+
+/**
+ * Test built-in returning its first argument.
+ */
+final class FirstArgumentFunction implements BuiltinFunctionInterface
+{
+    public function name(): string
+    {
+        return 'first';
+    }
+
+    public function accepts(int $arguments): bool
+    {
+        return $arguments > 0;
+    }
+
+    public function compile(array $arguments, ExpressionCompiler $compiler): ExpressionData
+    {
+        return $arguments[0];
+    }
+}
+
+/**
+ * Test built-in that must not be compiled.
+ */
+final class UnreachableFunction implements BuiltinFunctionInterface
+{
+    public function name(): string
+    {
+        return 'unreachable';
+    }
+
+    public function accepts(int $arguments): bool
+    {
+        return true;
+    }
+
+    public function compile(array $arguments, ExpressionCompiler $compiler): ExpressionData
+    {
+        throw new \LogicException('Built-in compiled despite oversized arguments.');
     }
 }
 

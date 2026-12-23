@@ -50,9 +50,24 @@ final class ProofObligationCollector
      */
     public function assumeSafe(string $path, ExpressionData $expression): string
     {
-        $this->requireSafe(ObligationEnum::IntegerSafety, $path, $expression);
+        return $this->assumeEstablished(ObligationEnum::IntegerSafety, $path, $expression->safe);
+    }
 
-        return SmtBuilder::and($path, $expression->safe);
+    /**
+     * Records that the condition may fail on the path and returns the path assuming it holds.
+     *
+     * @param ObligationEnum $obligation Property the condition establishes.
+     * @param string $path SMT path condition on which the condition is required.
+     * @param string $condition Boolean SMT condition.
+     * @return string Path condition strengthened with the condition.
+     */
+    public function assumeEstablished(ObligationEnum $obligation, string $path, string $condition): string
+    {
+        if ($condition !== SmtBuilder::true()) {
+            $this->add($obligation, SmtBuilder::and($path, SmtBuilder::not($condition)));
+        }
+
+        return SmtBuilder::and($path, $condition);
     }
 
     /**

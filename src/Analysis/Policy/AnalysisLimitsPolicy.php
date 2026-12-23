@@ -60,6 +60,22 @@ class AnalysisLimitsPolicy
      */
     public function allowsExpression(ExpressionData $expression): bool
     {
-        return strlen($expression->term) + strlen($expression->safe) <= $this->maxTermLength();
+        return $this->allowsExpressions([$expression]);
+    }
+
+    /**
+     * Tells whether expressions compiled for one expression, such as the arguments of a call, together stay within the size limit.
+     *
+     * @param list<ExpressionData> $expressions Compiled expressions.
+     * @return bool True when their terms and safety conditions together fit in maxTermLength().
+     */
+    public function allowsExpressions(array $expressions): bool
+    {
+        $size = 0;
+        foreach ($expressions as $expression) {
+            $size += strlen($expression->term) + strlen($expression->safe);
+        }
+
+        return $size <= $this->maxTermLength();
     }
 }

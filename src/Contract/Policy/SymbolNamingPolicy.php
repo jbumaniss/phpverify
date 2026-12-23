@@ -31,6 +31,19 @@ class SymbolNamingPolicy
     }
 
     /**
+     * Returns the solver constant for the result of one call evaluation.
+     *
+     * The name contains a character parameter names cannot, so it never collides with symbolFor().
+     *
+     * @param int $call One-based number of the call evaluation within the verified function.
+     * @return string Solver constant name.
+     */
+    public function callResultSymbol(int $call): string
+    {
+        return $this->prefix() . 'call.' . $call;
+    }
+
+    /**
      * Returns the contract variable that denotes the return value.
      *
      * @return string Variable name without the dollar sign.

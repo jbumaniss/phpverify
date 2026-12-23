@@ -6,6 +6,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Calls of annotated functions and static methods declared in the same source, verified modularly through the callee's contract. The callee's preconditions, with the arguments substituted, must hold at the call (new obligation `ObligationEnum::CalleePrecondition`, reported as `Cannot establish callee precondition.`), and the result is a fresh value of the callee's return type constrained only by its postconditions. A callee contract is used only when the callee itself is verified in the same run. Calls are supported in assignments, conditions, return values, nested calls and as statements; arguments are evaluated left to right and may contain updates.
+- `SourceVerifier` verifies callees before their callers. A call on a call cycle (direct or mutual recursion) gives unknown.
+- Built-in functions `abs()`, `min()` and `max()` for `int` arguments, in program code and contracts. `abs(PHP_INT_MIN)` is an integer-safety failure.
+- `BuiltinFunctionInterface`, `BuiltinFunctionRegistry` and `BuiltinFunctionRule`: the registry of supported built-in functions, passed to `ExpressionCompiler` (`builtins:`, `builtins()`), shared with the default contract compiler and available through `ExecutionEngine::builtins()`. `intdiv()` is now `IntdivFunction` in this registry. The arguments of a built-in call are compiled by the new `ExpressionCompiler::compileOperands()` and must fit in the expression size limit together (`AnalysisLimitsPolicy::allowsExpressions()`) before the function builds its term; `SmtBuilder::let()` binds a term so it need not be repeated, which keeps `min()` and `max()` linear in their arguments.
+- `CallResolverInterface` and `CallInstanceData`, through which the engine obtains callee contracts; `ExecutionEngine::analyse()` and `ControlFlowExecutor` take an optional resolver. `CallResultRule` compiles call results bound during evaluation; `ExpressionCompiler::isCall()` tells which calls are such effects.
+- `DeclarationRegistry`, `VerificationScope` and `ContractCallResolver` in `PHPVerify\Verification`; `FunctionVerifier::scope()`, an optional `VerificationScope` argument of `FunctionVerifier::verify()` and the overridable `FunctionVerifier::callResolver()`.
+- `FunctionCallPolicy::declaredFunction()` and `staticMethod()`, deciding which declared function or static method a call certainly invokes, and `SymbolNamingPolicy::callResultSymbol()`.
+- `ProofObligationCollector::assumeEstablished()`.
+- Tests for call resolution, callee preconditions and postconditions, recursion, unsupported call forms, limits, built-ins compared with PHP execution, and callers compared with PHP execution.
+
+### Changed
+
+- `IntegerDivisionRule` compiles only `/` and `%`; its `FunctionCallPolicy` constructor argument was removed. Migration: construct it as `new IntegerDivisionRule()`, and add `new BuiltinFunctionRule($policy, $registry)` to a complete custom rule list to keep `intdiv()`; without it `intdiv()` gives unknown.
+- `AssignmentHandler` now also executes call statements (`f($x);`) and requires the discarded value to be safe, so a handler appended after the defaults no longer receives them. Migration: prepend a handler that should take over call statements.
+- `FunctionVerifier::verifySupported()` takes an optional `VerificationScope`. Migration: a subclass overriding it must add the parameter `?VerificationScope $scope = null` and pass it on.
+- `ObligationEnum` has the new case `CalleePrecondition`, checked after `IntegerSafety`; an exhaustive `match` over the enum must handle it.
+- `AnalysisLimitsPolicy::maxSteps()` also counts calls, and instantiated callee contracts are subject to the expression limits.
+- Every call form (function, method and static calls, `new` and first-class callables) is an effect of the expression unless a rule other than `CallResultRule` compiles it directly, whether or not `CallResultRule` is installed. A call in an operand that a rule skips, such as a custom rule folding `0 * f()`, now gives unknown instead of being discarded. Migration: a custom rule list without `CallResultRule`, such as one written for 0.2.0, keeps working for call-free expressions; add a rule that compiles a call directly to support it as a pure expression, or add `CallResultRule` to use callee contracts.
+- A call of a function or static method in an expression evaluated without side effects, such as a contract, is rejected with `Unsupported call in an expression evaluated without side effects`; for the unqualified name of a built-in function the message suggests the fully qualified form, such as `\abs(...)`. An update or call in an operand a rule does not declare reports `Unsupported update or call in …`.
+
+### Known limitations
+
+- Each call is a separate abstraction, so a property that depends on two calls returning the same value holds only when the callee's postconditions determine the result. A postcondition that does not follow from the callee contracts gives unknown, never disproved.
+- Calls in contracts, in the right operand of `&&` and `||`, recursive calls, calls of callees declared in other files, and dynamic, instance, `parent::` and `static::` calls give unknown. Named, unpacked and by-reference arguments, default and variadic parameters and argument type coercion are unsupported.
+
 ## [0.2.0] - 2026-12-22
 
 Second experimental release: extended integer operators and side-effecting expressions. The verification engine is not yet independently validated and must not be relied on as the only evidence of correctness in production.

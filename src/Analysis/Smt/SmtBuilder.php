@@ -79,6 +79,19 @@ final class SmtBuilder
     }
 
     /**
+     * Binds a name to a value within a body, so the body can refer to the value without repeating it.
+     *
+     * @param string $name Bound symbol; it must not occur free in the value's context.
+     * @param string $value Term bound to the name.
+     * @param string $body Term in which the name denotes the value.
+     * @return string SMT let term.
+     */
+    public static function let(string $name, string $value, string $body): string
+    {
+        return '(let ((' . $name . ' ' . $value . ')) ' . $body . ')';
+    }
+
+    /**
      * Formats an integer as an SMT-LIB numeral.
      *
      * @param int $value Integer value.

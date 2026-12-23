@@ -12,30 +12,24 @@ use PHPVerify\Analysis\Compiler\ExpressionRuleInterface;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
-use PHPVerify\Analysis\Policy\FunctionCallPolicy;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 
 /**
- * Compiles PHP integer division: exact `/`, truncated `%` and the global `intdiv()` function.
+ * Compiles PHP integer division: exact `/` and truncated `%`; `intdiv()` is the built-in IntdivFunction.
  *
  * Division by zero, an inexact `/` (a float in PHP) and an unrepresentable quotient are unsafe.
  */
 class IntegerDivisionRule implements ExpressionRuleInterface, EvaluationOrderInterface
 {
     /**
-     * @param FunctionCallPolicy $functions Policy deciding which calls certainly invoke the global intdiv().
-     */
-    public function __construct(private readonly FunctionCallPolicy $functions = new FunctionCallPolicy()) {}
-
-    /**
-     * Accepts `/`, `%` and calls resolved to the global intdiv() with two positional arguments.
+     * Accepts `/` and `%`.
      *
      * @param Expr $node PHP expression node.
      * @return bool True for integer division nodes.
      */
     public function supports(Expr $node): bool
     {
-        return $node instanceof BinaryOp\Div || $node instanceof BinaryOp\Mod || $this->isIntdiv($node);
+        return $node instanceof BinaryOp\Div || $node instanceof BinaryOp\Mod;
     }
 
     /**
@@ -64,14 +58,23 @@ class IntegerDivisionRule implements ExpressionRuleInterface, EvaluationOrderInt
         $divisor = $compiler->compile($divisorNode, $variables)->requireSort(SortEnum::Int);
         $quotient = self::quotient($dividend->term, $divisor->term);
         $remainder = self::remainder($dividend->term, $divisor->term, $quotient);
-        $defined = SmtBuilder::not(SmtBuilder::apply('=', $divisor->term, '0'));
-        $safe = SmtBuilder::and($dividend->safe, $divisor->safe, $defined);
+        $safe = self::divisionSafety($dividend, $divisor);
 
-        return match (true) {
-            $node instanceof BinaryOp\Mod => $compiler->integers()->arithmetic($remainder, $safe),
-            $node instanceof BinaryOp\Div => $compiler->integers()->arithmetic($quotient, SmtBuilder::and($safe, SmtBuilder::apply('=', $remainder, '0'))),
-            default => $compiler->integers()->arithmetic($quotient, $safe),
-        };
+        return $node instanceof BinaryOp\Mod
+            ? $compiler->integers()->arithmetic($remainder, $safe)
+            : $compiler->integers()->arithmetic($quotient, SmtBuilder::and($safe, SmtBuilder::apply('=', $remainder, '0')));
+    }
+
+    /**
+     * Returns the condition under which both operands are safe and the divisor is not zero.
+     *
+     * @param ExpressionData $dividend Integer dividend.
+     * @param ExpressionData $divisor Integer divisor.
+     * @return string SMT safety condition, before any range check of the result.
+     */
+    public static function divisionSafety(ExpressionData $dividend, ExpressionData $divisor): string
+    {
+        return SmtBuilder::and($dividend->safe, $divisor->safe, SmtBuilder::not(SmtBuilder::apply('=', $divisor->term, '0')));
     }
 
     /**
@@ -81,7 +84,7 @@ class IntegerDivisionRule implements ExpressionRuleInterface, EvaluationOrderInt
      * @param string $divisor Integer SMT term.
      * @return string Integer SMT term.
      */
-    private static function quotient(string $dividend, string $divisor): string
+    public static function quotient(string $dividend, string $divisor): string
     {
         return SmtBuilder::apply(
             'ite',
@@ -113,23 +116,8 @@ class IntegerDivisionRule implements ExpressionRuleInterface, EvaluationOrderInt
      */
     private function operands(Expr $node): array
     {
-        return match (true) {
-            $node instanceof BinaryOp => [$node->left, $node->right],
-            $node instanceof Expr\FuncCall && $this->isIntdiv($node) => [$node->args[0]->value, $node->args[1]->value],
-            default => throw new UnsupportedException('Unsupported expression: ' . $node->getType()),
-        };
-    }
-
-    /**
-     * Tells whether a node certainly calls the global intdiv() with two arguments.
-     *
-     * @param Expr $node PHP expression node.
-     * @return bool True for intdiv() with exactly two plain positional arguments.
-     */
-    private function isIntdiv(Expr $node): bool
-    {
-        return $node instanceof Expr\FuncCall
-            && $this->functions->globalFunction($node) === 'intdiv'
-            && count($node->args) === 2;
+        return $node instanceof BinaryOp
+            ? [$node->left, $node->right]
+            : throw new UnsupportedException('Unsupported expression: ' . $node->getType());
     }
 }

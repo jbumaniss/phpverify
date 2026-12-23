@@ -6,9 +6,12 @@ namespace PHPVerify\Analysis\Compiler;
 
 use PhpParser\Node;
 use PhpParser\Node\Expr;
+use PHPVerify\Analysis\Compiler\Builtin\BuiltinFunctionRegistry;
 use PHPVerify\Analysis\Compiler\Rule\ArithmeticRule;
 use PHPVerify\Analysis\Compiler\Rule\BooleanConstantRule;
 use PHPVerify\Analysis\Compiler\Rule\BooleanNotRule;
+use PHPVerify\Analysis\Compiler\Rule\BuiltinFunctionRule;
+use PHPVerify\Analysis\Compiler\Rule\CallResultRule;
 use PHPVerify\Analysis\Compiler\Rule\ComparisonRule;
 use PHPVerify\Analysis\Compiler\Rule\IntegerDivisionRule;
 use PHPVerify\Analysis\Compiler\Rule\IntegerLiteralRule;
@@ -39,7 +42,8 @@ class ExpressionCompiler
      * @param VariablePolicy $variables Policy deciding which variable names are locals.
      * @param list<ExpressionRuleInterface>|null $rules Rules in priority order; null uses defaultRules().
      * @param AnalysisLimitsPolicy $limits Analysis limits; the single authority for expression size and exploration steps.
-     * @param FunctionCallPolicy $functions Policy deciding which global function a call certainly invokes.
+     * @param FunctionCallPolicy $functions Policy deciding which function or static method a call certainly invokes.
+     * @param BuiltinFunctionRegistry $builtins Supported built-in global functions.
      */
     public function __construct(
         private readonly IntegerSemanticsInterface $integers = new BoundedIntegerSemantics(),
@@ -47,6 +51,7 @@ class ExpressionCompiler
         ?array $rules = null,
         private readonly AnalysisLimitsPolicy $limits = new AnalysisLimitsPolicy(),
         private readonly FunctionCallPolicy $functions = new FunctionCallPolicy(),
+        private readonly BuiltinFunctionRegistry $builtins = new BuiltinFunctionRegistry(),
     ) {
         $this->rules = $rules ?? $this->defaultRules();
     }
@@ -54,21 +59,23 @@ class ExpressionCompiler
     /**
      * Compiles a whole expression that must not change variables: the entry point for contracts and side-effect-free evaluation.
      *
-     * Every node is checked once, within maxExpressionNodes(), before compilation, so an update is rejected even
-     * inside an operand a rule does not compile.
+     * Every node is checked once, within maxExpressionNodes(), before compilation, so an update or a call that
+     * needs a call resolver is rejected even inside an operand a rule does not compile.
      *
      * @param Expr $node PHP expression node.
      * @param array<string, ExpressionData> $variables Symbolic value of each initialized variable.
      * @return ExpressionData Compiled expression.
-     * @throws UnsupportedException When the expression contains an update, or exceeds a limit or the supported subset.
+     * @throws UnsupportedException When the expression contains an update or such a call, or exceeds a limit or the supported subset.
      */
     public function compileSideEffectFree(Expr $node, array $variables): ExpressionData
     {
         $updates = $this->scan($node)->updates;
 
-        return $updates === []
-            ? $this->compile($node, $variables)
-            : throw new UnsupportedException('Unsupported update in an expression evaluated without side effects: ' . $updates[0][0]->getType());
+        return match (true) {
+            $updates === [] => $this->compile($node, $variables),
+            $this->isCall($updates[0][0]) => throw new UnsupportedException('Unsupported call in an expression evaluated without side effects: ' . $updates[0][0]->getType() . $this->builtinHint($updates[0][0])),
+            default => throw new UnsupportedException('Unsupported update in an expression evaluated without side effects: ' . $updates[0][0]->getType()),
+        };
     }
 
     /**
@@ -85,16 +92,38 @@ class ExpressionCompiler
     {
         $expression = $this->ruleFor($node)->compile($node, $variables, $this);
 
-        return $this->limits->allowsExpression($expression)
-            ? $expression
-            : throw new UnsupportedException('Symbolic expression size limit exceeded.');
+        return $this->limits->allowsExpression($expression) ? $expression : throw self::sizeLimitExceeded();
     }
 
     /**
-     * Collects the update facts of an expression in one traversal bounded by maxExpressionNodes().
+     * Compiles the operands of one node in order, stopping as soon as they together exceed the size limit.
+     *
+     * Rules whose result contains every operand, such as calls with many arguments, use it so that the limit
+     * is enforced before they build a term from the operands.
+     *
+     * @param list<Expr> $operands Operand nodes in evaluation order.
+     * @param array<string, ExpressionData> $variables Symbolic value of each initialized variable.
+     * @return list<ExpressionData> Compiled operands.
+     * @throws UnsupportedException When an operand is unsupported or the operands together exceed the size limit.
+     */
+    public function compileOperands(array $operands, array $variables): array
+    {
+        $compiled = [];
+        foreach ($operands as $operand) {
+            $compiled[] = $this->compile($operand, $variables);
+            if (!$this->limits->allowsExpressions($compiled)) {
+                throw self::sizeLimitExceeded();
+            }
+        }
+
+        return $compiled;
+    }
+
+    /**
+     * Collects the update and call facts of an expression in one traversal bounded by maxExpressionNodes().
      *
      * @param Expr $expression Whole expression to scan.
-     * @return UpdateScanData Update counts, variable occurrences and updates with their targets.
+     * @return UpdateScanData Effect counts, variable occurrences and effects (updates and calls) with their targets.
      * @throws UnsupportedException When the node limit is exceeded.
      */
     public function scan(Expr $expression): UpdateScanData
@@ -137,13 +166,62 @@ class ExpressionCompiler
     }
 
     /**
-     * Returns the function call policy shared by rules recognising built-in functions.
+     * Returns the function call policy shared by rules and call resolution.
      *
-     * @return FunctionCallPolicy Global function resolution policy.
+     * @return FunctionCallPolicy Function and static method resolution policy.
      */
     public function functions(): FunctionCallPolicy
     {
         return $this->functions;
+    }
+
+    /**
+     * Returns the built-in functions shared by program and contract compilation.
+     *
+     * @return BuiltinFunctionRegistry Supported built-in global functions.
+     */
+    public function builtins(): BuiltinFunctionRegistry
+    {
+        return $this->builtins;
+    }
+
+    /**
+     * Tells whether a node is a call that its evaluation must apply through a call resolver.
+     *
+     * Every call form (function, method and static calls, object creation and first-class callables) is such
+     * an effect unless a rule other than CallResultRule compiles it as a pure expression, as BuiltinFunctionRule
+     * does for built-in functions. This holds whether or not CallResultRule is installed, so a rule that skips
+     * an operand can never discard a call.
+     *
+     * @param Expr $node PHP expression node.
+     * @return bool True for calls that are not pure expressions of the installed rules.
+     */
+    public function isCall(Expr $node): bool
+    {
+        if (!$node instanceof Expr\CallLike) {
+            return false;
+        }
+
+        $rule = $this->findRule($node);
+
+        return $rule === null || $rule instanceof CallResultRule;
+    }
+
+    /**
+     * Suggests the fully qualified form of a call written with the unqualified name of a built-in function.
+     *
+     * @param Expr $call Call rejected as needing a call resolver.
+     * @return string Hint starting with a separator, or an empty string.
+     */
+    private function builtinHint(Expr $call): string
+    {
+        $name = $call instanceof Expr\FuncCall && $call->name instanceof Node\Name && !$call->name instanceof Node\Name\FullyQualified
+            ? $call->name->toString()
+            : null;
+
+        return $name !== null && $this->builtins->find($name) !== null
+            ? ". Write \\{$name}(...) to call the built-in function."
+            : '';
     }
 
     /**
@@ -162,21 +240,23 @@ class ExpressionCompiler
             new ShortCircuitRule(),
             new StrictEqualityRule(),
             new ArithmeticRule(),
-            new IntegerDivisionRule($this->functions),
+            new IntegerDivisionRule(),
+            new BuiltinFunctionRule($this->functions, $this->builtins),
             new ComparisonRule(),
             new UpdateValueRule(),
+            new CallResultRule(),
         ];
     }
 
     /**
-     * Visits a node and its descendants, counting nodes, variable occurrences and updates.
+     * Visits a node and its descendants, counting nodes, variable occurrences and effects (updates and calls).
      *
      * @param Node $node Node to visit.
      * @param int $nodes Nodes visited so far.
-     * @param array<int, int> $updatesBelow Update count per node containing updates.
+     * @param array<int, int> $updatesBelow Effect count per node containing effects.
      * @param array<string, int> $occurrences Occurrences per variable name.
-     * @param list<array{Expr, string|null, int}> $updates Each update, its statically named target and the target's occurrences in its assigned expression.
-     * @return int Number of updates in the node's subtree.
+     * @param list<array{Expr, string|null, int}> $updates Each effect, the statically named variable it updates (null for calls) and that variable's occurrences in its assigned expression.
+     * @return int Number of effects in the node's subtree.
      * @throws UnsupportedException When the node limit is exceeded.
      */
     private function visit(Node $node, int &$nodes, array &$updatesBelow, array &$occurrences, array &$updates): int
@@ -202,6 +282,9 @@ class ExpressionCompiler
 
         if ($node instanceof Expr && UpdateValueRule::isUpdate($node)) {
             $updates[] = [$node, $target, $target === null ? 0 : $occurrences[$target] - $before - 1];
+            ++$count;
+        } elseif ($node instanceof Expr && $this->isCall($node)) {
+            $updates[] = [$node, null, 0];
             ++$count;
         }
 
@@ -234,12 +317,33 @@ class ExpressionCompiler
      */
     public function ruleFor(Expr $node): ExpressionRuleInterface
     {
+        return $this->findRule($node) ?? throw new UnsupportedException('Unsupported expression: ' . $node->getType());
+    }
+
+    /**
+     * Creates the error reported when a compiled expression exceeds the size limit.
+     *
+     * @return UnsupportedException Size limit error.
+     */
+    private static function sizeLimitExceeded(): UnsupportedException
+    {
+        return new UnsupportedException('Symbolic expression size limit exceeded.');
+    }
+
+    /**
+     * Finds the first rule supporting the node.
+     *
+     * @param Expr $node PHP expression node.
+     * @return ExpressionRuleInterface|null Matching rule, or null when no rule matches.
+     */
+    private function findRule(Expr $node): ?ExpressionRuleInterface
+    {
         foreach ($this->rules as $rule) {
             if ($rule->supports($node)) {
                 return $rule;
             }
         }
 
-        throw new UnsupportedException('Unsupported expression: ' . $node->getType());
+        return null;
     }
 }

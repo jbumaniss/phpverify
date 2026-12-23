@@ -11,6 +11,7 @@ enum ObligationEnum
 {
     case VariableInitialization;
     case IntegerSafety;
+    case CalleePrecondition;
     case ReturnCoverage;
     case ContractDefinedness;
 
@@ -24,6 +25,7 @@ enum ObligationEnum
         return match ($this) {
             self::VariableInitialization => 'variable initialization',
             self::IntegerSafety => 'integer safety',
+            self::CalleePrecondition => 'callee precondition',
             self::ReturnCoverage => 'complete return coverage',
             self::ContractDefinedness => 'contract well-definedness',
         };
