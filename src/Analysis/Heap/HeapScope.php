@@ -345,6 +345,23 @@ final class HeapScope
     }
 
     /**
+     * Tells whether objects of a class may be assumed to keep their class's guarantees, recording the reliance.
+     *
+     * @param ClassModelData $class Class of the objects.
+     * @return bool True when the class is trusted.
+     */
+    public function trusts(ClassModelData $class): bool
+    {
+        $this->touch($class);
+        if ($this->trust === null || !$this->trust->trusts($class)) {
+            return false;
+        }
+        $this->relied[$class->key] = true;
+
+        return true;
+    }
+
+    /**
      * Builds what every real execution guarantees about a value read from or stored in the heap: it lies in its type's
      * domain and, if it is an object reference, denotes an existing, well-formed object.
      *

@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace PHPVerify\Analysis\Data;
 
+use PhpParser\Node;
+use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
+use PhpParser\NodeFinder;
 
 /**
  * The model of a final class declared in the analysed source: its instance properties and methods.
@@ -18,6 +21,7 @@ final readonly class ClassModelData
      * @param Stmt\Class_ $declaration Class declaration.
      * @param array<string, PropertyModelData> $properties Instance properties by name.
      * @param array<string, Stmt\ClassMethod> $methods Methods by lower-case name.
+     * @param list<Expr> $invariants Validated invariant expressions over `$this`.
      */
     public function __construct(
         public string $key,
@@ -26,7 +30,22 @@ final readonly class ClassModelData
         public Stmt\Class_ $declaration,
         public array $properties,
         public array $methods,
+        public array $invariants = [],
     ) {}
+
+    /**
+     * Tells whether an invariant of the class reads a property, so that only the object's own methods may write it.
+     *
+     * @param string $name Property name.
+     * @return bool True when some invariant reads `$this->name`.
+     */
+    public function constrains(string $name): bool
+    {
+        $reads = (new NodeFinder())->findFirst($this->invariants, static fn (Node $node): bool => $node instanceof Expr\PropertyFetch
+            && $node->name instanceof Node\Identifier && $node->name->toString() === $name);
+
+        return $reads !== null;
+    }
 
     /**
      * Returns a declared instance property.

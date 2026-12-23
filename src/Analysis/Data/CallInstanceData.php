@@ -15,6 +15,7 @@ final readonly class CallInstanceData
      * @param string $assumption Boolean SMT condition that holds for the result once the precondition holds.
      * @param HeapData|null $heap Object state after the call; null when the call leaves it unchanged.
      * @param string $framed Boolean SMT condition that the caller may change everything the call may change.
+     * @param string $invariants Boolean SMT condition that the objects the call receives satisfy their class invariants.
      */
     public function __construct(
         public string $precondition,
@@ -22,5 +23,6 @@ final readonly class CallInstanceData
         public string $assumption,
         public ?HeapData $heap = null,
         public string $framed = 'true',
+        public string $invariants = 'true',
     ) {}
 }

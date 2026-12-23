@@ -17,6 +17,7 @@ use PHPVerify\Analysis\Compiler\Rule\PropertyFetchRule;
 use PHPVerify\Analysis\Compiler\Rule\UpdateValueRule;
 use PHPVerify\Analysis\Data\EvaluationData;
 use PHPVerify\Analysis\Data\ExpressionData;
+use PHPVerify\Analysis\Data\PropertyModelData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Data\UpdateScanData;
 use PHPVerify\Analysis\Enum\InitializationEnum;
@@ -26,6 +27,7 @@ use PHPVerify\Analysis\Smt\PhpArraySmt;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\ArrayType;
 use PHPVerify\Analysis\Type\NullType;
+use PHPVerify\Analysis\Type\ObjectType;
 use PHPVerify\Analysis\Type\OffsetWritableInterface;
 
 /**
@@ -222,6 +224,7 @@ final class SideEffectEvaluator
             ? $calls->instantiateIn($call, $arguments, $state)
             : $calls->instantiate($call, $arguments);
         $obligations->add(ObligationEnum::FrameCondition, SmtBuilder::and($state->path, $instance->precondition, SmtBuilder::not($instance->framed)));
+        $obligations->add(ObligationEnum::ClassInvariant, SmtBuilder::and($state->path, SmtBuilder::not($instance->invariants)));
         $path = $obligations->assumeEstablished(ObligationEnum::CalleePrecondition, $state->path, $instance->precondition);
         $results[] = UpdateValueRule::resultName($call);
         $state = $state
@@ -320,6 +323,7 @@ final class SideEffectEvaluator
 
         $heap = $state->heap ?? throw new UnsupportedException('Unsupported property write: object state is not available.');
         $property = PropertyFetchRule::property($receiver, $target->name->toString(), $this->compiler);
+        $this->assertInvariantWritable($receiver, $property, $target);
         $reference = PropertyFetchRule::reference($receiver);
         $stored = $value->convertTo($property->type);
         $obligations->add(ObligationEnum::FrameCondition, SmtBuilder::and($state->path, $reference->safe, SmtBuilder::not($this->compiler->heaps()->allows($reference->term, $property))));
@@ -336,6 +340,24 @@ final class SideEffectEvaluator
             ->withVariable(UpdateValueRule::resultName($update), $stored->withoutSafety());
 
         return true;
+    }
+
+    /**
+     * Requires a property an invariant reads to be written through `$this`, so that only a method running on an object
+     * can break its invariant, which that method re-establishes before returning or calling out.
+     *
+     * @param ExpressionData $receiver Receiver of the write.
+     * @param PropertyModelData $property Written property.
+     * @param Expr\PropertyFetch $target Written property access.
+     * @throws UnsupportedException When the property is constrained and the receiver is not `$this`.
+     */
+    private function assertInvariantWritable(ExpressionData $receiver, PropertyModelData $property, Expr\PropertyFetch $target): void
+    {
+        $class = ObjectType::of($receiver->sort)?->model();
+        $self = $target->var instanceof Expr\Variable && $target->var->name === 'this';
+        if ($class !== null && $class->constrains($property->name) && !$self) {
+            throw new UnsupportedException("Unsupported write to {$property->slot()}: a property an invariant reads can only be written through \$this.");
+        }
     }
 
     /**

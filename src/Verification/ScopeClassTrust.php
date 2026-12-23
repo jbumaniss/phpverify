@@ -66,6 +66,7 @@ class ScopeClassTrust implements ClassTrustInterface
 
         return match (true) {
             $unverified !== [] => 'method ' . $unverified[0]->name->toString() . ' may write properties and is not verified',
+            $constructor === null && $class->invariants !== [] => 'it has no constructor establishing its invariant',
             $constructor === null => count($defaulted) === count($class->properties) ? null : 'it has no constructor initializing every property',
             !$this->contracts->hasContract($constructor) => 'its constructor has no contract',
             $result === null => 'its constructor is recursive or not yet verified',

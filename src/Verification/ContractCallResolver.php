@@ -66,7 +66,23 @@ final class ContractCallResolver implements ObjectCallResolverInterface
         private readonly HeapScope $heaps,
         private readonly \Closure $constant,
         private readonly FrameResolver $frames = new FrameResolver(),
+        private readonly ?InvariantChecker $invariants = null,
     ) {}
+
+    /**
+     * Builds the condition that every object in a list satisfies its class invariants in an object state.
+     *
+     * @param list<ExpressionData> $values Values of any type.
+     * @param HeapData $heap Object state.
+     * @param string $path Path condition.
+     * @return string Boolean SMT term; true without an invariant checker.
+     */
+    private function invariantsOf(array $values, HeapData $heap, string $path): string
+    {
+        $checker = $this->invariants;
+
+        return $checker === null ? SmtBuilder::true() : SmtBuilder::and(...array_map(static fn (ExpressionData $value): string => $checker->holds($value, $heap, $path), $values));
+    }
 
     /** @inheritDoc */
     public function instantiateIn(Expr $call, array $arguments, SymbolicStateData $state): CallInstanceData
@@ -99,13 +115,15 @@ final class ContractCallResolver implements ObjectCallResolverInterface
         $result = new ExpressionData($signature->returnSort, $this->fresh($signature->returnSort->smtSort()));
         $ensures = $this->heaps->within($after, fn (): ExpressionData => ($this->clauses)($contracts->ensures, [...$bound, $this->signatures->naming()->resultVariable() => $result]), $state->path);
         $present = $receiver === null || !$receiver->sort instanceof NullableType ? SmtBuilder::true() : SmtBuilder::not($receiver->sort->nullness($receiver->term));
+        $passed = array_values($bound);
 
         return new CallInstanceData(
             SmtBuilder::and($present, $signature->refinement($scope), $requires->safe, $requires->term),
             $result,
-            SmtBuilder::and($changed, $this->heaps->valueFacts($result, $after, $this->integers), $signature->returnRefinement($result->term), $ensures->safe, $ensures->term),
+            SmtBuilder::and($changed, $this->heaps->valueFacts($result, $after, $this->integers), $signature->returnRefinement($result->term), $ensures->safe, $ensures->term, $this->invariantsOf([...$passed, $result], $after, $state->path)),
             $after->withEntry($state->heap),
             SmtBuilder::and(...array_map(fn (FrameEntryData $entry): string => $this->permits($entry), $frame->entries)),
+            $this->invariantsOf($passed, $before, $state->path),
         );
     }
 
@@ -291,9 +309,10 @@ final class ContractCallResolver implements ObjectCallResolverInterface
         return new CallInstanceData(
             SmtBuilder::and($signature->refinement($scope), $requires->safe, $requires->term),
             $object,
-            SmtBuilder::and(...[...$facts, $ensures->safe, $ensures->term]),
+            SmtBuilder::and(...[...$facts, $ensures->safe, $ensures->term, $this->invariantsOf([...array_values($scope), $object], $after, $state->path)]),
             $after->withEntry($heap),
             SmtBuilder::and(...array_map(fn (FrameEntryData $entry): string => $this->permits($entry), $frame->entries)),
+            $this->invariantsOf(array_values($scope), $before, $state->path),
         );
     }
 

@@ -39,8 +39,9 @@ class ClassRegistry implements ClassModelsInterface
      * @param list<Node> $nodes Name-resolved top-level nodes of the source.
      * @param TypeMapper $types Maps declared property types; object types resolve against this registry.
      * @param PhpDocReader $documentation Reads `@var` types refining array properties.
+     * @param ContractReader|null $contracts Reads class invariants; null reads none, so none is assumed or enforced.
      */
-    public function __construct(array $nodes, TypeMapper $types = new TypeMapper(), private readonly PhpDocReader $documentation = new PhpDocReader())
+    public function __construct(array $nodes, TypeMapper $types = new TypeMapper(), private readonly PhpDocReader $documentation = new PhpDocReader(), private readonly ?ContractReader $contracts = null)
     {
         $this->types = $types->withClasses($this);
         foreach ($nodes as $node) {
@@ -241,9 +242,41 @@ class ClassRegistry implements ClassModelsInterface
                 $methods[$method->name->toLowerString()] = $method;
             }
 
-            return new ClassModelData($key, $type->className, $this->ids[$key], $declaration ?? throw new \LogicException('Missing declaration.'), $this->properties($key, $declaration), $methods);
+            $declaration ??= throw new \LogicException('Missing declaration.');
+            $properties = $this->properties($key, $declaration);
+            $invariants = $this->contracts?->invariants($declaration) ?? [];
+            array_map(fn (Node\Expr $invariant) => $this->assertInvariantSupported($invariant, $properties), $invariants);
+
+            return new ClassModelData($key, $type->className, $this->ids[$key], $declaration, $properties, $methods, $invariants);
         } catch (UnsupportedException $exception) {
             return $exception;
+        }
+    }
+
+    /**
+     * Requires an invariant to read only `$this` and only properties no outside code changes and that hold no
+     * objects, so that only the object's own methods can break it.
+     *
+     * @param Node\Expr $invariant Invariant expression.
+     * @param array<string, PropertyModelData> $properties Properties of the class.
+     * @throws UnsupportedException For other variables, properties, calls of user code or `old()`.
+     */
+    protected function assertInvariantSupported(Node\Expr $invariant, array $properties): void
+    {
+        $finder = new NodeFinder();
+        $variables = $finder->find([$invariant], static fn (Node $node): bool => $node instanceof Node\Expr\Variable && $node->name !== 'this');
+        $calls = $finder->find([$invariant], static fn (Node $node): bool => $node instanceof Node\Expr\CallLike && !$node instanceof Node\Expr\FuncCall);
+        $old = $finder->find([$invariant], static fn (Node $node): bool => $node instanceof Node\Expr\FuncCall && $node->name instanceof Name && $node->name->toLowerString() === 'phpverify\\old');
+        $fetches = $finder->find([$invariant], static fn (Node $node): bool => $node instanceof Node\Expr\PropertyFetch || $node instanceof Node\Expr\NullsafePropertyFetch);
+        $unsupported = array_filter($fetches, static function (Node $fetch) use ($properties): bool {
+            $property = $fetch instanceof Node\Expr\PropertyFetch && $fetch->var instanceof Node\Expr\Variable && $fetch->var->name === 'this' && $fetch->name instanceof Node\Identifier
+                ? $properties[$fetch->name->toString()] ?? null
+                : null;
+
+            return $property === null || $property->externallyMutable || ObjectType::of($property->type) !== null;
+        });
+        if ($variables !== [] || $calls !== [] || $old !== [] || $unsupported !== []) {
+            throw new UnsupportedException('Unsupported invariant: it may read only private, protected or readonly properties of $this that hold no objects.');
         }
     }
 

@@ -15,6 +15,8 @@ enum ObligationEnum
     case CalleePrecondition;
     /** Every changed object, directly or through a call, is new or declared by the function's modification targets. */
     case FrameCondition;
+    /** Every object a call receives or passes, and every object a function returns or received, satisfies its class invariants. */
+    case ClassInvariant;
     case LoopInvariantInitialization;
     case LoopInvariantPreservation;
     case LoopTermination;
@@ -37,6 +39,7 @@ enum ObligationEnum
             self::IntegerSafety => 'operation safety',
             self::CalleePrecondition => 'callee precondition',
             self::FrameCondition => 'frame condition',
+            self::ClassInvariant => 'class invariant',
             self::LoopInvariantInitialization => 'loop invariant initialization',
             self::LoopInvariantPreservation => 'loop invariant preservation',
             self::LoopTermination => 'termination',

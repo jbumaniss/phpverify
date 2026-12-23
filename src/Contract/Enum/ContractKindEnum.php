@@ -12,4 +12,5 @@ enum ContractKindEnum
     case Requires;
     case Ensures;
     case Modifies;
+    case Invariant;
 }

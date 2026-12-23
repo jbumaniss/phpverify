@@ -41,6 +41,7 @@ use PHPVerify\Verification\ContractLoopResolver;
 use PHPVerify\Verification\Data\ConstructionData;
 use PHPVerify\Verification\Data\ObligationViolationData;
 use PHPVerify\Verification\DeclarationRegistry;
+use PHPVerify\Verification\InvariantChecker;
 use PHPVerify\Verification\ObligationChecker;
 use PHPVerify\Verification\ScopeClassTrust;
 use PHPVerify\Verification\VerificationScope;
@@ -117,7 +118,7 @@ readonly class FunctionVerifier
      */
     protected function classes(array $nodes): ClassRegistry
     {
-        return new ClassRegistry($nodes, $this->signatures->types());
+        return new ClassRegistry($nodes, $this->signatures->types(), contracts: $this->contracts);
     }
 
     /**
@@ -161,6 +162,7 @@ readonly class FunctionVerifier
         $execution = $this->engine->analyse($this->body($function), $variables, $signature->returnSort, $calls, $loops, $construction?->heap ?? $entry);
         $ensured = $this->ensured($signature, $contracts, $execution, $construction?->object);
         $this->recordContractDefinedness($execution, $ensured);
+        $this->recordInvariants($execution, $signature, $construction?->object);
         if ($construction !== null) {
             $this->recordConstruction($execution, $construction);
             $precondition = SmtBuilder::and($precondition, $construction->fact);
@@ -250,7 +252,7 @@ readonly class FunctionVerifier
      */
     protected function callResolver(VerificationScope $scope, Stmt\Function_|Stmt\ClassMethod $function, SignatureReader $signatures): ContractCallResolver
     {
-        return new ContractCallResolver($scope, $function, $signatures, $this->contracts, $this->engine->integers(), $this->clauses(...), $this->contractCompiler->heaps(), $this->constant(...), $this->frameResolver());
+        return new ContractCallResolver($scope, $function, $signatures, $this->contracts, $this->engine->integers(), $this->clauses(...), $this->contractCompiler->heaps(), $this->constant(...), $this->frameResolver(), $this->invariants());
     }
 
     /**
@@ -298,6 +300,41 @@ readonly class FunctionVerifier
         $scope->record($function, $this->result($function, VerificationStatus::Unknown, $reason));
 
         return true;
+    }
+
+    /**
+     * Creates the checker compiling class invariants.
+     *
+     * @return InvariantChecker Checker sharing the contract compiler.
+     */
+    protected function invariants(): InvariantChecker
+    {
+        return new InvariantChecker($this->contractCompiler);
+    }
+
+    /**
+     * Records at each return that the receiver, the object a constructor creates and the returned object satisfy their
+     * class invariants.
+     *
+     * Other objects the function received satisfied them on entry, and only a method running on an object writes the
+     * properties its invariants read, so they keep them; calls preserve them by their own obligations.
+     *
+     * @param ExecutionResultData $execution Explored body whose obligations receive the conditions.
+     * @param SignatureData $signature Signature, including `this` for instance methods.
+     * @param ExpressionData|null $object Object a constructor creates.
+     */
+    private function recordInvariants(ExecutionResultData $execution, SignatureData $signature, ?ExpressionData $object): void
+    {
+        $checker = $this->invariants();
+        $received = array_values(array_filter([$signature->parameters['this'] ?? null, $object], static fn (?ExpressionData $value): bool => $value !== null && $checker->applies($value)));
+        foreach ($execution->returns as $return) {
+            $values = $checker->applies($return->value) ? [...$received, $return->value] : $received;
+            if ($values === [] || $return->heap === null) {
+                continue;
+            }
+            $holds = SmtBuilder::and(...array_map(static fn (ExpressionData $value): string => $checker->holds($value, $return->heap, $return->path), $values));
+            $execution->obligations->add(ObligationEnum::ClassInvariant, SmtBuilder::and($return->path, SmtBuilder::not($holds)));
+        }
     }
 
     /**
@@ -562,6 +599,7 @@ readonly class FunctionVerifier
     private function precondition(SignatureData $signature, ContractsData $contracts, ?HeapData $entry): string
     {
         $domain = SmtBuilder::and(...[...$signature->domain, $this->objectDomain($signature, $entry), $signature->refinement($signature->parameters)]);
+        $domain = $entry === null ? $domain : SmtBuilder::and($domain, ...array_map(fn (ExpressionData $parameter): string => $this->invariants()->assumed($parameter, $entry), array_values($signature->parameters)));
         $requires = $this->contractCompiler->heaps()->within($entry, fn (): ExpressionData => $this->clauses($contracts->requires, $signature->parameters));
         $domain = SmtBuilder::and($domain, $this->heapFacts());
         $symbols = [...$signature->symbols, ...$this->heapSymbols()];
