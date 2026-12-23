@@ -202,8 +202,22 @@ final class PhpArraySmt
      */
     public static function appendKey(string $array): string
     {
-        return self::bind([$array], static fn (string $a): string => self::intKey(
-            SmtBuilder::apply('ite', SmtBuilder::apply('=', "(arr_next {$a})", SmtBuilder::integer(self::MIN)), '0', "(arr_next {$a})"),
+        return self::intKey(self::appendInteger($array));
+    }
+
+    /**
+     * Returns the int `$array[] = ...` uses as its key: the next free element, or 0 before any int key.
+     *
+     * @param string $array SMT array term.
+     * @return string Integer SMT term.
+     */
+    public static function appendInteger(string $array): string
+    {
+        return self::bind([$array], static fn (string $a): string => SmtBuilder::apply(
+            'ite',
+            SmtBuilder::apply('=', "(arr_next {$a})", SmtBuilder::integer(self::MIN)),
+            '0',
+            "(arr_next {$a})",
         ));
     }
 

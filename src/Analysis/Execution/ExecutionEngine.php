@@ -26,6 +26,8 @@ use PHPVerify\Analysis\Loop\LoopContractResolverInterface;
 use PHPVerify\Analysis\Policy\AnalysisLimitsPolicy;
 use PHPVerify\Analysis\Policy\FunctionCallPolicy;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
+use PHPVerify\Analysis\Type\UndeclaredVariableTypes;
+use PHPVerify\Analysis\Type\VariableTypesInterface;
 
 /**
  * Configured, reusable symbolic executor; creates a fresh ControlFlowExecutor per function body.
@@ -38,10 +40,12 @@ class ExecutionEngine
     /**
      * @param ExpressionCompiler $compiler Compiles program expressions and owns the integer semantics and limits.
      * @param list<StatementHandlerInterface>|null $handlers Handlers in priority order; null uses defaultHandlers().
+     * @param VariableTypesInterface $variableTypes Source of variable types declared in statement doc comments; by default none are read.
      */
     public function __construct(
         private readonly ExpressionCompiler $compiler = new ExpressionCompiler(),
         ?array $handlers = null,
+        private readonly VariableTypesInterface $variableTypes = new UndeclaredVariableTypes(),
     ) {
         $this->handlers = $handlers ?? $this->defaultHandlers();
     }
@@ -113,7 +117,7 @@ class ExecutionEngine
         return [
             new NopHandler(),
             new ReturnHandler(),
-            new AssignmentHandler(),
+            new AssignmentHandler($this->variableTypes),
             new UnsetHandler($this->compiler->variables()),
             new IfHandler(),
             new WhileHandler(),

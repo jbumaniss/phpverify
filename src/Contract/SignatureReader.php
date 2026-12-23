@@ -51,7 +51,8 @@ class SignatureReader
         $this->assertSupported($function, $integers);
         $doc = $function->getDocComment()?->getText();
         $documented = $this->documentation->parameters($doc);
-        $returnSort = $this->types->declared($function->returnType, $this->documentation->returnType($doc))->type;
+        $returnDeclaration = $this->types->declared($function->returnType, $this->documentation->returnType($doc));
+        $returnSort = $returnDeclaration->type;
         $parameters = [];
         $symbols = [];
         $domain = [];
@@ -67,7 +68,7 @@ class SignatureReader
             $domain[] = $sort->domain($symbol, $integers);
         }
 
-        return new SignatureData($parameters, $symbols, $domain, $returnSort, $declarations);
+        return new SignatureData($parameters, $symbols, $domain, $returnSort, $declarations, $returnDeclaration);
     }
 
     /**

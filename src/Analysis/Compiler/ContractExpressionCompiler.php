@@ -4,10 +4,11 @@ declare(strict_types=1);
 
 namespace PHPVerify\Analysis\Compiler;
 
+use PHPVerify\Analysis\Compiler\Rule\NextKeyRule;
 use PHPVerify\Analysis\Compiler\Rule\PositionRule;
 
 /**
- * Compiler for contracts and loop annotations: the expression rules plus reserved contract functions such as `\PHPVerify\position()`.
+ * Compiler for contracts and loop annotations: the expression rules plus the reserved contract functions `\PHPVerify\position()` and `\PHPVerify\nextKey()`.
  */
 class ContractExpressionCompiler extends ExpressionCompiler
 {
@@ -18,6 +19,6 @@ class ContractExpressionCompiler extends ExpressionCompiler
      */
     protected function defaultRules(): array
     {
-        return [new PositionRule(), ...parent::defaultRules()];
+        return [new PositionRule(), new NextKeyRule(), ...parent::defaultRules()];
     }
 }

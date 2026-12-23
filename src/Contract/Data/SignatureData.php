@@ -19,6 +19,7 @@ final readonly class SignatureData
      * @param list<string> $domain SMT constraints implied by the parameter types.
      * @param TypeInterface $returnSort Declared return type.
      * @param array<string, DeclaredTypeData> $declarations Declared type of each parameter, whose refinements belong to the precondition.
+     * @param DeclaredTypeData|null $returnDeclaration Declared return type, whose refinements belong to the postcondition; null declares none.
      */
     public function __construct(
         public array $parameters,
@@ -26,7 +27,21 @@ final readonly class SignatureData
         public array $domain,
         public TypeInterface $returnSort,
         public array $declarations = [],
+        public ?DeclaredTypeData $returnDeclaration = null,
     ) {}
+
+    /**
+     * Builds the condition the return declaration's refinements, such as `@return list<int>`, impose on a result.
+     *
+     * The function must establish it on every return and callers assume it.
+     *
+     * @param string $result SMT term of the result.
+     * @return string Boolean SMT term.
+     */
+    public function returnRefinement(string $result): string
+    {
+        return $this->returnDeclaration?->constraint($result) ?? SmtBuilder::true();
+    }
 
     /**
      * Builds the condition the parameter declarations' refinements, such as `list<int>`, impose on argument values.

@@ -23,6 +23,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Tests for arrays, compared with PHP execution on lists, maps with int and string keys, sparse keys and the empty array.
 - `foreach` by value over arrays (`ForeachHandler` in the default handlers): iteration over a copy in insertion order, key variables of the new `ArrayKeyType`, invariants over the reserved contract function `\PHPVerify\position()` (`PositionRule`, installed by the new default contract compiler `ContractExpressionCompiler`), and termination without a declared measure. `LoopIteration::begin()` takes an optional intrinsic measure for such loops.
 - Tests for `foreach`: copy semantics, order, keys, nesting, `break`, `continue 2`, termination and unsupported forms, compared with PHP execution.
+- Collection contracts: `@return` refinements (`SignatureData::$returnDeclaration`, `returnRefinement()`) are checked on every return and assumed by callers; `@var` on assignments declares variable types (`VariableTypesInterface`, `UndeclaredVariableTypes`, `PhpDocVariableTypes`, the optional `ExecutionEngine` argument `$variableTypes` and `AssignmentHandler` argument `$types`); the reserved contract function `\PHPVerify\nextKey()` (`NextKeyRule`, `PhpArraySmt::appendInteger()`) gives an array's append key. Reserved contract functions share `AbstractReservedFunctionRule`.
+- Tests for collection contracts: elements, key existence, identity, declared refinements across calls and lists built in loops.
 
 ### Changed
 

@@ -23,6 +23,7 @@ use PHPVerify\Contract\ContractReader;
 use PHPVerify\Contract\LoopContractReader;
 use PHPVerify\Contract\Data\ContractsData;
 use PHPVerify\Contract\Data\SignatureData;
+use PHPVerify\Contract\PhpDoc\PhpDocVariableTypes;
 use PHPVerify\Contract\SignatureReader;
 use PHPVerify\Solver\Solver;
 use PHPVerify\Solver\SolverResult;
@@ -65,7 +66,7 @@ readonly class FunctionVerifier
     ) {
         $this->signatures = $signatures ?? new SignatureReader();
         $this->contracts = $contracts ?? new ContractReader($parser);
-        $this->engine = $engine ?? new ExecutionEngine();
+        $this->engine = $engine ?? new ExecutionEngine(variableTypes: new PhpDocVariableTypes());
         $this->contractCompiler = $contractCompiler ?? new ContractExpressionCompiler(
             new MathematicalIntegerSemantics(),
             limits: $this->engine->limits(),
@@ -227,14 +228,15 @@ readonly class FunctionVerifier
      * @param SignatureData $signature Symbolic signature.
      * @param ContractsData $contracts Function contracts.
      * @param ExecutionResultData $execution Explored body.
-     * @return list<ExpressionData> Postcondition conjunction per return, in the order of $execution->returns.
+     * @return list<ExpressionData> Conjunction of the postconditions and the return declaration's refinements per return, in the order of $execution->returns.
      */
     private function ensured(SignatureData $signature, ContractsData $contracts, ExecutionResultData $execution): array
     {
         return array_map(function (ReturnPointData $return) use ($signature, $contracts): ExpressionData {
             $scope = [...$signature->parameters, $this->signatures->naming()->resultVariable() => $return->value];
+            $ensures = $this->clauses($contracts->ensures, $scope);
 
-            return $this->clauses($contracts->ensures, $scope);
+            return new ExpressionData(SortEnum::Bool, SmtBuilder::and($signature->returnRefinement($return->value->term), $ensures->term), $ensures->safe);
         }, $execution->returns);
     }
 
