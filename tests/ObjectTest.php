@@ -220,7 +220,7 @@ final class ObjectTest extends TestCase
         yield 'non-final class' => ['class Open {}', 'Open', 'only final classes are supported'];
         yield 'abstract class' => ['abstract class Base {}', 'Base', 'only final classes are supported'];
         yield 'class extending another' => ['class Base {} final class Child extends Base {}', 'Child', 'class inheritance is not supported'];
-        yield 'interface' => ['interface Shape {}', 'Shape', 'only final classes declared in the analysed source are supported'];
+        yield 'interface' => ['interface Shape {}', 'Shape', 'interface types are not supported, since implementations outside the analysed source could break their contracts'];
         yield 'undeclared class' => ['', 'Missing', 'only final classes declared in the analysed source are supported'];
         yield 'class declared twice' => ['namespace A { final class Twice {} } namespace A { final class Twice {} }', '\A\Twice', 'declared more than once'];
         yield 'trait use' => ['trait T {} final class WithTrait { use T; }', 'WithTrait', 'traits are not supported'];

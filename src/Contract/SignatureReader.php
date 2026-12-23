@@ -76,6 +76,21 @@ class SignatureReader
     public function read(Stmt\Function_|Stmt\ClassMethod $function, IntegerSemanticsInterface $integers): SignatureData
     {
         $this->assertSupported($function, $integers);
+
+        return $this->readDeclaration($function, $integers);
+    }
+
+    /**
+     * Reads the signature of a declaration that need not have a body, such as an interface method whose contract
+     * implementations are checked against.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Function or method declaration.
+     * @param IntegerSemanticsInterface $integers Program integer semantics that define the parameter domains.
+     * @return SignatureData Symbolic signature.
+     * @throws UnsupportedException When a type or parameter is outside the supported subset.
+     */
+    public function readDeclaration(Stmt\Function_|Stmt\ClassMethod $function, IntegerSemanticsInterface $integers): SignatureData
+    {
         $doc = $function->getDocComment()?->getText();
         $documented = $this->documentation->parameters($doc);
         $returnDeclaration = self::isConstructor($function)

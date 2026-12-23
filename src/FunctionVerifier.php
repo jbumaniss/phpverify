@@ -37,6 +37,7 @@ use PHPVerify\Solver\Solver;
 use PHPVerify\Solver\SolverResult;
 use PHPVerify\Solver\SolverStatus;
 use PHPVerify\Verification\ContractCallResolver;
+use PHPVerify\Verification\ContractCompatibility;
 use PHPVerify\Verification\ContractLoopResolver;
 use PHPVerify\Verification\Data\ConstructionData;
 use PHPVerify\Verification\Data\ObligationViolationData;
@@ -132,6 +133,10 @@ readonly class FunctionVerifier
      */
     public function verify(Stmt\Function_|Stmt\ClassMethod $function, ?VerificationScope $scope = null): VerificationResult
     {
+        if ($function instanceof Stmt\ClassMethod && $function->stmts === null) {
+            return $this->result($function, VerificationStatus::Unknown, 'Abstract method: its contract is not verified on its own; each implementation in the analysed source is checked against it.');
+        }
+
         try {
             return $this->verifySupported($function, $scope);
         } catch (UnsupportedException | Error $exception) {
@@ -155,6 +160,9 @@ readonly class FunctionVerifier
         $contracts = $this->contracts->read($function);
         $this->restrictFrame($contracts, $signature, $entry);
         $precondition = $this->precondition($signature, $contracts, $entry);
+        $abstracts = $this->implementedContracts($function, $scope);
+        $compatibility = $this->compatibility($signatures);
+        $this->assertEntryCompatible($compatibility, $abstracts, $signature, $contracts, $entry);
         $construction = SignatureReader::isConstructor($function) ? $this->construction($function, $scope, $signature, $entry) : null;
         $calls = $scope === null ? null : $this->callResolver($scope, $function, $signatures);
         $loops = $this->loopResolver();
@@ -163,6 +171,7 @@ readonly class FunctionVerifier
         $ensured = $this->ensured($signature, $contracts, $execution, $construction?->object);
         $this->recordContractDefinedness($execution, $ensured);
         $this->recordInvariants($execution, $signature, $construction?->object);
+        $this->recordCompatibility($compatibility, $execution, $abstracts, $signature, $entry);
         if ($construction !== null) {
             $this->recordConstruction($execution, $construction);
             $precondition = SmtBuilder::and($precondition, $construction->fact);
@@ -598,8 +607,7 @@ readonly class FunctionVerifier
      */
     private function precondition(SignatureData $signature, ContractsData $contracts, ?HeapData $entry): string
     {
-        $domain = SmtBuilder::and(...[...$signature->domain, $this->objectDomain($signature, $entry), $signature->refinement($signature->parameters)]);
-        $domain = $entry === null ? $domain : SmtBuilder::and($domain, ...array_map(fn (ExpressionData $parameter): string => $this->invariants()->assumed($parameter, $entry), array_values($signature->parameters)));
+        $domain = SmtBuilder::and($this->domain($signature, $entry), $signature->refinement($signature->parameters));
         $requires = $this->contractCompiler->heaps()->within($entry, fn (): ExpressionData => $this->clauses($contracts->requires, $signature->parameters));
         $domain = SmtBuilder::and($domain, $this->heapFacts());
         $symbols = [...$signature->symbols, ...$this->heapSymbols()];
@@ -612,6 +620,98 @@ readonly class FunctionVerifier
             SolverStatus::Unsatisfiable => throw new UnsupportedException('Preconditions are unsatisfiable.'),
             SolverStatus::Unknown => throw new UnsupportedException('Precondition feasibility unknown. ' . $feasibility->diagnostic),
         };
+    }
+
+    /**
+     * Builds what every call guarantees about the inputs regardless of the preconditions: parameter domains, existing
+     * well-formed objects and the invariants of trusted classes.
+     *
+     * @param SignatureData $signature Symbolic signature.
+     * @param HeapData|null $entry Entry heap, or null where no object state is modelled.
+     * @return string Boolean SMT term.
+     */
+    private function domain(SignatureData $signature, ?HeapData $entry): string
+    {
+        $domain = SmtBuilder::and(...[...$signature->domain, $this->objectDomain($signature, $entry)]);
+
+        return $entry === null ? $domain : SmtBuilder::and($domain, ...array_map(fn (ExpressionData $parameter): string => $this->invariants()->assumed($parameter, $entry), array_values($signature->parameters)));
+    }
+
+    /**
+     * Lists the interface methods with contracts that a method implements.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Verified declaration.
+     * @param VerificationScope|null $scope Source declarations, or null.
+     * @return list<Stmt\ClassMethod> Interface methods whose contracts the declaration must honour.
+     */
+    private function implementedContracts(Stmt\Function_|Stmt\ClassMethod $function, ?VerificationScope $scope): array
+    {
+        $implemented = $function instanceof Stmt\ClassMethod && $scope !== null ? $scope->classes()->implemented($function) : [];
+
+        return array_values(array_filter($implemented, $this->contracts->hasContract(...)));
+    }
+
+    /**
+     * Creates the checker relating implementations to the interface contracts they honour.
+     *
+     * @param SignatureReader $signatures Signature reader resolving the source's class types.
+     * @return ContractCompatibility Checker sharing this verifier's readers and contract compiler.
+     */
+    protected function compatibility(SignatureReader $signatures): ContractCompatibility
+    {
+        return new ContractCompatibility($signatures, $this->contracts, $this->engine->integers(), $this->contractCompiler->heaps(), $this->clauses(...), $this->frameResolver());
+    }
+
+    /**
+     * Requires an implementation to accept every call the interface contract allows and to change only what it allows.
+     *
+     * @param ContractCompatibility $compatibility Compatibility checker.
+     * @param list<Stmt\ClassMethod> $abstracts Implemented interface methods with contracts.
+     * @param SignatureData $signature Implementation signature, including `this`.
+     * @param ContractsData $contracts Implementation contracts.
+     * @param HeapData|null $entry Entry heap.
+     * @throws UnsupportedException When compatibility cannot be established.
+     */
+    private function assertEntryCompatible(ContractCompatibility $compatibility, array $abstracts, SignatureData $signature, ContractsData $contracts, ?HeapData $entry): void
+    {
+        foreach ($abstracts as $abstract) {
+            $heap = $entry ?? throw new UnsupportedException('Unsupported implementation: object state is not available.');
+            $conflict = $compatibility->entryConflict($abstract, $signature, $contracts, $heap);
+            $symbols = [...$signature->symbols, ...$this->heapSymbols()];
+            $check = $this->solver->check($symbols, SmtBuilder::and($this->domain($signature, $entry), $this->heapFacts(), $conflict));
+            if ($check->status !== SolverStatus::Unsatisfiable) {
+                throw new UnsupportedException("Cannot establish contract compatibility with {$this->interfaceName($abstract)}: the implementation may require more or change more than the interface allows. {$check->diagnostic}");
+            }
+        }
+    }
+
+    /**
+     * Records at each return that the implementation ensures what the interface contracts promise.
+     *
+     * @param ContractCompatibility $compatibility Compatibility checker.
+     * @param ExecutionResultData $execution Explored body whose obligations receive the conditions.
+     * @param list<Stmt\ClassMethod> $abstracts Implemented interface methods with contracts.
+     * @param SignatureData $signature Implementation signature, including `this`.
+     * @param HeapData|null $entry Entry heap.
+     */
+    private function recordCompatibility(ContractCompatibility $compatibility, ExecutionResultData $execution, array $abstracts, SignatureData $signature, ?HeapData $entry): void
+    {
+        foreach ($abstracts as $abstract) {
+            foreach ($execution->returns as $return) {
+                $execution->obligations->add(ObligationEnum::ContractCompatibility, $compatibility->returnViolation($abstract, $signature, $return, $entry ?? throw new \LogicException('No heap.')));
+            }
+        }
+    }
+
+    /**
+     * Names an interface method for messages.
+     *
+     * @param Stmt\ClassMethod $abstract Interface method.
+     * @return string Description such as `interface method area()`.
+     */
+    private function interfaceName(Stmt\ClassMethod $abstract): string
+    {
+        return 'interface method ' . $abstract->name->toString() . '()';
     }
 
     /**

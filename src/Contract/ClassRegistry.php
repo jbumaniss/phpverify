@@ -30,6 +30,9 @@ class ClassRegistry implements ClassModelsInterface
     /** @var array<string, int> */
     private array $ids = [];
 
+    /** @var array<string, Stmt\Interface_|null> */
+    private array $interfaces = [];
+
     /** @var array<string, ClassModelData|UnsupportedException> */
     private array $models = [];
 
@@ -74,6 +77,7 @@ class ClassRegistry implements ClassModelsInterface
         $declaration = $this->declarations[$key] ?? null;
         $reason = match (true) {
             $name->isSpecialClassName() => "the relative class name {$name->toString()} is not supported",
+            array_key_exists($key, $this->interfaces) => 'interface types are not supported, since implementations outside the analysed source could break their contracts',
             !array_key_exists($key, $this->declarations) => 'only final classes declared in the analysed source are supported',
             $declaration === null => 'the class is declared more than once',
             default => $this->unsupportedDeclaration($declaration),
@@ -380,8 +384,48 @@ class ClassRegistry implements ClassModelsInterface
         match (true) {
             $node instanceof Stmt\Namespace_ => array_map($this->index(...), $node->stmts),
             $node instanceof Stmt\Class_ && $node->namespacedName !== null => $this->add($node->namespacedName->toLowerString(), $node),
+            $node instanceof Stmt\Interface_ && $node->namespacedName !== null => $this->addInterface($node->namespacedName->toLowerString(), $node),
             default => null,
         };
+    }
+
+    /**
+     * Records an interface declaration; one declared more than once is ambiguous.
+     *
+     * @param string $key Lower-case fully qualified interface name.
+     * @param Stmt\Interface_ $declaration Interface declaration.
+     */
+    private function addInterface(string $key, Stmt\Interface_ $declaration): void
+    {
+        $this->interfaces[$key] = array_key_exists($key, $this->interfaces) ? null : $declaration;
+    }
+
+    /**
+     * Lists the interface methods declared in the source that a method implements, through the interfaces its class
+     * implements and the interfaces they extend.
+     *
+     * @param Stmt\ClassMethod $method Method of a class.
+     * @return list<Stmt\ClassMethod> Interface methods of the same name.
+     */
+    public function implemented(Stmt\ClassMethod $method): array
+    {
+        $class = $this->classDeclaring($method);
+        $pending = array_map(static fn (Name $name): string => $name->toLowerString(), $class === null ? [] : ($this->declarations[$class]?->implements ?? []));
+        $seen = [];
+        $methods = [];
+        while ($pending !== []) {
+            $key = array_pop($pending);
+            $interface = $this->interfaces[$key] ?? null;
+            if (isset($seen[$key]) || $interface === null) {
+                continue;
+            }
+            $seen[$key] = true;
+            $abstract = $interface->getMethod($method->name->toString());
+            $methods = $abstract === null ? $methods : [...$methods, $abstract];
+            $pending = [...$pending, ...array_map(static fn (Name $name): string => $name->toLowerString(), $interface->extends)];
+        }
+
+        return $methods;
     }
 
     /**

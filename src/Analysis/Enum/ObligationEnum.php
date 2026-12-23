@@ -17,6 +17,8 @@ enum ObligationEnum
     case FrameCondition;
     /** Every object a call receives or passes, and every object a function returns or received, satisfies its class invariants. */
     case ClassInvariant;
+    /** Every return of an implementation satisfies the postcondition of the interface methods it implements. */
+    case ContractCompatibility;
     case LoopInvariantInitialization;
     case LoopInvariantPreservation;
     case LoopTermination;
@@ -40,6 +42,7 @@ enum ObligationEnum
             self::CalleePrecondition => 'callee precondition',
             self::FrameCondition => 'frame condition',
             self::ClassInvariant => 'class invariant',
+            self::ContractCompatibility => 'contract compatibility',
             self::LoopInvariantInitialization => 'loop invariant initialization',
             self::LoopInvariantPreservation => 'loop invariant preservation',
             self::LoopTermination => 'termination',
