@@ -52,7 +52,7 @@ Installed as a development dependency, the executable is available at `vendor/bi
 
 ## Supported subset
 
-Concrete named functions and static methods with `int`, `bool`, `string` or `array` parameters and return types, optionally nullable (`?int`, `int|null`), where an array declares its element type in PHPDoc (see [Arrays](#arrays)); literals, `null`, `isset()`, `empty()` and `??` of local variables, parameters, integer addition/subtraction/multiplication/negation, integer division and remainder, string literals without interpolation, concatenation (`.` and `.=`), string offsets (`$s[$i]`), array literals, element reads, writes, appends and `unset()`, the built-in functions `intdiv()`, `abs()`, `min()`, `max()`, `strlen()`, `str_contains()`, `str_starts_with()`, `str_ends_with()`, `count()`, `array_key_exists()`, `key_exists()` and `array_is_list()`, integer comparisons, strict equality of values of the same type or of a nullable type with `null` or its inner type, Boolean negation and short-circuit operators; calls of annotated functions and static methods of the same source; return statements, `unset()` of local variables, if/elseif/else, and `while`, `for`, `do`-`while` and `foreach` loops with `break` and `continue`, verified through declared invariants and termination measures (see [Loops](#loops)). Each reachable arithmetic intermediate must remain in the signed 64-bit integer range. No application code is executed.
+Concrete named functions, static methods and instance methods with `int`, `bool`, `string`, `array` or final class parameters and return types, optionally nullable (`?int`, `int|null`), where an array declares its element type in PHPDoc (see [Arrays](#arrays)) and classes are declared in the source (see [Objects](#objects)); literals, `null`, `isset()`, `empty()` and `??` of local variables, parameters, integer addition/subtraction/multiplication/negation, integer division and remainder, string literals without interpolation, concatenation (`.` and `.=`), string offsets (`$s[$i]`), array literals, element reads, writes, appends and `unset()`, the built-in functions `intdiv()`, `abs()`, `min()`, `max()`, `strlen()`, `str_contains()`, `str_starts_with()`, `str_ends_with()`, `count()`, `array_key_exists()`, `key_exists()` and `array_is_list()`, integer comparisons, strict equality of values of the same type or of a nullable type with `null` or its inner type, Boolean negation and short-circuit operators; calls of annotated functions, static and instance methods of the same source, `new`, property reads and writes; return statements, `unset()` of local variables, if/elseif/else, and `while`, `for`, `do`-`while` and `foreach` loops with `break` and `continue`, verified through declared invariants and termination measures (see [Loops](#loops)). Each reachable arithmetic intermediate must remain in the signed 64-bit integer range. No application code is executed.
 
 Integer division follows PHP exactly where the result is an `int` and is never modelled as a float:
 
@@ -95,7 +95,8 @@ The reserved contract function `\PHPVerify\nextKey($array)` gives the key `$arra
 A call is verified **modularly**, through the callee's contract, never by inlining its body. It is supported when it certainly invokes a declaration of the same source:
 
 - a top-level function, called by its fully qualified name, by an imported name, or by an unqualified name in a namespace that declares a function of that name (otherwise PHP could fall back to a global function);
-- a static method declared in a top-level class, called as `ClassName::method()` or `self::method()`; a `private` or `protected` method only from the same class.
+- a static method declared in a top-level class, called as `ClassName::method()` or `self::method()`; a `private` or `protected` method only from the same class;
+- an instance method of a final class of the source, called on a receiver of that declared type (see [Objects](#objects)).
 
 The callee must be annotated and **verified** in the same run; its contract is never trusted otherwise. `SourceVerifier` verifies callees before their callers, and each declaration once. Arguments are evaluated left to right; their count must match the parameters exactly, each must have the parameter's type (`int` or `bool`, no coercion), and named, unpacked or by-reference arguments are unsupported. At the call:
 
@@ -104,11 +105,11 @@ The callee must be annotated and **verified** in the same run; its contract is n
 
 Each call is a separate abstraction, so `f($x) === f($x)` holds only if `f`'s postconditions determine the result. Because the abstraction may admit results the callee never returns, a postcondition that does not follow from the callee contracts gives **unknown** (`Postconditions do not follow from the callee contracts.`), never disproved. Calls may appear wherever updates may, including nested calls (`f(g($x))`), assignments, conditions and as statements (`check($x);`). Each call spends one exploration step, and instantiated contracts are subject to the same expression limits as the caller.
 
-Unsupported calls give **unknown**: unknown, unannotated, unverified or ambiguously declared callees; recursion, direct or mutual (callees on a call cycle are never verified first); calls inside contracts; calls in the right operand of `&&` and `||`; dynamic, instance, `parent::` and `static::` calls, first-class callables, and callees with default, variadic or by-reference parameters.
+Unsupported calls give **unknown**: unknown, unannotated, unverified or ambiguously declared callees; recursion, direct or mutual (callees on a call cycle are never verified first); calls inside contracts; calls in the right operand of `&&` and `||`; dynamic, `parent::` and `static::` calls, instance calls on receivers whose class is not a supported final class, first-class callables, and callees with default, variadic or by-reference parameters.
 
 Reading a variable that has no value on some reachable path produces **unknown** with a counterexample. Incrementing or compound-assigning such a variable reads it. A read on a path that the precondition and earlier conditions make unreachable is accepted. A read inside a short-circuited operand counts as reached.
 
-Not supported (always **unknown**): reference assignment (`=&`), the null-coalescing assignment `??=`, compound assignments whose operator is unsupported (`**=`, bitwise and shift assignments), assignment to properties, `list()`/`[...]` destructuring, `$this` or superglobals, order-dependent updates as described above, `global` and `static` variables.
+Not supported (always **unknown**): reference assignment (`=&`), the null-coalescing assignment `??=`, compound assignments whose operator is unsupported (`**=`, bitwise and shift assignments), `list()`/`[...]` destructuring, superglobals, order-dependent updates as described above, `global` and `static` variables.
 
 Unsupported syntax, reachable overflow, uninitialized reads or fallthrough, contracts that may be undefined, inconsistent preconditions, exploration or expression-size limits and undecidable solver queries produce **unknown**, never verified. The message names the property that could not be established. A counterexample is expressed using solver variables prefixed with `v_`. Exit status: 0 all selected contracts verified; 1 at least one disproved; 2 unknown, error or no annotated declarations.
 
@@ -173,9 +174,66 @@ A `foreach` terminates without `@variant`: the entries not yet visited decrease.
 
 Not supported (always **unknown**): `switch`, `goto`, inferred invariants or measures, lexicographic or other non-integer measures, and loops in functions verified without loop contracts.
 
+### Objects
+
+Final classes declared in the analysed source can be created, read, changed and passed around. A class that is not `final`, is abstract, extends another class, uses traits, declares property hooks or magic methods other than `__construct`, or is declared more than once gives **unknown** wherever it is used, since code the analysis never sees could change how its objects behave. Interfaces declared in the source can be implemented (see [Interfaces](#interfaces)), but interface types give **unknown**.
+
+```php
+#[Invariant('$this->balance >= 0')]
+final class Account
+{
+    #[Requires('$balance >= 0')]
+    #[Ensures('$this->balance === $balance')]
+    public function __construct(private int $balance) {}
+
+    #[Requires('$amount > 0 && $amount <= 1000000 && $this->balance <= 1000000')]
+    #[Modifies('$this->balance')]
+    #[Ensures('$this->balance === \PHPVerify\old($this->balance) + $amount && $result === $this->balance')]
+    public function deposit(int $amount): int
+    {
+        $this->balance = $this->balance + $amount;
+
+        return $this->balance;
+    }
+}
+```
+
+Both methods verify. `deposit()` may read `$this->balance` in its precondition only because the constructor, and every method writing the property, is verified with a contract, which makes `Account` trusted (see the trust boundary below); without the constructor contract it gives **unknown**.
+
+**Model.** An object is identified by a reference into a symbolic heap, never copied as a value. Assigning, passing or returning an object copies the reference, so every variable naming the same object sees each change, and two object parameters may name the same object unless a precondition says otherwise. Each property has a value and, separately, an initialization state: reading an uninitialized typed property gives **unknown**. `new` allocates a reference distinct from every existing object, including parameters and objects reachable through their properties. Typed properties, nullable object references (`?Account`), promoted constructor properties, plain property assignments (compound assignments and increments of properties give **unknown**), `readonly`, visibility and `$this` are supported; property types follow the parameter types listed under [Supported subset](#supported-subset), plus final classes of the source.
+
+**Trust boundary.** Objects are assumed to be created through their constructor and changed only through the analysed code: creation by reflection, `Closure::bind`, unserialization or cloning lies outside the model. Within that boundary, a function may assume that an object it receives is well formed — its private, protected and readonly properties are initialized and satisfy their declared refinements and invariants — only when its class is *trusted*: every method writing its properties is verified with a contract, and so is its constructor — or it has none, its properties all have defaults without refinements, and it declares no invariants. Results that rely on a class that turns out not to be trusted, or on a contract that is no longer verified, are revoked to **unknown** after all declarations are verified. A public mutable property can be unset or reassigned by unseen code, so reading it from an object the function did not create gives **unknown**; a violation that depends on the state of a supplied object is reported as **unknown**, not disproved, since that state may be unreachable.
+
+**Constructors.** A constructor runs with a fresh `$this`, must initialize every typed property without a default and must establish the class's invariants before it returns. Within it, `readonly` properties may be assigned once. `new C(...)` checks the constructor's preconditions, and afterwards the object satisfies its postconditions and invariants.
+
+**Methods and calls.** Instance methods (`$object->method(...)`) and static methods are bound statically through the declared final class of the receiver, which must be non-null; private and protected methods are callable only from their class. As for functions, the callee is used only through its verified contract. `#[Modifies]` lists the objects (`'$account'`) or properties (`'$this->balance'`) a method or function may change; targets are resolved with the identities the parameters have on entry. **Without `#[Modifies]`, a declaration may change no object that existed when it was called**; objects it creates itself are exempt. Every property write is checked against the frame, even through another variable naming the same object, and a caller keeps everything outside the callee's frame unchanged. In postconditions, `\PHPVerify\old(expression)` evaluates its argument in the state on entry. A call with an empty frame that returns no object or array leaves the heap unchanged.
+
+**Loops.** A loop that writes properties, calls methods with frames or creates objects gives every property of every supported class a fresh value at the loop head, constrained only to keep the values and initialization of objects outside the enclosing frame, to keep initialized `readonly` values, and to keep initialized properties initialized. A loop invariant must restate whatever later code needs about changed properties. Single objects are not reset individually.
+
+**Invariants.** `#[Invariant('...')]` on a class states a condition over private, protected or readonly properties of `$this` that hold no objects; it may use operators and built-in functions, but no other variables, calls or `\PHPVerify\old()`. Invariants follow a *visible-state* discipline:
+
+- constructors establish them; every method must re-establish them for `$this` at each return, and a function returning an object for that object;
+- before a call or `new`, the objects passed must satisfy their invariants, which then hold for them and for the result after it;
+- on entry, a function assumes them of its receiver and object parameters only when their class is trusted;
+- objects read from properties are never assumed to satisfy them, and properties an invariant reads can be written only through `$this`.
+
+While a method has broken its own invariant, calling another method on `$this` gives **unknown**.
+
+#### Interfaces
+
+A final class may implement interfaces declared in the source, including through interfaces they extend. Each method implementing an interface method with a contract must honour that contract, with the interface's parameters bound by position:
+
+- it must accept every call the interface preconditions allow — it may require less, never more;
+- it may change only what the interface `#[Modifies]` allows;
+- at every return reached under the interface preconditions it must establish the interface postconditions — it may ensure more, never less.
+
+Parameter and return types must be the interface's. An incompatible implementation gives **unknown** (`Cannot establish contract compatibility …` or `Cannot establish contract compatibility.`). Interface methods are not verified on their own. Since calls through an interface type could reach implementations outside the analysed source, interface types themselves remain unsupported and no closed world is assumed: calls are verified only through the final class.
+
+Not supported (always **unknown**): non-final or abstract classes, inheritance, traits, property hooks, magic methods other than `__construct`, interface types, `parent::`, `static::` and dynamic calls, `clone`, `instanceof`, element writes to properties (`$this->items[] = ...`), explicit `return;` in constructors, freshness in contracts (identity such as `$a !== $b` is supported), invariants over nested objects, and objects in loops that need per-object reasoning.
+
 ## Limits
 
-Exploration is bounded to 2048 steps across all paths, where each statement execution, each assignment, compound assignment or increment, and each call spends one step (a loop body is explored once per path reaching the loop, so nested loops multiply; finding the variables a loop changes visits each statement once per analysis and scans each expression within the node limit); to 4096 syntax nodes per statement or contract expression; and to 64 KiB per compiled expression (its term plus its safety condition, checked for every sub-expression of program code and contracts). Deeply branching, self-amplifying, very long or long-chained expressions therefore produce **unknown**; so do long sequences of writes to large nested arrays, whose terms grow with each write. Queries about arrays involve quantifiers over positions, so the solver may answer unknown for satisfiable ones, notably for string values of `int|string` array parameters. No analysis of loops other than those described under [Loops](#loops), calls other than those described under [Function calls](#function-calls), arrays other than those described under [Arrays](#arrays), objects, references, instance methods, database state, side effects, dynamic typing, floats or framework internals. A verified result applies only to the specified properties, typed inputs and supported model; it does not establish requirements correctness or compiler/runtime correctness. This initial implementation requires independent validation before production use.
+Exploration is bounded to 2048 steps across all paths, where each statement execution, each assignment, compound assignment or increment, and each call spends one step (a loop body is explored once per path reaching the loop, so nested loops multiply; finding the variables a loop changes visits each statement once per analysis and scans each expression within the node limit); to 4096 syntax nodes per statement or contract expression; and to 64 KiB per compiled expression (its term plus its safety condition, checked for every sub-expression of program code and contracts). Deeply branching, self-amplifying, very long or long-chained expressions therefore produce **unknown**; so do long sequences of writes to large nested arrays, whose terms grow with each write. A loop that changes object state adds one quantified condition per property of every supported class, so its cost grows with the number of classes and properties. Queries about arrays involve quantifiers over positions, so the solver may answer unknown for satisfiable ones, notably for string values of `int|string` array parameters. No analysis of loops other than those described under [Loops](#loops), calls other than those described under [Function calls](#function-calls), arrays other than those described under [Arrays](#arrays), objects other than those described under [Objects](#objects), references, database state, side effects, dynamic typing, floats or framework internals. A verified result applies only to the specified properties, typed inputs and supported model; it does not establish requirements correctness or compiler/runtime correctness. This initial implementation requires independent validation before production use.
 
 ## Development
 
@@ -185,7 +243,8 @@ Class names end with their role (`…Rule`, `…Handler`, `…Data`, `…Enum`, 
 
 | Path | Contents |
 | --- | --- |
-| `src/` | Public entry points: `SourceVerifier`, `FunctionVerifier`, `VerificationResult`, `VerificationStatus`, the `Requires`/`Ensures` attributes. |
+| `src/` | Public entry points: `SourceVerifier`, `FunctionVerifier`, `VerificationResult`, `VerificationStatus`, the `Requires`, `Ensures`, `Modifies` and `Invariant` attributes. |
+| `src/Analysis/Heap/` | The symbolic heap (`HeapScope`), modification frames (`FrameResolver`), loop heap effects and class trust. |
 | `src/Analysis/Compiler/` | `ExpressionCompiler`, `ExpressionRuleInterface` and `EvaluationOrderInterface`; `Rule/` holds one rule per expression kind, `Builtin/` the built-in functions and their registry. |
 | `src/Analysis/Call/` | `CallResolverInterface`, through which the analysis obtains callee contracts. |
 | `src/Analysis/Loop/` | `LoopContractResolverInterface`, through which the analysis obtains loop invariants and measures. |
@@ -215,6 +274,7 @@ Defaults are methods, not constants, and every collaborator is passed into its c
 - **Types and names:** symbolic values carry a `TypeInterface` (`SortEnum` for `int` and `bool`, `ByteStringType`, `NullableType`, `NullType`, `ArrayType`, `IntStringType`, `ArrayKeyType`, `NeverType`), which defines their SMT sort, the domain of typed values (delegating integer ranges to the integer semantics), PHP identity and which values it accepts by conversion, as a `?int` return type accepts `int` and `null`. A type comparing its values with those of types it does not accept, as `ArrayKeyType` compares keys with ints and strings, implements `IdentityComparableInterface`, which `StrictEqualityRule` consults. `IntStringType` (any `int|string` value) and `ArrayKeyType` (a key as PHP stores it) share `AbstractIntStringType`: identity, truthiness and string conversion are those of the `int` or string held, and `arrayKey()` converts a value to the key it addresses as an offset. Types with offsets implement `OffsetReadableInterface` (existence and value) and `OffsetWritableInterface` (write, append and unset); `ArrayType` builds its terms with `PhpArraySmt`. Override `TypeMapper::sorts()` or `named()`, `PhpDocTypeParser::scalars()` or `generic()` for PHPDoc types, `VariablePolicy::nonLocal()` or the `SymbolNamingPolicy` methods.
 - **Solver:** implement `Solver`, or extend `Z3Solver` and override `command()`, `script()` or the timeout bounds. A script must contain `SmtBuilder::preamble()`, which declares the datatypes the terms use, before its constants.
 - **Declared variable types:** `AssignmentHandler` converts assigned values to the types a `VariableTypesInterface` reads from the statement's doc comment. `ExecutionEngine` reads none by default (`UndeclaredVariableTypes`); `FunctionVerifier`'s default engine uses `PhpDocVariableTypes` for `@var`.
+- **Objects:** `ClassRegistry` decides which classes are supported (`unsupportedDeclaration()`, `supportedMagicMethods()`, `assertInvariantSupported()`); override `FunctionVerifier::classes()` to supply another. `FunctionVerifier::frameResolver()` returns the `FrameResolver` that turns `#[Modifies]` targets into heap entries (`entry()`); `classTrust()` the `ClassTrustInterface` deciding which classes' objects may be assumed well formed (default `ScopeClassTrust`); `invariants()` the `InvariantChecker` building invariant conditions; `compatibility()` the `ContractCompatibility` relating implementations to interface contracts. `HeapScope` takes a `LoopHeapEffects`, whose `changes()`, `allocates()` and `mayCallUserCode()` decide whether a loop changes object state, using `PropertyWriteScanner::isWrite()`. A `LoopHeapEffects` that wrongly reports a loop as leaving object state unchanged is caught at the loop's back edges and gives **unknown**. Replacing the frame, trust, invariant or compatibility services moves the trust boundary itself, which the analysis cannot check.
 - **Wiring:** pass replacements into `FunctionVerifier` and `SourceVerifier`; omitted arguments use the defaults.
 - **Ordering:** handlers and rules are tried in list order and the first whose `supports()` accepts the node is used. Prepend an entry to override a built-in, append it to cover nodes the built-ins leave unclaimed, or pass a complete list to replace the defaults. A node no entry supports gives `unknown`.
 
@@ -229,6 +289,7 @@ docker compose build
 docker compose run --rm phpverify composer install
 docker compose run --rm phpverify composer test
 docker compose run --rm phpverify php bin/phpverify verify examples/reservation.php
+docker compose run --rm phpverify php bin/phpverify verify examples/account.php
 ```
 
 Docker is used for development and testing only.
@@ -250,7 +311,7 @@ From 1.0:
 
 Compatibility is preserved wherever practical, even before 1.0. Breaking changes and deprecations are listed in the changelog with a migration path. The following are treated as public and compatibility-relevant:
 
-- the `Requires` and `Ensures` attributes and the meaning of contract expressions;
+- the `Requires`, `Ensures`, `Modifies` and `Invariant` attributes and the meaning of contract expressions, including `\PHPVerify\old()`;
 - `SourceVerifier`, `FunctionVerifier`, `VerificationResult` and `VerificationStatus`;
 - the extension points listed under [Extending](#extending), including their interfaces, constructor arguments and overridable default methods;
 - verification semantics: which constructs are supported and which results they give;

@@ -6,6 +6,43 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+Object-oriented verification of final classes declared in the analysed source: objects in a symbolic heap, constructors, properties, instance methods, modification frames, aliasing, loops that change object state, class invariants and interface contracts. See [Objects](README.md#objects).
+
+### Added
+
+- Final classes of the source as parameter, return and property types (`ObjectType`, `ClassModelsInterface`, `ClassRegistry`, `ClassModelData`, `PropertyModelData`, `VisibilityEnum`), nullable object references, and `TypeMapper::withClasses()` / `SignatureReader::withClasses()` to resolve them. Unsupported declarations (not `final`, abstract, inheritance, traits, property hooks, magic methods other than `__construct`, declared more than once) give unknown with a reason from the overridable `ClassRegistry::unsupportedDeclaration()` and `supportedMagicMethods()`.
+- A symbolic heap (`HeapData`, `HeapScope`): objects are references, so assignment, arguments and returns copy references and every alias sees each change. Each property has a value and an initialization state; `new` allocates a reference distinct from every existing object, including objects reachable through properties. `SymbolicStateData` carries the heap (`$heap`, `withHeap()`, `entry(..., $heap)`), `ExecutionEngine::analyse()` takes an optional entry heap, and `ExecutionContextInterface::heaps()` exposes the heap services.
+- Property reads and writes (`PropertyFetchRule`; plain assignments in `SideEffectEvaluator`), with visibility (`ExpressionCompiler::allowsAccess()`), `readonly`, typed properties, defaults and declared refinements (`@var`). New obligations `ObligationEnum::PropertyInitialization` and `PropertyRefinement`; reading an uninitialized property gives unknown.
+- Constructors and `new`: promoted properties, initialization of every typed property without a default (`Cannot establish property initialization.`), constructor contracts checked at `new` (`ConstructionData`).
+- Instance methods and `$this` (`SymbolNamingPolicy::receiverSymbol()`), called through `ObjectCallResolverInterface::instantiateIn()` and bound statically through the receiver's final class; the receiver must be non-null. `CallResultRule` handles method calls and `new`.
+- `#[Modifies('$object')]` and `#[Modifies('$object->property')]` (`Modifies`, `ContractsData::$modifies`, `ContractKindEnum::Modifies`, `FrameTargetData`, `FrameResolver`, `FrameData`, `FrameEntryData`): the objects and properties a declaration may change, resolved with the identities on entry. Every property write and call is checked against the frame (`ObligationEnum::FrameCondition`, `Cannot establish frame condition.`), even through aliases; objects created during the call are exempt.
+- `\PHPVerify\old(expression)` in postconditions (`OldRule`), evaluated in the entry heap.
+- Class trust (`ClassTrustInterface`, `ScopeClassTrust`, `FunctionVerifier::classTrust()`): objects of a class whose constructor and property-writing methods are verified with contracts may be assumed well formed on entry. `FunctionVerifier::settle()`, called by `SourceVerifier` after all declarations are verified, revokes to unknown every result relying on a distrusted class or on a contract that is no longer verified, transitively (`VerificationScope::rely()`, `reliance()`, `depend()`, `dependencies()`).
+- Loops that change object state (`LoopHeapEffects`, `PropertyWriteScanner`): property storage is abstracted at the loop head, keeping objects outside the frame, initialized `readonly` values and initialization, and the back edges are checked against the abstraction.
+- `#[Invariant('...')]` class invariants (`Invariant`, `ContractKindEnum::Invariant`, `ContractReader::invariants()`, `ClassModelData::$invariants`, `InvariantChecker`, `FunctionVerifier::invariants()`, `ObligationEnum::ClassInvariant`), under a visible-state discipline described in the README.
+- Interface contracts (`ContractCompatibility`, `FunctionVerifier::compatibility()`, `ClassRegistry::implemented()`, `SignatureReader::readDeclaration()`, `ObligationEnum::ContractCompatibility`): implementations in final classes must accept every call the interface preconditions allow, change only what the interface frame allows and establish the interface postconditions. Interface methods are reported as unknown (`Abstract method: …`).
+- Tests for objects, constructors, methods, aliasing, frames, loops, invariants and interfaces, compared with PHP execution, with extension tests for each new service.
+
+### Changed
+
+- **Methods without `#[Modifies]` may change no existing object.** Writing a property of an object that existed on entry, or calling a method that may, now needs a `#[Modifies]` target. Migration: add `#[Modifies('$this')]`, `#[Modifies('$this->property')]` or `#[Modifies('$parameter')]` to declarations that change objects.
+- Instance methods are verified instead of giving unknown, and calls of instance methods, `new` and property accesses are supported. `SignatureReader` reports `Only concrete, non-reference functions and methods on 64-bit PHP are supported.`, and `this` is no longer a valid parameter name in `SymbolNamingPolicy`.
+- `ExecutionContextInterface` gained `heaps()`. Migration: a custom context returns the `HeapScope` of its expression compiler (`ExpressionCompiler::heaps()`).
+- `ObligationEnum` gained `PropertyInitialization`, `PropertyRefinement`, `FrameCondition`, `ClassInvariant` and `ContractCompatibility`. Migration: an exhaustive `match` over the enum needs arms for them.
+- `ContractCallResolver` implements `ObjectCallResolverInterface` and its constructor takes the `HeapScope`, a constant compiler, and optionally a `FrameResolver` and an `InvariantChecker` after the existing arguments. `FunctionVerifier::callResolver()` takes the `SignatureReader` resolving the source's classes as a third argument. Migration: an override of `callResolver()` adds the parameter and passes it on; direct construction of `ContractCallResolver` passes the new arguments, as `FunctionVerifier::callResolver()` does.
+- `CallInstanceData` has optional `$heap`, `$framed` and `$invariants` arguments, and `CallResultRule::arguments()` lists the receiver of a method call first.
+- `VerificationScope`'s constructor takes an optional `ClassRegistry`; `ExpressionCompiler`'s an optional `HeapScope` (`heaps:`). `SignatureReader::withClasses()` and `TypeMapper::withClasses()` return copies resolving the source's classes.
+- `ContractExpressionCompiler` installs `OldRule`, so `\PHPVerify\old()` is reserved in contracts. Migration: a custom contract compiler that should accept it extends `ContractExpressionCompiler`.
+- Parameters typed with a class or interface that the analysis cannot model now report why (`Unsupported class type …`), still as unknown.
+
+### Known limitations
+
+- Only final classes declared in the analysed source are supported, without inheritance, traits or property hooks; interface types, `parent::`, `static::`, dynamic calls, `clone` and `instanceof` give unknown. No closed world is assumed.
+- Objects are trusted to be created through their constructor and changed only through analysed code; reflection, `Closure::bind` and unserialization are outside the model. Public mutable properties of supplied objects cannot be read.
+- Element writes to properties (`$this->items[] = ...`), explicit `return;` in constructors and freshness in contracts are unsupported; self-referential classes are not trusted during their own constructor.
+- Loops that change object state abstract all property storage instead of single objects, at a cost that grows with the number of classes and properties; loop invariants must restate what later code needs.
+- Invariants may read only private, protected or readonly properties of `$this` that hold no objects. Calling a method on `$this` while its invariant is broken gives unknown, and a class with invariants needs a constructor to be trusted.
+
 ## [0.5.0] - 2026-12-23
 
 Fifth experimental release: byte strings, arrays as ordered maps, `foreach`, nullable types, explicit initialization states, presence tests and collection contracts. The verification engine is not yet independently validated and must not be relied on as the only evidence of correctness in production.
