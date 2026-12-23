@@ -14,11 +14,13 @@ final readonly class CallInstanceData
      * @param ExpressionData $result Value of the call, a fresh solver constant.
      * @param string $assumption Boolean SMT condition that holds for the result once the precondition holds.
      * @param HeapData|null $heap Object state after the call; null when the call leaves it unchanged.
+     * @param string $framed Boolean SMT condition that the caller may change everything the call may change.
      */
     public function __construct(
         public string $precondition,
         public ExpressionData $result,
         public string $assumption,
         public ?HeapData $heap = null,
+        public string $framed = 'true',
     ) {}
 }

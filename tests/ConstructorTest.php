@@ -215,7 +215,7 @@ final class ConstructorTest extends TestCase
                 #[\PHPVerify\Ensures('true')]
                 public function __construct(Box $other) { $other->v = 1; }
             }
-            PHP, $unknown, 'only properties of the object a constructor creates can be written'];
+            PHP, $unknown, 'Cannot establish frame condition.'];
 
         yield 'value of another type' => [<<<'PHP'
             final class Typed
@@ -415,11 +415,11 @@ final class ConstructorTest extends TestCase
             }
             PHP, 'read', $unknown, 'Cannot establish operation safety.'];
 
-        yield 'property writes outside constructors are not supported' => [<<<'PHP'
+        yield 'a new object may be written without a modification target' => [<<<'PHP'
             final class Box { public int $v = 3; }
-            #[\PHPVerify\Ensures('true')]
-            function write(): int { $b = new Box(); $b->v = 4; return 1; }
-            PHP, 'write', $unknown, 'only properties of the object a constructor creates can be written'];
+            #[\PHPVerify\Ensures('$result === 4')]
+            function write(): int { $b = new Box(); $b->v = 4; return $b->v; }
+            PHP, 'write', $verified];
 
         yield 'objects created in loops are not supported yet' => [<<<'PHP'
             #[\PHPVerify\Requires('$n >= 0')]

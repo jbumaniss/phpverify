@@ -91,6 +91,43 @@ final readonly class HeapData
     }
 
     /**
+     * Returns this heap as the start of a new frame, against which `old()` evaluates.
+     *
+     * @return self Heap that is its own entry.
+     */
+    public function asEntry(): self
+    {
+        return new self($this->base, $this->next, $this->classes, $this->values, $this->initialized);
+    }
+
+    /**
+     * Returns the heap after an unknown change of one property of an object, where a condition holds.
+     *
+     * The property takes an arbitrary value and may become initialized; nothing else changes, and an initialized
+     * readonly property keeps its value.
+     *
+     * @param PropertyModelData $property Changed property.
+     * @param string $reference SMT term of the object's reference.
+     * @param string $condition Boolean SMT term under which the change happens.
+     * @param string $value SMT term of the new value, of the property's sort.
+     * @param string $initializes Boolean SMT term that an uninitialized property becomes initialized.
+     * @return self Changed heap.
+     */
+    public function withChanged(PropertyModelData $property, string $reference, string $condition, string $value, string $initializes): self
+    {
+        $initialized = $this->isInitialized($property, $reference);
+        $changes = $property->readonly ? SmtBuilder::and($condition, SmtBuilder::not($initialized)) : $condition;
+        $values = $this->values($property);
+        $flags = $this->initialization($property);
+
+        return $this->withSlot(
+            $property,
+            SmtBuilder::apply('ite', $changes, SmtBuilder::apply('store', $values, $reference, $value), $values),
+            SmtBuilder::apply('ite', $changes, SmtBuilder::apply('store', $flags, $reference, SmtBuilder::or($initialized, $initializes)), $flags),
+        );
+    }
+
+    /**
      * Builds the value of a property of an object.
      *
      * @param PropertyModelData $property Property.
@@ -182,7 +219,7 @@ final readonly class HeapData
             $this->classes,
             [...$this->values, $property->slot() => $values],
             [...$this->initialized, $property->slot() => $initialized],
-            $this->entry,
+            $this->entry(),
         );
     }
 
@@ -194,7 +231,7 @@ final readonly class HeapData
      */
     public function withNext(string $next): self
     {
-        return new self($this->base, $next, $this->classes, $this->values, $this->initialized, $this->entry);
+        return new self($this->base, $next, $this->classes, $this->values, $this->initialized, $this->entry());
     }
 
     /**

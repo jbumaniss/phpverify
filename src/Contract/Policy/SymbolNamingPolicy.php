@@ -58,6 +58,16 @@ class SymbolNamingPolicy
     }
 
     /**
+     * Returns the solver constant of an instance method's receiver, which no parameter name can produce.
+     *
+     * @return string Solver constant name.
+     */
+    public function receiverSymbol(): string
+    {
+        return $this->prefix() . 'this';
+    }
+
+    /**
      * Returns the name prefix of the heap's solver constants.
      *
      * @return string Prefix.
@@ -95,6 +105,6 @@ class SymbolNamingPolicy
      */
     public function isValidParameter(string $name): bool
     {
-        return preg_match($this->namePattern(), $name) === 1 && $name !== $this->resultVariable();
+        return preg_match($this->namePattern(), $name) === 1 && $name !== $this->resultVariable() && $name !== 'this';
     }
 }

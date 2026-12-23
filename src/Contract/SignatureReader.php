@@ -105,13 +105,12 @@ class SignatureReader
      *
      * @param Stmt\Function_|Stmt\ClassMethod $function Function declaration.
      * @param IntegerSemanticsInterface $integers Program integer semantics.
-     * @throws UnsupportedException For abstract, by-reference or instance methods, or an unsupported host.
+     * @throws UnsupportedException For abstract or by-reference functions, or an unsupported host.
      */
     protected function assertSupported(Stmt\Function_|Stmt\ClassMethod $function, IntegerSemanticsInterface $integers): void
     {
-        $instanceMethod = $function instanceof Stmt\ClassMethod && !$function->isStatic() && !self::isConstructor($function);
-        if (!$integers->isSupportedByHost() || $function->byRef || $function->stmts === null || $instanceMethod) {
-            throw new UnsupportedException('Only concrete, non-reference functions, static methods and constructors on 64-bit PHP are supported.');
+        if (!$integers->isSupportedByHost() || $function->byRef || $function->stmts === null) {
+            throw new UnsupportedException('Only concrete, non-reference functions and methods on 64-bit PHP are supported.');
         }
     }
 

@@ -12,9 +12,11 @@ final readonly class ContractsData
     /**
      * @param list<string> $requires Precondition expressions in PHP syntax.
      * @param list<string> $ensures Postcondition expressions in PHP syntax.
+     * @param list<FrameTargetData> $modifies Declared modification targets; empty when no existing object may change.
      */
     public function __construct(
         public array $requires,
         public array $ensures,
+        public array $modifies = [],
     ) {}
 }

@@ -221,6 +221,7 @@ final class SideEffectEvaluator
         $instance = $calls instanceof ObjectCallResolverInterface && $state->heap !== null
             ? $calls->instantiateIn($call, $arguments, $state)
             : $calls->instantiate($call, $arguments);
+        $obligations->add(ObligationEnum::FrameCondition, SmtBuilder::and($state->path, $instance->precondition, SmtBuilder::not($instance->framed)));
         $path = $obligations->assumeEstablished(ObligationEnum::CalleePrecondition, $state->path, $instance->precondition);
         $results[] = UpdateValueRule::resultName($call);
         $state = $state
@@ -293,8 +294,9 @@ final class SideEffectEvaluator
     /**
      * Stores a value into a property of an object, as a whole-property assignment.
      *
-     * The write is safe where the receiver is not null and a readonly property is still uninitialized; the heap
-     * services decide which objects the analysed code may write.
+     * The write is safe where the receiver is not null and a readonly property is still uninitialized. The object
+     * must be new or declared by the function's modification targets, and a guarded property keeps its refinement,
+     * so that objects of trusted classes stay well-formed at every step.
      *
      * @param Expr $update Assignment whose assigned expression has been evaluated.
      * @param Expr\PropertyFetch $target Assigned property.
@@ -319,12 +321,12 @@ final class SideEffectEvaluator
         $heap = $state->heap ?? throw new UnsupportedException('Unsupported property write: object state is not available.');
         $property = PropertyFetchRule::property($receiver, $target->name->toString(), $this->compiler);
         $reference = PropertyFetchRule::reference($receiver);
-        $restriction = $this->compiler->heaps()->writeRestriction($property, $reference->term);
-        if ($restriction !== null) {
-            throw new UnsupportedException($restriction);
+        $stored = $value->convertTo($property->type);
+        $obligations->add(ObligationEnum::FrameCondition, SmtBuilder::and($state->path, $reference->safe, SmtBuilder::not($this->compiler->heaps()->allows($reference->term, $property))));
+        if (!$property->externallyMutable) {
+            $obligations->add(ObligationEnum::PropertyRefinement, SmtBuilder::and($state->path, SmtBuilder::not($property->refinement($stored->term))));
         }
 
-        $stored = $value->convertTo($property->type);
         $writable = $property->readonly ? SmtBuilder::not($heap->isInitialized($property, $reference->term)) : SmtBuilder::true();
         $write = $stored->withSafety(SmtBuilder::and($reference->safe, $writable));
         $results[] = UpdateValueRule::resultName($update);

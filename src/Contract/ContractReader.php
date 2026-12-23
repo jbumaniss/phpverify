@@ -11,7 +11,9 @@ use PhpParser\Parser;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Contract\Data\ContractsData;
 use PHPVerify\Contract\Enum\ContractKindEnum;
+use PHPVerify\Contract\Data\FrameTargetData;
 use PHPVerify\Ensures;
+use PHPVerify\Modifies;
 use PHPVerify\Requires;
 
 /**
@@ -53,6 +55,7 @@ class ContractReader
         return $this->contracts(
             $this->expressionsOf($function, ContractKindEnum::Requires),
             $this->expressionsOf($function, ContractKindEnum::Ensures),
+            array_map($this->frameTarget(...), $this->expressionsOf($function, ContractKindEnum::Modifies)),
         );
     }
 
@@ -98,6 +101,7 @@ class ContractReader
         return [
             strtolower(Requires::class) => ContractKindEnum::Requires,
             strtolower(Ensures::class) => ContractKindEnum::Ensures,
+            strtolower(Modifies::class) => ContractKindEnum::Modifies,
         ];
     }
 
@@ -108,7 +112,7 @@ class ContractReader
      */
     protected function argumentNames(): array
     {
-        return ['expression'];
+        return ['expression', 'target'];
     }
 
     /**
@@ -116,14 +120,29 @@ class ContractReader
      *
      * @param list<string> $requires Precondition expressions.
      * @param list<string> $ensures Postcondition expressions.
+     * @param list<FrameTargetData> $modifies Declared modification targets.
      * @return ContractsData Contract set.
      * @throws UnsupportedException When no postcondition exists.
      */
-    private function contracts(array $requires, array $ensures): ContractsData
+    private function contracts(array $requires, array $ensures, array $modifies): ContractsData
     {
         return $ensures === []
             ? throw new UnsupportedException('At least one postcondition is required.')
-            : new ContractsData($requires, $ensures);
+            : new ContractsData($requires, $ensures, $modifies);
+    }
+
+    /**
+     * Parses a modification target: `$name` or `$name->property`.
+     *
+     * @param string $target Target as written in the attribute.
+     * @return FrameTargetData Parsed target.
+     * @throws UnsupportedException For any other form.
+     */
+    protected function frameTarget(string $target): FrameTargetData
+    {
+        return preg_match('/^\$([a-zA-Z_]\w*)(?:->([a-zA-Z_]\w*))?$/D', trim($target), $match) === 1
+            ? new FrameTargetData($match[1], ($match[2] ?? '') === '' ? null : $match[2])
+            : throw new UnsupportedException("Unsupported modification target {$target}: write \$name or \$name->property.");
     }
 
     /**

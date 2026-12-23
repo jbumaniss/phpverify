@@ -84,8 +84,8 @@ class ClassRegistry implements ClassModelsInterface
     }
 
     /**
-     * Lists the constructors a function's verification may rely on: those of the classes its signature names or it
-     * creates, and of the classes their properties hold, so that callers can verify them first.
+     * Lists the constructors a function's verification may rely on: those of the classes its signature names, its
+     * receiver has or it creates, and of the classes their properties hold, so that callers can verify them first.
      *
      * @param Stmt\Function_|Stmt\ClassMethod $function Function declaration.
      * @return list<Stmt\ClassMethod> Constructors of supported classes.
@@ -97,6 +97,8 @@ class ClassRegistry implements ClassModelsInterface
         $names = $finder->findInstanceOf(array_values(array_filter($types)), Name::class);
         $created = array_map(static fn (Node\Expr\New_ $new): Node => $new->class, $finder->findInstanceOf($function->stmts ?? [], Node\Expr\New_::class));
         $pending = array_map(static fn (Name $name): string => $name->toLowerString(), array_filter([...$names, ...$created], static fn (Node $name): bool => $name instanceof Name));
+        $receiver = $function instanceof Stmt\ClassMethod && !$function->isStatic() ? $this->classDeclaring($function) : null;
+        $pending = $receiver === null ? $pending : [...$pending, $receiver];
         $constructors = [];
         $seen = [];
         while ($pending !== []) {
@@ -119,6 +121,47 @@ class ClassRegistry implements ClassModelsInterface
         }
 
         return $constructors;
+    }
+
+    /**
+     * Lists the instance methods a function's calls may invoke: every method of a supported class with the name of
+     * a method call in its body, so that callers can verify them first.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Function declaration.
+     * @return list<Stmt\ClassMethod> Instance methods other than the function itself.
+     */
+    public function methodsCalledBy(Stmt\Function_|Stmt\ClassMethod $function): array
+    {
+        $calls = (new NodeFinder())->findInstanceOf($function->stmts ?? [], Node\Expr\MethodCall::class);
+        $names = array_unique(array_map(static fn (Node\Expr\MethodCall $call): string => $call->name instanceof Node\Identifier ? $call->name->toLowerString() : '', $calls));
+        $methods = [];
+        foreach (array_keys($this->declarations) as $key) {
+            foreach ($names as $name) {
+                $method = $this->supportedModel($key)?->method($name);
+                if ($method !== null && $method !== $function && !$method->isStatic()) {
+                    $methods[] = $method;
+                }
+            }
+        }
+
+        return $methods;
+    }
+
+    /**
+     * Returns the class declaring a method.
+     *
+     * @param Stmt\ClassMethod $method Method declaration.
+     * @return string|null Lower-case fully qualified class name, or null when no indexed class declares it.
+     */
+    private function classDeclaring(Stmt\ClassMethod $method): ?string
+    {
+        foreach ($this->declarations as $key => $class) {
+            if ($class !== null && in_array($method, $class->getMethods(), true)) {
+                return $key;
+            }
+        }
+
+        return null;
     }
 
     /**

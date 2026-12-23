@@ -8,15 +8,21 @@ use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
 use PHPVerify\Analysis\Call\ObjectCallResolverInterface;
+use PHPVerify\Analysis\Compiler\Rule\PropertyFetchRule;
 use PHPVerify\Analysis\Data\CallInstanceData;
 use PHPVerify\Analysis\Data\ExpressionData;
+use PHPVerify\Analysis\Data\FrameData;
+use PHPVerify\Analysis\Data\FrameEntryData;
 use PHPVerify\Analysis\Data\HeapData;
 use PHPVerify\Analysis\Data\PropertyModelData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
+use PHPVerify\Analysis\Heap\FrameResolver;
 use PHPVerify\Analysis\Heap\HeapScope;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
 use PHPVerify\Analysis\Smt\SmtBuilder;
+use PHPVerify\Analysis\Type\ArrayType;
+use PHPVerify\Analysis\Type\NullableType;
 use PHPVerify\Analysis\Type\ObjectType;
 use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Contract\ContractReader;
@@ -59,12 +65,121 @@ final class ContractCallResolver implements ObjectCallResolverInterface
         private readonly \Closure $clauses,
         private readonly HeapScope $heaps,
         private readonly \Closure $constant,
+        private readonly FrameResolver $frames = new FrameResolver(),
     ) {}
 
     /** @inheritDoc */
     public function instantiateIn(Expr $call, array $arguments, SymbolicStateData $state): CallInstanceData
     {
-        return $call instanceof Expr\New_ ? $this->construct($call, $arguments, $state) : $this->instantiate($call, $arguments);
+        return $call instanceof Expr\New_ ? $this->construct($call, $arguments, $state) : $this->invoke($call, $arguments, $state);
+    }
+
+    /**
+     * Calls a verified function or method on object state: the callee may change only its declared targets,
+     * resolved with the identities of the arguments at the call, and objects it creates.
+     *
+     * @param Expr $call Function, static or instance method call.
+     * @param list<ExpressionData> $arguments Evaluated operands: the receiver of an instance method call, then the arguments.
+     * @param SymbolicStateData $state Caller state before the call.
+     * @return CallInstanceData Precondition, result, contract, heap after the call and the caller's permission for its changes.
+     * @throws UnsupportedException For unresolved callees, unverified contracts or mismatched arguments.
+     */
+    private function invoke(Expr $call, array $arguments, SymbolicStateData $state): CallInstanceData
+    {
+        $before = ($state->heap ?? throw new \LogicException('No heap.'))->asEntry();
+        [$callee, $receiver, $arguments] = $call instanceof Expr\MethodCall ? $this->method($call, $arguments) : [$this->callee($call), null, $arguments];
+        $name = $this->scope->result($callee)?->name ?? $callee->name->toString();
+        $signature = $this->signatures->read($callee, $this->integers);
+        $contracts = $this->contracts->read($callee);
+        $scope = $this->parameters($signature, $arguments, $name);
+        $bound = $receiver === null ? $scope : [...$scope, 'this' => PropertyFetchRule::reference($receiver)->withoutSafety()];
+        $requires = $this->heaps->within($before, fn (): ExpressionData => ($this->clauses)($contracts->requires, $bound), $state->path);
+        $frame = $this->frames->resolve($contracts->modifies, $bound, $before->next);
+        [$after, $changed] = $this->observable($frame, $signature) ? $this->effects($frame, $before) : [$before, SmtBuilder::true()];
+        $result = new ExpressionData($signature->returnSort, $this->fresh($signature->returnSort->smtSort()));
+        $ensures = $this->heaps->within($after, fn (): ExpressionData => ($this->clauses)($contracts->ensures, [...$bound, $this->signatures->naming()->resultVariable() => $result]), $state->path);
+        $present = $receiver === null || !$receiver->sort instanceof NullableType ? SmtBuilder::true() : SmtBuilder::not($receiver->sort->nullness($receiver->term));
+
+        return new CallInstanceData(
+            SmtBuilder::and($present, $signature->refinement($scope), $requires->safe, $requires->term),
+            $result,
+            SmtBuilder::and($changed, $this->heaps->valueFacts($result, $after, $this->integers), $signature->returnRefinement($result->term), $ensures->safe, $ensures->term),
+            $after->withEntry($state->heap),
+            SmtBuilder::and(...array_map(fn (FrameEntryData $entry): string => $this->permits($entry), $frame->entries)),
+        );
+    }
+
+    /**
+     * Resolves an instance method call through the receiver's class, which is final, so the call is bound statically.
+     *
+     * @param Expr\MethodCall $call Instance method call.
+     * @param list<ExpressionData> $operands Receiver, then the arguments.
+     * @return array{Stmt\ClassMethod, ExpressionData, list<ExpressionData>} Verified method, receiver and arguments.
+     * @throws UnsupportedException When the receiver is not an object of a supported class or the method is not accessible.
+     */
+    private function method(Expr\MethodCall $call, array $operands): array
+    {
+        $receiver = $operands[0] ?? throw new \LogicException('No receiver.');
+        $type = ObjectType::of($receiver->sort);
+        $name = $call->name instanceof Node\Identifier ? $call->name->toString() : '';
+        $method = $type?->model()->method($name);
+        $callerClass = $this->caller instanceof Stmt\ClassMethod ? $this->scope->declarations()->classOf($this->caller) : null;
+        if ($type === null || $method === null || $method->isStatic() || SignatureReader::isConstructor($method) || !($method->isPublic() || $callerClass === $type->key)) {
+            throw new UnsupportedException("Unsupported call to ->{$name}(): the receiver's class must declare an accessible instance method of that name.");
+        }
+
+        return [$this->verified($method, $type->name() . '::' . $name), $receiver, array_slice($operands, 1)];
+    }
+
+    /**
+     * Tells whether a call can change object state its caller observes: a callee that may change no existing object
+     * and returns no object or array can only create objects nothing reachable refers to.
+     *
+     * @param FrameData $frame Callee frame resolved at the call.
+     * @param SignatureData $signature Callee signature.
+     * @return bool True when the heap after the call must be modelled.
+     */
+    protected function observable(FrameData $frame, SignatureData $signature): bool
+    {
+        $returned = $signature->returnSort instanceof NullableType ? $signature->returnSort->inner : $signature->returnSort;
+
+        return $frame->entries !== [] || ObjectType::of($returned) !== null || $returned instanceof ArrayType;
+    }
+
+    /**
+     * Builds the heap after a call: every declared target may have changed, and the callee may have created objects.
+     *
+     * @param FrameData $frame Callee frame resolved at the call.
+     * @param HeapData $before Heap at the call.
+     * @return array{HeapData, string} Heap after the call, and what every execution guarantees about it.
+     */
+    private function effects(FrameData $frame, HeapData $before): array
+    {
+        $after = $before->withNext($this->fresh('Int'));
+        $facts = [SmtBuilder::apply('>=', $after->next, $before->next)];
+        foreach ($frame->entries as $entry) {
+            foreach ($entry->properties() as $property) {
+                $after = $after->withChanged($property, $entry->reference, $entry->present, $this->fresh($property->type->smtSort()), $this->fresh('Bool'));
+            }
+        }
+        foreach ($frame->entries as $entry) {
+            $facts[] = SmtBuilder::or(SmtBuilder::not($entry->present), $this->heaps->objectFacts(new ExpressionData($entry->type, $entry->reference), $after));
+        }
+
+        return [$after, SmtBuilder::and(...$facts)];
+    }
+
+    /**
+     * Builds the condition that the caller may change what one callee target covers.
+     *
+     * @param FrameEntryData $entry Callee target.
+     * @return string Boolean SMT term.
+     */
+    private function permits(FrameEntryData $entry): string
+    {
+        $covered = $entry->property === null ? [null] : [$entry->property];
+
+        return SmtBuilder::or(SmtBuilder::not($entry->present), ...array_map(fn (?PropertyModelData $property): string => $this->heaps->allows($entry->reference, $property), $covered));
     }
 
     /** @inheritDoc */
@@ -141,7 +256,8 @@ final class ContractCallResolver implements ObjectCallResolverInterface
     }
 
     /**
-     * Creates an object through its verified constructor, which leaves every property initialized and refined.
+     * Creates an object through its verified constructor, which leaves every property initialized and refined and
+     * may change its declared targets like any other call.
      *
      * @param ObjectType $type Type of the object.
      * @param Stmt\ClassMethod $constructor Verified constructor.
@@ -157,9 +273,12 @@ final class ContractCallResolver implements ObjectCallResolverInterface
         $signature = $this->signatures->read($constructor, $this->integers);
         $contracts = $this->contracts->read($constructor);
         $scope = $this->parameters($signature, $arguments, $name);
-        $requires = $this->heaps->within($heap, fn (): ExpressionData => ($this->clauses)($contracts->requires, $scope), $state->path);
-        [$reference, $after, $allocated] = $heap->allocate($type->model(), $this->fresh('Int'));
-        $facts = [$allocated];
+        $before = $heap->asEntry();
+        $requires = $this->heaps->within($before, fn (): ExpressionData => ($this->clauses)($contracts->requires, $scope), $state->path);
+        $frame = $this->frames->resolve($contracts->modifies, $scope, $before->next);
+        [$changed, $effects] = $frame->entries === [] ? [$before, SmtBuilder::true()] : $this->effects($frame, $before);
+        [$reference, $after, $allocated] = $changed->allocate($type->model(), $this->fresh('Int'));
+        $facts = [$effects, $allocated];
         foreach ($type->model()->properties as $property) {
             $value = new ExpressionData($property->type, $this->fresh($property->type->smtSort()));
             $after = $after->withStored($property, $reference, $value->term);
@@ -173,7 +292,8 @@ final class ContractCallResolver implements ObjectCallResolverInterface
             SmtBuilder::and($signature->refinement($scope), $requires->safe, $requires->term),
             $object,
             SmtBuilder::and(...[...$facts, $ensures->safe, $ensures->term]),
-            $after,
+            $after->withEntry($heap),
+            SmtBuilder::and(...array_map(fn (FrameEntryData $entry): string => $this->permits($entry), $frame->entries)),
         );
     }
 

@@ -6,6 +6,7 @@ namespace PHPVerify\Analysis\Heap;
 
 use PHPVerify\Analysis\Data\ClassModelData;
 use PHPVerify\Analysis\Data\ExpressionData;
+use PHPVerify\Analysis\Data\FrameData;
 use PHPVerify\Analysis\Data\HeapData;
 use PHPVerify\Analysis\Data\PropertyModelData;
 use PHPVerify\Analysis\Enum\VisibilityEnum;
@@ -36,6 +37,11 @@ final class HeapScope
 
     private ?ClassTrustInterface $trust = null;
 
+    private ?FrameData $frame = null;
+
+    /** @var array<string, true> */
+    private array $relied = [];
+
     /** @var array<string, string> */
     private array $symbols = [];
 
@@ -62,6 +68,8 @@ final class HeapScope
         $this->classKey = $classKey;
         $this->constructing = null;
         $this->trust = $trust;
+        $this->frame = null;
+        $this->relied = [];
         $this->symbols = [];
         $this->touched = [];
         $this->facts = [];
@@ -150,20 +158,49 @@ final class HeapScope
     }
 
     /**
-     * Explains why the analysed code may not write a property of an object.
+     * Declares what the analysed function may change.
      *
-     * Only the object under construction may be written: writes to existing objects need declared modification
-     * contracts, which the analysis does not support yet.
-     *
-     * @param PropertyModelData $property Written property.
-     * @param string $reference SMT term of the receiver's reference.
-     * @return string|null Reason, or null when the write is allowed.
+     * @param FrameData $frame Resolved modification targets.
      */
-    public function writeRestriction(PropertyModelData $property, string $reference): ?string
+    public function restrict(FrameData $frame): void
     {
-        return $this->constructing !== null && $reference === $this->constructing && $this->classKey === $property->owner
-            ? null
-            : "Unsupported write to {$property->slot()}: only properties of the object a constructor creates can be written.";
+        $this->frame = $frame;
+    }
+
+    /**
+     * Builds the condition that the analysed function may change a property, or every property, of an object.
+     *
+     * Without declared targets, only objects created after entry may change.
+     *
+     * @param string $reference SMT term of the object's reference.
+     * @param PropertyModelData|null $property Changed property; null for every property.
+     * @return string Boolean SMT term.
+     */
+    public function allows(string $reference, ?PropertyModelData $property): string
+    {
+        $entry = $this->entry() ?? throw new \LogicException('No heap.');
+
+        return ($this->frame ?? new FrameData([], $entry->next))->allows($reference, $property);
+    }
+
+    /**
+     * Returns the current path condition, under which facts derived now hold.
+     *
+     * @return string Boolean SMT term.
+     */
+    public function path(): string
+    {
+        return $this->path;
+    }
+
+    /**
+     * Lists the classes whose well-formedness the analysis assumed before their trust was settled.
+     *
+     * @return list<string> Lower-case fully qualified class names.
+     */
+    public function relied(): array
+    {
+        return array_keys($this->relied);
     }
 
     /**
@@ -283,6 +320,7 @@ final class HeapScope
         if ($this->trust === null || !$this->trust->trusts($class)) {
             return SmtBuilder::true();
         }
+        $this->relied[$class->key] = true;
 
         $state = SmtBuilder::and(...array_map(
             static fn (PropertyModelData $property): string => SmtBuilder::and($heap->isInitialized($property, $reference), $property->refinement($heap->read($property, $reference))),
@@ -301,7 +339,7 @@ final class HeapScope
     public function symbols(): array
     {
         $entry = $this->entry();
-        if ($entry === null || $this->touched === []) {
+        if ($entry === null) {
             return $this->symbols;
         }
 
@@ -322,7 +360,7 @@ final class HeapScope
     public function facts(): string
     {
         $entry = $this->entry();
-        if ($entry === null || $this->touched === []) {
+        if ($entry === null) {
             return SmtBuilder::true();
         }
 

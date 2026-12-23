@@ -194,12 +194,12 @@ final class ObjectTest extends TestCase
             function fallback(Point $p): int { return $p->x ?? 0; }
             PHP, 'fallback', $unknown, 'Cannot establish operation safety.'];
 
-        yield 'calls passing objects are not modelled yet' => [<<<'PHP'
+        yield 'calls pass and return references' => [<<<'PHP'
             #[\PHPVerify\Ensures('$result === $p')]
             function identity(Point $p): Point { return $p; }
             #[\PHPVerify\Ensures('$result === $p')]
             function caller(Point $p): Point { return identity($p); }
-            PHP, 'caller', $unknown, 'calls passing or returning objects are not supported'];
+            PHP, 'caller', $verified];
     }
 
     #[DataProvider('unsupportedClasses')]

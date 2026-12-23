@@ -47,6 +47,7 @@ readonly class SourceVerifier
         foreach ($this->calleesFirst($annotated, $scope) as $function) {
             $scope->record($function, $this->functions->verify($function, $scope));
         }
+        $this->functions->settle($scope, $annotated);
 
         return array_map(
             static fn (Stmt\Function_|Stmt\ClassMethod $function): VerificationResult => $scope->result($function) ?? throw new \LogicException('Declaration was not verified.'),
@@ -84,7 +85,8 @@ readonly class SourceVerifier
             }
 
             $visited[spl_object_id($function)] = true;
-            foreach ([...$scope->declarations()->callees($function), ...$scope->classes()->constructorsUsedBy($function)] as $callee) {
+            $callees = [...$scope->declarations()->callees($function), ...$scope->classes()->constructorsUsedBy($function), ...$scope->classes()->methodsCalledBy($function)];
+            foreach ($callees as $callee) {
                 if ($this->functions->hasContract($callee)) {
                     $visit($callee);
                 }

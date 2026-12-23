@@ -21,6 +21,7 @@ use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\ExecutionEngine;
 use PHPVerify\Analysis\Heap\ClassTrustInterface;
+use PHPVerify\Analysis\Heap\FrameResolver;
 use PHPVerify\Analysis\Heap\HeapScope;
 use PHPVerify\Analysis\Semantics\MathematicalIntegerSemantics;
 use PHPVerify\Analysis\Smt\SmtBuilder;
@@ -149,8 +150,9 @@ readonly class FunctionVerifier
     {
         $signatures = $scope === null ? $this->signatures : $this->signatures->withClasses($scope->classes());
         $entry = $this->beginHeap($function, $scope);
-        $signature = $signatures->read($function, $this->engine->integers());
+        $signature = $this->withReceiver($signatures->read($function, $this->engine->integers()), $function, $scope);
         $contracts = $this->contracts->read($function);
+        $this->restrictFrame($contracts, $signature, $entry);
         $precondition = $this->precondition($signature, $contracts, $entry);
         $construction = SignatureReader::isConstructor($function) ? $this->construction($function, $scope, $signature, $entry) : null;
         $calls = $scope === null ? null : $this->callResolver($scope, $function, $signatures);
@@ -180,7 +182,62 @@ readonly class FunctionVerifier
             'the state of supplied objects' => $this->readsSuppliedObjects($signature),
         ]));
 
-        return $this->outcome($function, $this->solver->check($symbols, SmtBuilder::and($precondition, $postconditions)), $abstractions);
+        $outcome = $this->outcome($function, $this->solver->check($symbols, SmtBuilder::and($precondition, $postconditions)), $abstractions);
+        $scope?->rely($function, array_merge(...array_map(static fn (HeapScope $heaps): array => $heaps->relied(), $this->heapScopes())));
+
+        return $outcome;
+    }
+
+    /**
+     * Adds the receiver of an instance method as the variable `this`: an existing object of the method's class.
+     *
+     * @param SignatureData $signature Signature of the declared parameters.
+     * @param Stmt\Function_|Stmt\ClassMethod $function Function declaration.
+     * @param VerificationScope|null $scope Source declarations, or null.
+     * @return SignatureData Signature whose parameters include `this` for instance methods.
+     * @throws UnsupportedException When the method's class is not part of the verified source.
+     */
+    private function withReceiver(SignatureData $signature, Stmt\Function_|Stmt\ClassMethod $function, ?VerificationScope $scope): SignatureData
+    {
+        if (!$function instanceof Stmt\ClassMethod || $function->isStatic() || SignatureReader::isConstructor($function)) {
+            return $signature;
+        }
+
+        $key = $scope?->declarations()->classOf($function) ?? throw new UnsupportedException('Unsupported instance method: its class is not part of a verified source.');
+        $type = $scope->classes()->objectType(new Node\Name\FullyQualified($scope->classes()->model($key)->name));
+        $symbol = $this->signatures->naming()->receiverSymbol();
+
+        return new SignatureData(
+            [...$signature->parameters, 'this' => new ExpressionData($type, $symbol)],
+            [...$signature->symbols, $symbol => $type->smtSort()],
+            [...$signature->domain, $type->domain($symbol, $this->engine->integers())],
+            $signature->returnSort,
+            $signature->declarations,
+            $signature->returnDeclaration,
+        );
+    }
+
+    /**
+     * Declares what the function may change: its modification targets, resolved with entry identities.
+     *
+     * @param ContractsData $contracts Function contracts.
+     * @param SignatureData $signature Signature, including `this` for instance methods.
+     * @param HeapData|null $entry Entry heap, or null where no object state is modelled.
+     * @throws UnsupportedException For targets without object state or naming no object parameter.
+     */
+    private function restrictFrame(ContractsData $contracts, SignatureData $signature, ?HeapData $entry): void
+    {
+        if ($entry === null && $contracts->modifies !== []) {
+            throw new UnsupportedException('Unsupported modification target: object state is not available.');
+        }
+        if ($entry === null) {
+            return;
+        }
+
+        $frame = $this->frameResolver()->resolve($contracts->modifies, $signature->parameters, $entry->next);
+        foreach ($this->heapScopes() as $heaps) {
+            $heaps->restrict($frame);
+        }
     }
 
     /**
@@ -193,7 +250,54 @@ readonly class FunctionVerifier
      */
     protected function callResolver(VerificationScope $scope, Stmt\Function_|Stmt\ClassMethod $function, SignatureReader $signatures): ContractCallResolver
     {
-        return new ContractCallResolver($scope, $function, $signatures, $this->contracts, $this->engine->integers(), $this->clauses(...), $this->contractCompiler->heaps(), $this->constant(...));
+        return new ContractCallResolver($scope, $function, $signatures, $this->contracts, $this->engine->integers(), $this->clauses(...), $this->contractCompiler->heaps(), $this->constant(...), $this->frameResolver());
+    }
+
+    /**
+     * Revokes verified results that assumed objects of a class well-formed whose trust the final results do not
+     * establish, such as a class with a writing method that turned out not verified, until no result changes.
+     *
+     * @param VerificationScope $scope Source declarations and recorded results.
+     * @param list<Stmt\Function_|Stmt\ClassMethod> $declarations Verified declarations.
+     */
+    public function settle(VerificationScope $scope, array $declarations): void
+    {
+        do {
+            $trust = $this->classTrust($scope);
+            $trust = $trust instanceof ScopeClassTrust ? $trust->settled() : $trust;
+            $revoked = array_filter($declarations, fn (Stmt\Function_|Stmt\ClassMethod $function): bool => $this->revoke($scope, $trust, $function));
+        } while ($revoked !== []);
+    }
+
+    /**
+     * Revokes one verified result whose assumed well-formedness is not established.
+     *
+     * @param VerificationScope $scope Source declarations and recorded results.
+     * @param ClassTrustInterface $trust Settled trust policy.
+     * @param Stmt\Function_|Stmt\ClassMethod $function Verified declaration.
+     * @return bool True when the result was revoked.
+     */
+    private function revoke(VerificationScope $scope, ClassTrustInterface $trust, Stmt\Function_|Stmt\ClassMethod $function): bool
+    {
+        $distrusted = array_values(array_filter($scope->reliance($function), static fn (string $key): bool => !$trust->trusts($scope->classes()->model($key))));
+        if ($distrusted === [] || $scope->result($function)?->status !== VerificationStatus::Verified) {
+            return false;
+        }
+
+        $class = $scope->classes()->model($distrusted[0])->name;
+        $scope->record($function, $this->result($function, VerificationStatus::Unknown, "Relies on objects of {$class} being well-formed, which its verified methods do not establish."));
+
+        return true;
+    }
+
+    /**
+     * Creates the resolver turning declared modification targets into object identities.
+     *
+     * @return FrameResolver Resolver shared by verified functions and their call sites.
+     */
+    protected function frameResolver(): FrameResolver
+    {
+        return new FrameResolver();
     }
 
     /**

@@ -16,6 +16,9 @@ final class VerificationScope
     /** @var array<int, VerificationResult> */
     private array $results = [];
 
+    /** @var array<int, list<string>> */
+    private array $reliance = [];
+
     /**
      * @param DeclarationRegistry $declarations Declarations calls are resolved against.
      * @param ClassRegistry $classes Classes whose objects the source's functions may use.
@@ -51,6 +54,28 @@ final class VerificationScope
     public function result(Stmt\Function_|Stmt\ClassMethod $function): ?VerificationResult
     {
         return $this->results[spl_object_id($function)] ?? null;
+    }
+
+    /**
+     * Records the classes whose objects a declaration's verification assumed well-formed.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Verified declaration.
+     * @param list<string> $classes Lower-case fully qualified class names.
+     */
+    public function rely(Stmt\Function_|Stmt\ClassMethod $function, array $classes): void
+    {
+        $this->reliance[spl_object_id($function)] = array_values(array_unique($classes));
+    }
+
+    /**
+     * Lists the classes whose objects a declaration's verification assumed well-formed.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Verified declaration.
+     * @return list<string> Lower-case fully qualified class names.
+     */
+    public function reliance(Stmt\Function_|Stmt\ClassMethod $function): array
+    {
+        return $this->reliance[spl_object_id($function)] ?? [];
     }
 
     /**
