@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-23
+
+Third experimental release: modular verification of function calls through contracts and integer built-in functions. The verification engine is not yet independently validated and must not be relied on as the only evidence of correctness in production.
+
 ### Added
 
 - Calls of annotated functions and static methods declared in the same source, verified modularly through the callee's contract. The callee's preconditions, with the arguments substituted, must hold at the call (new obligation `ObligationEnum::CalleePrecondition`, reported as `Cannot establish callee precondition.`), and the result is a fresh value of the callee's return type constrained only by its postconditions. A callee contract is used only when the callee itself is verified in the same run. Calls are supported in assignments, conditions, return values, nested calls and as statements; arguments are evaluated left to right and may contain updates.
@@ -87,6 +91,7 @@ First experimental release. The verification engine is not yet independently val
 - A verified result covers only the specified contracts, typed inputs and supported model.
 - Public API and extension contracts may still change in 0.x minor releases; changes are documented here with migration notes.
 
-[Unreleased]: https://github.com/jbumaniss/phpverify/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/jbumaniss/phpverify/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/jbumaniss/phpverify/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/jbumaniss/phpverify/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/jbumaniss/phpverify/releases/tag/v0.1.0
