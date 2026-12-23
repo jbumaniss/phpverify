@@ -81,6 +81,11 @@ final class PhpExecutionComparisonTest extends TestCase
         yield 'min of the integer extremes' => ['return min($a, $b);', self::MAX, self::MIN, 'int', $verified];
         yield 'max of three values' => ['return max($a, $b, 0);', -3, -4, 'int', $verified];
         yield 'min of four values' => ['return min($b, $a, 2, $a - 1);', 3, 9, 'int', $verified];
+        yield 'max of repeated values' => ['return max($a, $b, $a, $b, $a);', -2, 7, 'int', $verified];
+        yield 'min of repeated values' => ['return min($b, $a, $b, $a, $b);', -2, 7, 'int', $verified];
+        yield 'nested min and max' => ['return min(max($a, $b), $a - 1, max($b, 0));', 4, -6, 'int', $verified];
+        yield 'max of the integer extremes and zero' => ['return max($b, 0, $a);', self::MIN, self::MAX, 'int', $verified];
+        yield 'min of the integer extremes and zero' => ['return min($a, 0, $b);', self::MAX, self::MIN, 'int', $verified];
 
         yield 'increment below the maximum' => ['$a++; return $a;', self::MAX - 1, 0, 'int', $verified];
         yield 'increment at the maximum' => ['$a++; return $a;', self::MAX, 0, 'float', $unknown];

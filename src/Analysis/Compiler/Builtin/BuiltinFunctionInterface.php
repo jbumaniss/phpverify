@@ -31,7 +31,10 @@ interface BuiltinFunctionInterface
     /**
      * Builds the call's value from its compiled arguments, keeping every argument's safety condition.
      *
-     * @param list<ExpressionData> $arguments Compiled arguments in evaluation order; their count is accepted.
+     * The arguments together fit in the size limit; bind an argument used more than once with SmtBuilder::let()
+     * rather than repeating its term, so the result stays proportional to them.
+     *
+     * @param list<ExpressionData> $arguments Compiled arguments in evaluation order; their count is accepted and their combined size is within the limit.
      * @param ExpressionCompiler $compiler Compiler providing the integer semantics.
      * @return ExpressionData Result with the condition under which PHP returns it without error or type change.
      * @throws UnsupportedException When an argument has an unsupported sort.

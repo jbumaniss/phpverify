@@ -51,22 +51,19 @@ class BuiltinFunctionRule implements ExpressionRuleInterface, EvaluationOrderInt
     }
 
     /**
-     * Compiles the arguments in order and applies the function's semantics.
+     * Compiles the arguments in order, within the size limit together, and applies the function's semantics.
      *
      * @param Expr $node Call accepted by supports().
      * @param array<string, ExpressionData> $variables Variable scope for the arguments.
      * @param ExpressionCompiler $compiler Compiler for the arguments and integer semantics.
      * @return ExpressionData Call result.
-     * @throws UnsupportedException When the call is not a supported built-in call.
+     * @throws UnsupportedException When the call is not a supported built-in call or its arguments together exceed the size limit.
      */
     public function compile(Expr $node, array $variables, ExpressionCompiler $compiler): ExpressionData
     {
         $function = $this->function($node) ?? throw new UnsupportedException('Unsupported expression: ' . $node->getType());
 
-        return $function->compile(
-            array_map(static fn (Expr $argument): ExpressionData => $compiler->compile($argument, $variables), CallResultRule::arguments($node)),
-            $compiler,
-        );
+        return $function->compile($compiler->compileOperands(CallResultRule::arguments($node), $variables), $compiler);
     }
 
     /**

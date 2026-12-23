@@ -92,9 +92,31 @@ class ExpressionCompiler
     {
         $expression = $this->ruleFor($node)->compile($node, $variables, $this);
 
-        return $this->limits->allowsExpression($expression)
-            ? $expression
-            : throw new UnsupportedException('Symbolic expression size limit exceeded.');
+        return $this->limits->allowsExpression($expression) ? $expression : throw self::sizeLimitExceeded();
+    }
+
+    /**
+     * Compiles the operands of one node in order, stopping as soon as they together exceed the size limit.
+     *
+     * Rules whose result contains every operand, such as calls with many arguments, use it so that the limit
+     * is enforced before they build a term from the operands.
+     *
+     * @param list<Expr> $operands Operand nodes in evaluation order.
+     * @param array<string, ExpressionData> $variables Symbolic value of each initialized variable.
+     * @return list<ExpressionData> Compiled operands.
+     * @throws UnsupportedException When an operand is unsupported or the operands together exceed the size limit.
+     */
+    public function compileOperands(array $operands, array $variables): array
+    {
+        $compiled = [];
+        foreach ($operands as $operand) {
+            $compiled[] = $this->compile($operand, $variables);
+            if (!$this->limits->allowsExpressions($compiled)) {
+                throw self::sizeLimitExceeded();
+            }
+        }
+
+        return $compiled;
     }
 
     /**
@@ -166,15 +188,23 @@ class ExpressionCompiler
     /**
      * Tells whether a node is a call that its evaluation must apply through a call resolver.
      *
-     * A call is such an effect when CallResultRule is the first rule supporting it; calls claimed by an
-     * earlier rule, such as built-in functions, are ordinary expressions.
+     * Every call form (function, method and static calls, object creation and first-class callables) is such
+     * an effect unless a rule other than CallResultRule compiles it as a pure expression, as BuiltinFunctionRule
+     * does for built-in functions. This holds whether or not CallResultRule is installed, so a rule that skips
+     * an operand can never discard a call.
      *
      * @param Expr $node PHP expression node.
-     * @return bool True for calls compiled from a bound result.
+     * @return bool True for calls that are not pure expressions of the installed rules.
      */
     public function isCall(Expr $node): bool
     {
-        return CallResultRule::isCall($node) && $this->findRule($node) instanceof CallResultRule;
+        if (!$node instanceof Expr\CallLike) {
+            return false;
+        }
+
+        $rule = $this->findRule($node);
+
+        return $rule === null || $rule instanceof CallResultRule;
     }
 
     /**
@@ -288,6 +318,16 @@ class ExpressionCompiler
     public function ruleFor(Expr $node): ExpressionRuleInterface
     {
         return $this->findRule($node) ?? throw new UnsupportedException('Unsupported expression: ' . $node->getType());
+    }
+
+    /**
+     * Creates the error reported when a compiled expression exceeds the size limit.
+     *
+     * @return UnsupportedException Size limit error.
+     */
+    private static function sizeLimitExceeded(): UnsupportedException
+    {
+        return new UnsupportedException('Symbolic expression size limit exceeded.');
     }
 
     /**
