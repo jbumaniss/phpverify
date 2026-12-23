@@ -1,0 +1,258 @@
+<?php
+
+declare(strict_types=1);
+
+namespace PHPVerify\Contract;
+
+use PhpParser\Node;
+use PhpParser\Node\Name;
+use PhpParser\Node\Stmt;
+use PHPVerify\Analysis\Data\ClassModelData;
+use PHPVerify\Analysis\Data\PropertyModelData;
+use PHPVerify\Analysis\Enum\VisibilityEnum;
+use PHPVerify\Analysis\Exception\UnsupportedException;
+use PHPVerify\Analysis\Type\ClassModelsInterface;
+use PHPVerify\Analysis\Type\ObjectType;
+use PHPVerify\Contract\PhpDoc\PhpDocReader;
+
+/**
+ * The classes declared in one analysed source, and the models of those whose objects can be verified.
+ *
+ * Only final classes are modelled: a subclass the analysis never sees could otherwise override methods, add
+ * property hooks or a destructor. Calls on their objects bind statically, so no closed-world assumption is made.
+ */
+class ClassRegistry implements ClassModelsInterface
+{
+    /** @var array<string, Stmt\Class_|null> */
+    private array $declarations = [];
+
+    /** @var array<string, int> */
+    private array $ids = [];
+
+    /** @var array<string, ClassModelData|UnsupportedException> */
+    private array $models = [];
+
+    private readonly TypeMapper $types;
+
+    /**
+     * @param list<Node> $nodes Name-resolved top-level nodes of the source.
+     * @param TypeMapper $types Maps declared property types; object types resolve against this registry.
+     * @param PhpDocReader $documentation Reads `@var` types refining array properties.
+     */
+    public function __construct(array $nodes, TypeMapper $types = new TypeMapper(), private readonly PhpDocReader $documentation = new PhpDocReader())
+    {
+        $this->types = $types->withClasses($this);
+        foreach ($nodes as $node) {
+            $this->index($node);
+        }
+    }
+
+    /**
+     * Tells whether the source declares any class, so that analyses need a heap.
+     *
+     * @return bool True when some class is declared.
+     */
+    public function hasClasses(): bool
+    {
+        return $this->declarations !== [];
+    }
+
+    /** @inheritDoc */
+    public function model(string $key): ClassModelData
+    {
+        $model = $this->models[$key] ??= $this->build($key);
+
+        return $model instanceof UnsupportedException ? throw $model : $model;
+    }
+
+    /** @inheritDoc */
+    public function objectType(Name $name): ObjectType
+    {
+        $key = $name->toLowerString();
+        $declaration = $this->declarations[$key] ?? null;
+        $reason = match (true) {
+            $name->isSpecialClassName() => "the relative class name {$name->toString()} is not supported",
+            !array_key_exists($key, $this->declarations) => 'only final classes declared in the analysed source are supported',
+            $declaration === null => 'the class is declared more than once',
+            default => $this->unsupportedDeclaration($declaration),
+        };
+
+        return $reason === null && $declaration !== null
+            ? new ObjectType($key, $this->className($declaration), $this)
+            : throw new UnsupportedException("Unsupported class type {$name->toString()}: {$reason}.");
+    }
+
+    /**
+     * Explains why objects of a class declaration cannot be modelled, judging the declaration alone.
+     *
+     * Override to admit or reject further class features.
+     *
+     * @param Stmt\Class_ $declaration Class declaration.
+     * @return string|null Reason, or null when the declaration is supported.
+     */
+    protected function unsupportedDeclaration(Stmt\Class_ $declaration): ?string
+    {
+        $magic = array_values(array_filter(
+            $declaration->getMethods(),
+            fn (Stmt\ClassMethod $method): bool => str_starts_with($method->name->toString(), '__') && !in_array($method->name->toLowerString(), $this->supportedMagicMethods(), true),
+        ));
+        $hooked = array_filter($declaration->getProperties(), static fn (Stmt\Property $property): bool => $property->hooks !== []);
+
+        return match (true) {
+            !$declaration->isFinal() || $declaration->isAbstract() => 'only final classes are supported, since unseen subclasses could change their behaviour',
+            $declaration->extends !== null => 'class inheritance is not supported',
+            $declaration->getTraitUses() !== [] => 'traits are not supported',
+            $magic !== [] => "magic method {$magic[0]->name->toString()} is not supported",
+            $hooked !== [] => 'property hooks are not supported',
+            default => null,
+        };
+    }
+
+    /**
+     * Lists the magic methods whose semantics the analysis models.
+     *
+     * @return list<string> Lower-case method names.
+     */
+    protected function supportedMagicMethods(): array
+    {
+        return ['__construct'];
+    }
+
+    /**
+     * Builds the model of a declared class.
+     *
+     * @param string $key Lower-case fully qualified class name.
+     * @return ClassModelData|UnsupportedException Model, or why its objects cannot be modelled.
+     */
+    private function build(string $key): ClassModelData|UnsupportedException
+    {
+        try {
+            $declaration = $this->declarations[$key] ?? null;
+            $type = $this->objectType(new Name\FullyQualified($declaration?->namespacedName?->toString() ?? $key));
+            $methods = [];
+            foreach ($declaration?->getMethods() ?? [] as $method) {
+                $methods[$method->name->toLowerString()] = $method;
+            }
+
+            return new ClassModelData($key, $type->className, $this->ids[$key], $declaration ?? throw new \LogicException('Missing declaration.'), $this->properties($key, $declaration), $methods);
+        } catch (UnsupportedException $exception) {
+            return $exception;
+        }
+    }
+
+    /**
+     * Collects the instance properties of a class, including promoted constructor parameters.
+     *
+     * Static properties are not object state and are not modelled.
+     *
+     * @param string $key Lower-case fully qualified class name.
+     * @param Stmt\Class_ $declaration Class declaration.
+     * @return array<string, PropertyModelData> Properties by name.
+     * @throws UnsupportedException For untyped, hooked or unsupported property types.
+     */
+    private function properties(string $key, Stmt\Class_ $declaration): array
+    {
+        $properties = [];
+        foreach ($declaration->getProperties() as $group) {
+            foreach ($group->isStatic() ? [] : $group->props as $item) {
+                $properties[$item->name->toString()] = $this->property($key, $declaration, $item->name->toString(), $group->type, $group->getDocComment()?->getText(), $this->visibility($group), $group->isReadonly(), $group->isPrivateSet() || $group->isProtectedSet(), $item->default, false);
+            }
+        }
+        foreach ($declaration->getMethod('__construct')?->params ?? [] as $parameter) {
+            if ($parameter->isPromoted() && $parameter->var instanceof Node\Expr\Variable && is_string($parameter->var->name)) {
+                $properties[$parameter->var->name] = $this->property($key, $declaration, $parameter->var->name, $parameter->type, $parameter->getDocComment()?->getText(), $this->visibility($parameter), $parameter->isReadonly(), $parameter->isPrivateSet() || $parameter->isProtectedSet(), null, true);
+            }
+        }
+
+        return $properties;
+    }
+
+    /**
+     * Builds the model of one property.
+     *
+     * @param string $key Lower-case fully qualified name of the declaring class.
+     * @param Stmt\Class_ $declaration Declaring class.
+     * @param string $name Property name.
+     * @param Node|null $type Declared type.
+     * @param string|null $doc Doc comment refining the type.
+     * @param VisibilityEnum $visibility Declared visibility.
+     * @param bool $readonly Whether the property itself is declared readonly.
+     * @param bool $restrictedSet Whether an asymmetric visibility restricts writes to the class.
+     * @param Node\Expr|null $default Default value.
+     * @param bool $promoted Whether a constructor parameter declares it.
+     * @return PropertyModelData Property model.
+     * @throws UnsupportedException For untyped properties or unsupported types.
+     */
+    private function property(string $key, Stmt\Class_ $declaration, string $name, ?Node $type, ?string $doc, VisibilityEnum $visibility, bool $readonly, bool $restrictedSet, ?Node\Expr $default, bool $promoted): PropertyModelData
+    {
+        $readonly = $readonly || $declaration->isReadonly();
+        $declared = $type === null
+            ? throw new UnsupportedException("Unsupported untyped property {$this->className($declaration)}::\${$name}.")
+            : $this->types->declared($type, $this->documentation->variables($doc)[$name] ?? $this->documentation->varType($doc));
+
+        return new PropertyModelData(
+            $name,
+            $key,
+            $this->ids[$key],
+            $declared->type,
+            $declared->refinements,
+            $visibility,
+            $readonly,
+            $default,
+            $promoted,
+            $visibility === VisibilityEnum::Public && !$readonly && !$restrictedSet,
+        );
+    }
+
+    /**
+     * Returns the declared visibility of a property or promoted parameter.
+     *
+     * @param Stmt\Property|Node\Param $declaration Declaration.
+     * @return VisibilityEnum Visibility; public when none is written.
+     */
+    private function visibility(Stmt\Property|Node\Param $declaration): VisibilityEnum
+    {
+        return match (true) {
+            $declaration->isPrivate() => VisibilityEnum::Private,
+            $declaration->isProtected() => VisibilityEnum::Protected,
+            default => VisibilityEnum::Public,
+        };
+    }
+
+    /**
+     * Returns the fully qualified name of a class as declared.
+     *
+     * @param Stmt\Class_ $declaration Class declaration.
+     * @return string Name.
+     */
+    private function className(Stmt\Class_ $declaration): string
+    {
+        return $declaration->namespacedName?->toString() ?? $declaration->name?->toString() ?? 'class@anonymous';
+    }
+
+    /**
+     * Indexes the classes declared at top level or in namespaces; a name declared twice is ambiguous.
+     *
+     * @param Node $node Top-level node.
+     */
+    private function index(Node $node): void
+    {
+        match (true) {
+            $node instanceof Stmt\Namespace_ => array_map($this->index(...), $node->stmts),
+            $node instanceof Stmt\Class_ && $node->namespacedName !== null => $this->add($node->namespacedName->toLowerString(), $node),
+            default => null,
+        };
+    }
+
+    /**
+     * Records a class declaration.
+     *
+     * @param string $key Lower-case fully qualified class name.
+     * @param Stmt\Class_ $declaration Class declaration.
+     */
+    private function add(string $key, Stmt\Class_ $declaration): void
+    {
+        $this->declarations[$key] = array_key_exists($key, $this->declarations) ? null : $declaration;
+        $this->ids[$key] ??= count($this->ids) + 1;
+    }
+}

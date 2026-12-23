@@ -14,6 +14,7 @@ use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\Loop\LoopContext;
+use PHPVerify\Analysis\Heap\HeapScope;
 use PHPVerify\Analysis\Policy\AnalysisLimitsPolicy;
 
 /**
@@ -97,4 +98,11 @@ interface ExecutionContextInterface
      * @return AnalysisLimitsPolicy Limits for this body.
      */
     public function limits(): AnalysisLimitsPolicy;
+
+    /**
+     * Returns the heap services of this body, through which annotations compiled outside the program compiler read object state.
+     *
+     * @return HeapScope Shared heap services.
+     */
+    public function heaps(): HeapScope;
 }

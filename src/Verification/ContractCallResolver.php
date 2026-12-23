@@ -13,8 +13,10 @@ use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
 use PHPVerify\Analysis\Smt\SmtBuilder;
+use PHPVerify\Analysis\Type\ObjectType;
 use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Contract\ContractReader;
+use PHPVerify\Contract\Data\SignatureData;
 use PHPVerify\Contract\SignatureReader;
 use PHPVerify\VerificationStatus;
 
@@ -54,6 +56,7 @@ final class ContractCallResolver implements CallResolverInterface
         $signature = $this->signatures->read($callee, $this->integers);
         $contracts = $this->contracts->read($callee);
         $name = $this->scope->result($callee)?->name ?? $callee->name->toString();
+        $this->assertNoObjects($signature, $name);
         if (count($arguments) !== count($signature->parameters)) {
             $expected = count($signature->parameters);
             throw new UnsupportedException("Call to {$name}() must pass exactly {$expected} " . ($expected === 1 ? 'argument.' : 'arguments.'));
@@ -93,6 +96,23 @@ final class ContractCallResolver implements CallResolverInterface
             return $argument->convertTo($type);
         } catch (UnsupportedException) {
             throw new UnsupportedException("Call to {$callee}() passes a value of another type to \${$parameter}.");
+        }
+    }
+
+    /**
+     * Rejects callees that receive or return object references, whose effects on object state calls do not model yet.
+     *
+     * @param SignatureData $signature Callee signature.
+     * @param string $name Callee name for the message.
+     * @throws UnsupportedException When a parameter or the result is an object reference.
+     */
+    protected function assertNoObjects(SignatureData $signature, string $name): void
+    {
+        $types = [$signature->returnSort, ...array_map(static fn (ExpressionData $parameter): TypeInterface => $parameter->sort, array_values($signature->parameters))];
+        foreach ($types as $type) {
+            if (ObjectType::of($type) !== null) {
+                throw new UnsupportedException("Unsupported call to {$name}(): calls passing or returning objects are not supported.");
+            }
         }
     }
 

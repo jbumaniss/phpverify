@@ -10,6 +10,7 @@ use PHPVerify\Analysis\Compiler\Builtin\BuiltinFunctionRegistry;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Data\ExecutionResultData;
 use PHPVerify\Analysis\Data\ExpressionData;
+use PHPVerify\Analysis\Data\HeapData;
 use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\Handler\AssignmentHandler;
@@ -22,6 +23,7 @@ use PHPVerify\Analysis\Execution\Handler\NopHandler;
 use PHPVerify\Analysis\Execution\Handler\ReturnHandler;
 use PHPVerify\Analysis\Execution\Handler\UnsetHandler;
 use PHPVerify\Analysis\Execution\Handler\WhileHandler;
+use PHPVerify\Analysis\Heap\HeapScope;
 use PHPVerify\Analysis\Loop\LoopContractResolverInterface;
 use PHPVerify\Analysis\Policy\AnalysisLimitsPolicy;
 use PHPVerify\Analysis\Policy\FunctionCallPolicy;
@@ -98,13 +100,24 @@ class ExecutionEngine
      * @param TypeInterface $returnSort Required type of returned values.
      * @param CallResolverInterface|null $calls Contracts of callees; null makes calls of functions and static methods unsupported.
      * @param LoopContractResolverInterface|null $loops Loop invariants and measures; null makes loops unsupported.
+     * @param HeapData|null $heap Object state at entry; null where no object state is modelled.
      * @return ExecutionResultData Returns and obligations of the body.
      * @throws UnsupportedException When the body leaves the supported subset or limits.
      */
-    public function analyse(array $statements, array $parameters, TypeInterface $returnSort, ?CallResolverInterface $calls = null, ?LoopContractResolverInterface $loops = null): ExecutionResultData
+    public function analyse(array $statements, array $parameters, TypeInterface $returnSort, ?CallResolverInterface $calls = null, ?LoopContractResolverInterface $loops = null, ?HeapData $heap = null): ExecutionResultData
     {
-        return (new ControlFlowExecutor($this->compiler, $this->handlers, $this->limits(), $parameters, $returnSort, $calls, $loops))
+        return (new ControlFlowExecutor($this->compiler, $this->handlers, $this->limits(), $parameters, $returnSort, $calls, $loops, $heap))
             ->analyse($statements);
+    }
+
+    /**
+     * Returns the heap services of the program compiler, shared with the default contract compiler.
+     *
+     * @return HeapScope Heap services of the current analysis.
+     */
+    public function heaps(): HeapScope
+    {
+        return $this->compiler->heaps();
     }
 
     /**

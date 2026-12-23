@@ -12,12 +12,14 @@ use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Data\EvaluationData;
 use PHPVerify\Analysis\Data\ExecutionResultData;
 use PHPVerify\Analysis\Data\ExpressionData;
+use PHPVerify\Analysis\Data\HeapData;
 use PHPVerify\Analysis\Data\ReturnPointData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Enum\ObligationEnum;
 use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\Loop\LoopContext;
+use PHPVerify\Analysis\Heap\HeapScope;
 use PHPVerify\Analysis\Loop\LoopContractResolverInterface;
 use PHPVerify\Analysis\Policy\AnalysisLimitsPolicy;
 
@@ -48,6 +50,7 @@ final class ControlFlowExecutor implements ExecutionContextInterface
      * @param TypeInterface $returnSort Required type of returned values.
      * @param CallResolverInterface|null $calls Contracts of callees; null makes calls that need one unsupported.
      * @param LoopContractResolverInterface|null $loops Loop invariants and measures; null makes loops unsupported.
+     * @param HeapData|null $heap Object state at entry; null where no object state is modelled.
      */
     public function __construct(
         private readonly ExpressionCompiler $compiler,
@@ -57,6 +60,7 @@ final class ControlFlowExecutor implements ExecutionContextInterface
         private readonly TypeInterface $returnSort,
         ?CallResolverInterface $calls = null,
         ?LoopContractResolverInterface $loops = null,
+        private readonly ?HeapData $heap = null,
     ) {
         $this->obligations = new ProofObligationCollector();
         $this->budget = new ExplorationBudget($limits->maxSteps());
@@ -73,7 +77,7 @@ final class ControlFlowExecutor implements ExecutionContextInterface
      */
     public function analyse(array $statements): ExecutionResultData
     {
-        foreach ($this->walk($statements, [SymbolicStateData::entry($this->parameters)]) as $state) {
+        foreach ($this->walk($statements, [SymbolicStateData::entry($this->parameters, $this->heap)]) as $state) {
             $this->obligations->add(ObligationEnum::ReturnCoverage, $state->path);
         }
 
@@ -141,6 +145,12 @@ final class ControlFlowExecutor implements ExecutionContextInterface
     public function limits(): AnalysisLimitsPolicy
     {
         return $this->limits;
+    }
+
+    /** @inheritDoc */
+    public function heaps(): HeapScope
+    {
+        return $this->compiler->heaps();
     }
 
     /**

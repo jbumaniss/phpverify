@@ -12,13 +12,17 @@ use PHPVerify\Analysis\Compiler\ContractExpressionCompiler;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Data\ExecutionResultData;
 use PHPVerify\Analysis\Data\ExpressionData;
+use PHPVerify\Analysis\Data\HeapData;
 use PHPVerify\Analysis\Data\ReturnPointData;
 use PHPVerify\Analysis\Enum\ObligationEnum;
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\ExecutionEngine;
+use PHPVerify\Analysis\Heap\HeapScope;
 use PHPVerify\Analysis\Semantics\MathematicalIntegerSemantics;
 use PHPVerify\Analysis\Smt\SmtBuilder;
+use PHPVerify\Analysis\Type\ObjectType;
+use PHPVerify\Contract\ClassRegistry;
 use PHPVerify\Contract\ContractReader;
 use PHPVerify\Contract\LoopContractReader;
 use PHPVerify\Contract\Data\ContractsData;
@@ -72,6 +76,7 @@ readonly class FunctionVerifier
             limits: $this->engine->limits(),
             functions: $this->engine->functions(),
             builtins: $this->engine->builtins(),
+            heaps: $this->engine->heaps(),
         );
         $this->obligations = $obligations ?? new ObligationChecker($solver);
     }
@@ -95,7 +100,18 @@ readonly class FunctionVerifier
      */
     public function scope(array $nodes): VerificationScope
     {
-        return new VerificationScope(new DeclarationRegistry($nodes, $this->engine->functions()));
+        return new VerificationScope(new DeclarationRegistry($nodes, $this->engine->functions()), $this->classes($nodes));
+    }
+
+    /**
+     * Creates the registry of the classes one source declares; override to admit or reject class features.
+     *
+     * @param list<Node> $nodes Name-resolved top-level nodes of the source.
+     * @return ClassRegistry Registry mapping property types with the signature reader's type mapper.
+     */
+    protected function classes(array $nodes): ClassRegistry
+    {
+        return new ClassRegistry($nodes, $this->signatures->types());
     }
 
     /**
@@ -126,16 +142,19 @@ readonly class FunctionVerifier
      */
     protected function verifySupported(Stmt\Function_|Stmt\ClassMethod $function, ?VerificationScope $scope = null): VerificationResult
     {
-        $signature = $this->signatures->read($function, $this->engine->integers());
+        $signatures = $scope === null ? $this->signatures : $this->signatures->withClasses($scope->classes());
+        $entry = $this->beginHeap($function, $scope);
+        $signature = $signatures->read($function, $this->engine->integers());
         $contracts = $this->contracts->read($function);
-        $precondition = $this->precondition($signature, $contracts);
-        $calls = $scope === null ? null : $this->callResolver($scope, $function);
+        $precondition = $this->precondition($signature, $contracts, $entry);
+        $calls = $scope === null ? null : $this->callResolver($scope, $function, $signatures);
         $loops = $this->loopResolver();
-        $execution = $this->engine->analyse($function->stmts ?? [], $signature->parameters, $signature->returnSort, $calls, $loops);
+        $execution = $this->engine->analyse($function->stmts ?? [], $signature->parameters, $signature->returnSort, $calls, $loops, $entry);
         $ensured = $this->ensured($signature, $contracts, $execution);
         $this->recordContractDefinedness($execution, $ensured);
         $callResults = $calls?->symbols() ?? [];
-        $symbols = [...$signature->symbols, ...$callResults, ...$loops->symbols()];
+        $symbols = [...$signature->symbols, ...$this->heapSymbols(), ...$callResults, ...$loops->symbols()];
+        $precondition = SmtBuilder::and($precondition, $this->heapFacts());
         $violation = $this->obligations->firstViolation($symbols, $precondition, $execution->obligations);
 
         if ($violation !== null) {
@@ -154,11 +173,83 @@ readonly class FunctionVerifier
      *
      * @param VerificationScope $scope Source declarations and verified callees.
      * @param Stmt\Function_|Stmt\ClassMethod $function Function whose body is analysed.
+     * @param SignatureReader $signatures Signature reader resolving the source's class types.
      * @return ContractCallResolver Resolver sharing this verifier's readers, semantics and contract compiler.
      */
-    protected function callResolver(VerificationScope $scope, Stmt\Function_|Stmt\ClassMethod $function): ContractCallResolver
+    protected function callResolver(VerificationScope $scope, Stmt\Function_|Stmt\ClassMethod $function, SignatureReader $signatures): ContractCallResolver
     {
-        return new ContractCallResolver($scope, $function, $this->signatures, $this->contracts, $this->engine->integers(), $this->clauses(...));
+        return new ContractCallResolver($scope, $function, $signatures, $this->contracts, $this->engine->integers(), $this->clauses(...));
+    }
+
+    /**
+     * Starts the heap services of one analysis and returns the heap at entry.
+     *
+     * A heap is modelled only where the source declares classes, so functions of sources without classes keep
+     * their solver constants.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Function whose body is analysed.
+     * @param VerificationScope|null $scope Source declarations, or null.
+     * @return HeapData|null Entry heap, or null where no object state is modelled.
+     */
+    private function beginHeap(Stmt\Function_|Stmt\ClassMethod $function, ?VerificationScope $scope): ?HeapData
+    {
+        $base = $scope?->classes()->hasClasses() === true ? $this->signatures->naming()->heapPrefix() : null;
+        $class = $function instanceof Stmt\ClassMethod ? $scope?->declarations()->classOf($function) : null;
+        foreach ($this->heapScopes() as $heaps) {
+            $heaps->begin($base, $class);
+        }
+
+        return $this->engine->heaps()->entry();
+    }
+
+    /**
+     * Lists the distinct heap services of program and contract compilation.
+     *
+     * @return list<HeapScope> One scope when the compilers share it, as by default.
+     */
+    private function heapScopes(): array
+    {
+        $program = $this->engine->heaps();
+        $contract = $this->contractCompiler->heaps();
+
+        return $program === $contract ? [$program] : [$program, $contract];
+    }
+
+    /**
+     * Collects the solver constants object state introduced.
+     *
+     * @return array<string, string> Constant name mapped to its SMT sort.
+     */
+    private function heapSymbols(): array
+    {
+        return array_merge(...array_map(static fn (HeapScope $heaps): array => $heaps->symbols(), $this->heapScopes()));
+    }
+
+    /**
+     * Builds the facts that hold of the entry heap for the classes used.
+     *
+     * @return string Boolean SMT term.
+     */
+    private function heapFacts(): string
+    {
+        return SmtBuilder::and(...array_map(fn (HeapScope $heaps): string => $heaps->facts($this->engine->integers()), $this->heapScopes()));
+    }
+
+    /**
+     * Builds the condition that every object parameter denotes an existing object of its class; parameters may alias.
+     *
+     * @param SignatureData $signature Symbolic signature.
+     * @param HeapData|null $entry Entry heap, or null where no object state is modelled.
+     * @return string Boolean SMT term.
+     */
+    private function objectDomain(SignatureData $signature, ?HeapData $entry): string
+    {
+        $objects = array_filter($signature->parameters, static fn (ExpressionData $parameter): bool => ObjectType::of($parameter->sort) !== null);
+        foreach ($objects as $parameter) {
+            $this->contractCompiler->heaps()->touch(ObjectType::of($parameter->sort)?->model() ?? throw new \LogicException('Not an object.'));
+        }
+
+        return SmtBuilder::and(...array_map(static fn (ExpressionData $parameter): string => $entry?->reaches($parameter) ?? throw new UnsupportedException('Unsupported object parameter: object state is not available.'), array_values($objects)));
     }
 
     /**
@@ -190,15 +281,19 @@ readonly class FunctionVerifier
      *
      * @param SignatureData $signature Symbolic signature.
      * @param ContractsData $contracts Function contracts.
+     * @param HeapData|null $entry Entry heap the preconditions read, or null where no object state is modelled.
      * @return string SMT precondition.
      * @throws UnsupportedException When the precondition may be undefined, is unsatisfiable or is undecided.
      */
-    private function precondition(SignatureData $signature, ContractsData $contracts): string
+    private function precondition(SignatureData $signature, ContractsData $contracts, ?HeapData $entry): string
     {
-        $requires = $this->clauses($contracts->requires, $signature->parameters);
-        $this->assertDefined($signature, $requires);
-        $precondition = SmtBuilder::and(...[...$signature->domain, $signature->refinement($signature->parameters), $requires->term]);
-        $feasibility = $this->solver->check($signature->symbols, $precondition);
+        $domain = SmtBuilder::and(...[...$signature->domain, $this->objectDomain($signature, $entry), $signature->refinement($signature->parameters)]);
+        $requires = $this->contractCompiler->heaps()->within($entry, fn (): ExpressionData => $this->clauses($contracts->requires, $signature->parameters));
+        $domain = SmtBuilder::and($domain, $this->heapFacts());
+        $symbols = [...$signature->symbols, ...$this->heapSymbols()];
+        $this->assertDefined($symbols, $domain, $requires);
+        $precondition = SmtBuilder::and($domain, $requires->term);
+        $feasibility = $this->solver->check($symbols, $precondition);
 
         return match ($feasibility->status) {
             SolverStatus::Satisfiable => $precondition,
@@ -210,13 +305,14 @@ readonly class FunctionVerifier
     /**
      * Requires the preconditions to be well-defined for every value allowed by the parameter types.
      *
-     * @param SignatureData $signature Symbolic signature.
+     * @param array<string, string> $symbols Solver constants of the signature and entry heap.
+     * @param string $domain Condition on typed inputs and the entry heap.
      * @param ExpressionData $requires Conjunction of the preconditions.
      * @throws UnsupportedException When some typed input may make a precondition undefined.
      */
-    private function assertDefined(SignatureData $signature, ExpressionData $requires): void
+    private function assertDefined(array $symbols, string $domain, ExpressionData $requires): void
     {
-        $undefined = $requires->isSafe() ? null : $this->solver->check($signature->symbols, SmtBuilder::and(...[...$signature->domain, $signature->refinement($signature->parameters), SmtBuilder::not($requires->safe)]));
+        $undefined = $requires->isSafe() ? null : $this->solver->check($symbols, SmtBuilder::and($domain, SmtBuilder::not($requires->safe)));
         if ($undefined !== null && $undefined->status !== SolverStatus::Unsatisfiable) {
             throw new UnsupportedException('Cannot establish ' . ObligationEnum::ContractDefinedness->description() . '. ' . $undefined->diagnostic);
         }
@@ -234,7 +330,7 @@ readonly class FunctionVerifier
     {
         return array_map(function (ReturnPointData $return) use ($signature, $contracts): ExpressionData {
             $scope = [...$signature->parameters, $this->signatures->naming()->resultVariable() => $return->value];
-            $ensures = $this->clauses($contracts->ensures, $scope);
+            $ensures = $this->contractCompiler->heaps()->within($return->heap, fn (): ExpressionData => $this->clauses($contracts->ensures, $scope));
 
             return new ExpressionData(SortEnum::Bool, SmtBuilder::and($signature->returnRefinement($return->value->term), $ensures->term), $ensures->safe);
         }, $execution->returns);

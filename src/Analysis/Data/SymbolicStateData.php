@@ -8,7 +8,7 @@ use PHPVerify\Analysis\Enum\InitializationEnum;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 
 /**
- * Immutable symbolic state of one execution path: its path condition, variable bindings and what it establishes about variables without a binding.
+ * Immutable symbolic state of one execution path: its path condition, variable bindings, what it establishes about variables without a binding, and its object state.
  *
  * A variable with a binding is definitely initialized. A variable without one is definitely uninitialized only when
  * the state establishes it, explicitly or through the state of unlisted variables; otherwise it is potentially
@@ -21,23 +21,26 @@ final readonly class SymbolicStateData
      * @param array<string, ExpressionData> $variables Symbolic value of each definitely initialized variable.
      * @param array<string, InitializationEnum> $initialization State of variables without a binding that differ from $unlisted.
      * @param InitializationEnum $unlisted State of every other variable without a binding; potentially initialized unless the creator establishes otherwise.
+     * @param HeapData|null $heap State of every object on this path; null where no object state is modelled.
      */
     public function __construct(
         public string $path,
         public array $variables,
         public array $initialization = [],
         public InitializationEnum $unlisted = InitializationEnum::Potential,
+        public ?HeapData $heap = null,
     ) {}
 
     /**
      * Returns the entry state of a function body, in which only its parameters exist.
      *
      * @param array<string, ExpressionData> $parameters Symbolic value of each parameter.
+     * @param HeapData|null $heap Object state at entry; null where no object state is modelled.
      * @return self State in which every other variable is definitely uninitialized.
      */
-    public static function entry(array $parameters): self
+    public static function entry(array $parameters, ?HeapData $heap = null): self
     {
-        return new self(SmtBuilder::true(), $parameters, [], InitializationEnum::Uninitialized);
+        return new self(SmtBuilder::true(), $parameters, [], InitializationEnum::Uninitialized, $heap);
     }
 
     /**
@@ -71,7 +74,7 @@ final readonly class SymbolicStateData
      */
     public function withPath(string $path): self
     {
-        return new self($path, $this->variables, $this->initialization, $this->unlisted);
+        return new self($path, $this->variables, $this->initialization, $this->unlisted, $this->heap);
     }
 
     /**
@@ -86,6 +89,17 @@ final readonly class SymbolicStateData
     }
 
     /**
+     * Returns a copy with another object state.
+     *
+     * @param HeapData $heap Object state replacing the current one.
+     * @return self State with the new heap.
+     */
+    public function withHeap(HeapData $heap): self
+    {
+        return new self($this->path, $this->variables, $this->initialization, $this->unlisted, $heap);
+    }
+
+    /**
      * Returns a copy in which the variable is bound to the given value, and therefore definitely initialized.
      *
      * @param string $name Variable name without the dollar sign.
@@ -94,7 +108,7 @@ final readonly class SymbolicStateData
      */
     public function withVariable(string $name, ExpressionData $value): self
     {
-        return new self($this->path, [...$this->variables, $name => $value], $this->initialization, $this->unlisted);
+        return new self($this->path, [...$this->variables, $name => $value], $this->initialization, $this->unlisted, $this->heap);
     }
 
     /**
@@ -136,6 +150,6 @@ final readonly class SymbolicStateData
             }
         }
 
-        return new self($this->path, array_diff_key($this->variables, array_flip($names)), $initialization, $this->unlisted);
+        return new self($this->path, array_diff_key($this->variables, array_flip($names)), $initialization, $this->unlisted, $this->heap);
     }
 }

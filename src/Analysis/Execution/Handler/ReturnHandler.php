@@ -40,7 +40,7 @@ class ReturnHandler implements StatementHandlerInterface, VariableEffectsInterfa
         $evaluation = $context->evaluateWithEffects($statement->expr, $state);
         if ($evaluation !== null) {
             $value = $evaluation->value->convertTo($context->returnSort());
-            $context->addReturn(new ReturnPointData($context->obligations()->assumeSafe($evaluation->state->path, $value), $value->withoutSafety()));
+            $context->addReturn(new ReturnPointData($context->obligations()->assumeSafe($evaluation->state->path, $value), $value->withoutSafety(), $evaluation->state->heap));
         }
 
         return [];

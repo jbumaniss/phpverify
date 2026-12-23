@@ -73,6 +73,7 @@ final class LoopIteration
             $havocked[$name] = true;
             $head = $head
                 ->assuming($value->sort->domain($symbol, $loops->integers()))
+                ->assuming($entry->heap?->reaches(new ExpressionData($value->sort, $symbol)) ?? SmtBuilder::true())
                 ->withVariable($name, new ExpressionData($value->sort, $symbol));
         }
 
@@ -110,6 +111,7 @@ final class LoopIteration
      */
     public function back(SymbolicStateData $state): void
     {
+        $this->requireHeapFramed($state);
         foreach ($this->head->variables as $name => $atHead) {
             $value = self::converted($state->variables[$name] ?? null, $atHead);
             $this->requireFramed($name, $atHead, $value);
@@ -155,6 +157,20 @@ final class LoopIteration
         };
         if ($problem !== null) {
             throw new UnsupportedException("Unsupported loop: \${$name} {$problem} in an iteration.");
+        }
+    }
+
+    /**
+     * Requires the object state returning to the head to be the head's, since iterations do not abstract object state.
+     *
+     * @param SymbolicStateData $state State about to re-enter the loop head.
+     * @throws UnsupportedException When an iteration changes object state.
+     */
+    private function requireHeapFramed(SymbolicStateData $state): void
+    {
+        $atHead = $this->head->heap;
+        if ($atHead !== $state->heap && ($atHead === null || $state->heap === null || !$atHead->sameAs($state->heap))) {
+            throw new UnsupportedException('Unsupported loop: object state changes in an iteration.');
         }
     }
 
@@ -243,7 +259,7 @@ final class LoopIteration
      */
     private static function compile(SymbolicStateData $state, ExecutionContextInterface $context, \Closure $compilation): ?ExpressionData
     {
-        $annotation = $context->obligations()->initialized($state->path, $compilation);
+        $annotation = $context->obligations()->initialized($state->path, static fn (): ExpressionData => $context->heaps()->within($state->heap, $compilation));
         if ($annotation !== null) {
             $context->obligations()->requireSafe(ObligationEnum::ContractDefinedness, $state->path, $annotation);
         }

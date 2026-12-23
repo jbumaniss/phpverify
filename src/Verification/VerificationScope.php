@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PHPVerify\Verification;
 
 use PhpParser\Node\Stmt;
+use PHPVerify\Contract\ClassRegistry;
 use PHPVerify\VerificationResult;
 
 /**
@@ -17,8 +18,19 @@ final class VerificationScope
 
     /**
      * @param DeclarationRegistry $declarations Declarations calls are resolved against.
+     * @param ClassRegistry $classes Classes whose objects the source's functions may use.
      */
-    public function __construct(private readonly DeclarationRegistry $declarations) {}
+    public function __construct(private readonly DeclarationRegistry $declarations, private readonly ClassRegistry $classes = new ClassRegistry([])) {}
+
+    /**
+     * Returns the classes of the source.
+     *
+     * @return ClassRegistry Class registry.
+     */
+    public function classes(): ClassRegistry
+    {
+        return $this->classes;
+    }
 
     /**
      * Returns the declarations of the source.

@@ -34,6 +34,17 @@ class PhpDocReader
     }
 
     /**
+     * Returns the type of the first `@var` tag, as written above a property.
+     *
+     * @param string|null $doc Doc comment text.
+     * @return string|null Type, or null without a tag.
+     */
+    public function varType(?string $doc): ?string
+    {
+        return $this->tags($doc, 'var')[0][0] ?? null;
+    }
+
+    /**
      * Returns the types of the `@var` tags by variable name.
      *
      * @param string|null $doc Doc comment text.

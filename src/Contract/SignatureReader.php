@@ -9,6 +9,7 @@ use PhpParser\Node\Stmt;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
+use PHPVerify\Analysis\Type\ClassModelsInterface;
 use PHPVerify\Contract\Data\SignatureData;
 use PHPVerify\Contract\PhpDoc\PhpDocReader;
 use PHPVerify\Contract\Policy\SymbolNamingPolicy;
@@ -23,10 +24,34 @@ class SignatureReader
      * @param SymbolNamingPolicy $naming Shared symbol and result names.
      */
     public function __construct(
-        private readonly TypeMapper $types = new TypeMapper(),
+        private TypeMapper $types = new TypeMapper(),
         private readonly SymbolNamingPolicy $naming = new SymbolNamingPolicy(),
         private readonly PhpDocReader $documentation = new PhpDocReader(),
     ) {}
+
+    /**
+     * Returns the type mapper, which class registries share to map property types.
+     *
+     * @return TypeMapper Type mapper.
+     */
+    public function types(): TypeMapper
+    {
+        return $this->types;
+    }
+
+    /**
+     * Returns a copy that maps class names to the object types of the given classes.
+     *
+     * @param ClassModelsInterface $classes Classes of the analysed source.
+     * @return static Reader resolving class types.
+     */
+    public function withClasses(ClassModelsInterface $classes): static
+    {
+        $copy = clone $this;
+        $copy->types = $this->types->withClasses($classes);
+
+        return $copy;
+    }
 
     /**
      * Returns the shared naming policy.

@@ -58,6 +58,16 @@ class SymbolNamingPolicy
     }
 
     /**
+     * Returns the name prefix of the heap's solver constants.
+     *
+     * @return string Prefix.
+     */
+    public function heapPrefix(): string
+    {
+        return $this->prefix() . 'heap';
+    }
+
+    /**
      * Returns the contract variable that denotes the return value.
      *
      * @return string Variable name without the dollar sign.
