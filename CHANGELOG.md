@@ -21,6 +21,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Arrays as ordered maps (`ArrayType`, `PhpArraySmt`): literals (`ArrayLiteralRule`), PHP key conversion, element reads, writes, compound assignments, increments and appends with PHP 8.3's next free element, nested reads and writes, `unset()` of elements, `isset()`, `empty()` and `??` of elements, identity, and the built-in functions `count()`, `array_key_exists()`, `key_exists()` and `array_is_list()` (`CountFunction`, `ArrayKeyExistsFunction`, `ArrayIsListFunction`). `OffsetWritableInterface` defines element writes and removal; `NeverType` is the element type of the empty array; `PresenceData` describes whether a variable or element is present.
 - Array parameters and returns with PHPDoc element types: `PhpDocReader` reads `@param`, `@return` and `@var` types and `PhpDocTypeParser` parses a restricted language (`list<T>`, `non-empty-list<T>`, `array<T>`, `array<K, T>`, `non-empty-array<K, T>`, nullable forms) into `DeclaredTypeData`, whose refinements are assumed of parameters and checked at call sites (`SignatureData::$declarations`, `refinement()`; `TypeMapper::declared()`).
 - Tests for arrays, compared with PHP execution on lists, maps with int and string keys, sparse keys and the empty array.
+- `foreach` by value over arrays (`ForeachHandler` in the default handlers): iteration over a copy in insertion order, key variables of the new `ArrayKeyType`, invariants over the reserved contract function `\PHPVerify\position()` (`PositionRule`, installed by the new default contract compiler `ContractExpressionCompiler`), and termination without a declared measure. `LoopIteration::begin()` takes an optional intrinsic measure for such loops.
+- Tests for `foreach`: copy semantics, order, keys, nesting, `break`, `continue 2`, termination and unsupported forms, compared with PHP execution.
 
 ### Changed
 
@@ -35,6 +37,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `ReturnHandler` converts returned values to the declared return type (`convertTo()`), and callee arguments are converted to the parameter types, instead of requiring the same type.
 - Unsupported declared types report `Only int, bool, string and array types, optionally nullable, are supported.`
 - Unsafe operations report `Cannot establish operation safety.` instead of `Cannot establish integer safety.`, since string offsets and array elements are checked too (`ObligationEnum::IntegerSafety` keeps its name).
+- A loop back edge converts a returning value to the head variable's type when that type accepts it, as `array<int>` accepts `[]` and `?int` an `int`, instead of giving unknown.
+- `FunctionVerifier`'s default contract compiler is a `ContractExpressionCompiler`. Migration: a custom contract compiler that should accept `\PHPVerify\position()` extends `ContractExpressionCompiler`.
+- `foreach` is supported instead of giving unknown. A custom handler for `foreach` must be prepended to take precedence over `ForeachHandler`.
 - Element assignments (`$a[$k] = ...`, `$a[] = ...`) are supported instead of giving unknown; unsupported assignment targets report `Only assignments to local variables and their elements are supported.`
 - `SignatureData` has an optional `$declarations` argument; `SignatureReader` takes an optional `PhpDocReader` and `TypeMapper` an optional `PhpDocTypeParser`.
 

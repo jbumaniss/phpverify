@@ -14,6 +14,7 @@ use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\Handler\AssignmentHandler;
 use PHPVerify\Analysis\Execution\Handler\DoWhileHandler;
+use PHPVerify\Analysis\Execution\Handler\ForeachHandler;
 use PHPVerify\Analysis\Execution\Handler\ForHandler;
 use PHPVerify\Analysis\Execution\Handler\IfHandler;
 use PHPVerify\Analysis\Execution\Handler\JumpHandler;
@@ -118,6 +119,7 @@ class ExecutionEngine
             new WhileHandler(),
             new ForHandler(),
             new DoWhileHandler(),
+            new ForeachHandler($this->compiler->variables()),
             new JumpHandler(),
         ];
     }

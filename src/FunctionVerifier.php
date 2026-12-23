@@ -8,6 +8,7 @@ use PhpParser\Error;
 use PhpParser\Node;
 use PhpParser\Node\Stmt;
 use PhpParser\Parser;
+use PHPVerify\Analysis\Compiler\ContractExpressionCompiler;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Data\ExecutionResultData;
 use PHPVerify\Analysis\Data\ExpressionData;
@@ -65,7 +66,7 @@ readonly class FunctionVerifier
         $this->signatures = $signatures ?? new SignatureReader();
         $this->contracts = $contracts ?? new ContractReader($parser);
         $this->engine = $engine ?? new ExecutionEngine();
-        $this->contractCompiler = $contractCompiler ?? new ExpressionCompiler(
+        $this->contractCompiler = $contractCompiler ?? new ContractExpressionCompiler(
             new MathematicalIntegerSemantics(),
             limits: $this->engine->limits(),
             functions: $this->engine->functions(),

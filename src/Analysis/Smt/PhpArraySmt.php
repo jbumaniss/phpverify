@@ -187,7 +187,7 @@ final class PhpArraySmt
             SmtBuilder::apply('+', self::count($a), '1'),
             SmtBuilder::apply(
                 'ite',
-                SmtBuilder::and("((_ is ikey) {$k})", SmtBuilder::apply('>=', "(key_int {$k})", "(arr_next {$a})")),
+                SmtBuilder::and(self::isIntKey($k), SmtBuilder::apply('>=', "(key_int {$k})", "(arr_next {$a})")),
                 SmtBuilder::apply('ite', SmtBuilder::apply('<', "(key_int {$k})", SmtBuilder::integer(self::MAX)), SmtBuilder::apply('+', "(key_int {$k})", '1'), SmtBuilder::integer(self::MAX)),
                 "(arr_next {$a})",
             ),
@@ -283,7 +283,7 @@ final class PhpArraySmt
                     SmtBuilder::apply('=', "(select (arr_pos {$array}) {$k})", $i),
                     $valueDomain(self::valueAt($array, $i)),
                     SmtBuilder::implies(
-                        "((_ is ikey) {$k})",
+                        self::isIntKey($k),
                         SmtBuilder::or(SmtBuilder::apply('<', "(key_int {$k})", "(arr_next {$array})"), SmtBuilder::apply('=', "(arr_next {$array})", SmtBuilder::integer(self::MAX))),
                     ),
                 ),
@@ -319,6 +319,17 @@ final class PhpArraySmt
     public static function intKey(string $integer): string
     {
         return "(ikey {$integer})";
+    }
+
+    /**
+     * Builds the condition that a key is an int key.
+     *
+     * @param string $key Key SMT term.
+     * @return string Boolean SMT term.
+     */
+    public static function isIntKey(string $key): string
+    {
+        return "((_ is ikey) {$key})";
     }
 
     /**
