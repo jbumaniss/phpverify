@@ -615,13 +615,13 @@ final class SourceVerifierTest extends TestCase
             'Expr_AssignOp_Coalesce',
         ];
 
-        yield 'unsupported compound concatenation' => [
+        yield 'unsupported compound exponentiation' => [
             <<<'PHP'
             #[\PHPVerify\Ensures('$result === 1')]
-            function concat(int $x): int { $x .= 1; return 1; }
+            function power(int $x): int { $x **= 2; return 1; }
             PHP,
             VerificationStatus::Unknown,
-            'Expr_BinaryOp_Concat',
+            'Expr_BinaryOp_Pow',
         ];
 
         yield 'increment of an undefined variable' => [

@@ -119,7 +119,7 @@ final class NullabilityTest extends TestCase
         yield 'returning a nullable value from an int function is unknown' => [self::fn('?int $x', 'int', 'return $x;', 'true'), $unknown, 'Expected Int, got ?Int.'];
         yield 'comparing incompatible types is unknown' => [self::fn('int $x', 'bool', 'return $x === true;', 'true'), $unknown, 'Expected Int, got Bool.'];
         yield 'comparing null with an int is unknown' => [self::fn('int $x', 'bool', 'return $x === null;', 'true'), $unknown, 'Expected Int, got null.'];
-        yield 'union with other types is unknown' => [self::fn('int|bool $x', 'int', 'return 1;', 'true'), $unknown, 'Only int and bool types, optionally nullable, are supported.'];
+        yield 'union with other types is unknown' => [self::fn('int|bool $x', 'int', 'return 1;', 'true'), $unknown, 'Only int, bool and string types, optionally nullable, are supported.'];
         yield 'nullable variable in a loop keeps its type' => [self::fn('?int $x', '?int', <<<'PHP'
             $i = 0; $y = $x;
             /** @invariant $i >= 0 && $i <= 3 && $y === $x @variant 3 - $i */

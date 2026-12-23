@@ -67,6 +67,12 @@ final readonly class NullableType implements TypeInterface
         return SmtBuilder::or($this->nullness($term), $this->inner->falsy(SmtBuilder::nonNull($term)));
     }
 
+    /** @inheritDoc */
+    public function stringValue(string $term): string
+    {
+        return SmtBuilder::apply('ite', $this->nullness($term), SmtBuilder::string(''), $this->inner->stringValue(SmtBuilder::nonNull($term)));
+    }
+
     /**
      * Converts null, a value of this type or a value the inner type accepts.
      *

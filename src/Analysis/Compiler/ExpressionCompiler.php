@@ -14,13 +14,16 @@ use PHPVerify\Analysis\Compiler\Rule\BuiltinFunctionRule;
 use PHPVerify\Analysis\Compiler\Rule\CallResultRule;
 use PHPVerify\Analysis\Compiler\Rule\CoalesceRule;
 use PHPVerify\Analysis\Compiler\Rule\ComparisonRule;
+use PHPVerify\Analysis\Compiler\Rule\ConcatRule;
 use PHPVerify\Analysis\Compiler\Rule\EmptyRule;
 use PHPVerify\Analysis\Compiler\Rule\IntegerDivisionRule;
 use PHPVerify\Analysis\Compiler\Rule\IntegerLiteralRule;
 use PHPVerify\Analysis\Compiler\Rule\IssetRule;
 use PHPVerify\Analysis\Compiler\Rule\NullConstantRule;
+use PHPVerify\Analysis\Compiler\Rule\OffsetReadRule;
 use PHPVerify\Analysis\Compiler\Rule\ShortCircuitRule;
 use PHPVerify\Analysis\Compiler\Rule\StrictEqualityRule;
+use PHPVerify\Analysis\Compiler\Rule\StringLiteralRule;
 use PHPVerify\Analysis\Compiler\Rule\UnaryMinusRule;
 use PHPVerify\Analysis\Compiler\Rule\UpdateValueRule;
 use PHPVerify\Analysis\Compiler\Rule\VariableReadRule;
@@ -298,6 +301,7 @@ class ExpressionCompiler
     {
         return [
             new IntegerLiteralRule(),
+            new StringLiteralRule(),
             new BooleanConstantRule(),
             new NullConstantRule(),
             new IssetRule($this->variables),
@@ -309,8 +313,10 @@ class ExpressionCompiler
             new ShortCircuitRule(),
             new StrictEqualityRule(),
             new ArithmeticRule(),
+            new ConcatRule(),
             new IntegerDivisionRule(),
             new BuiltinFunctionRule($this->functions, $this->builtins),
+            new OffsetReadRule(),
             new ComparisonRule(),
             new UpdateValueRule(),
             new CallResultRule(),

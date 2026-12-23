@@ -69,6 +69,14 @@ interface TypeInterface
     public function falsy(string $term): string;
 
     /**
+     * Builds PHP's conversion of a value of this type to a byte string, as concatenation applies it.
+     *
+     * @param string $term SMT term of the value.
+     * @return string SMT string term.
+     */
+    public function stringValue(string $term): string;
+
+    /**
      * Converts a value to this type where PHP passes it unchanged, as when returning it from a function declaring this type.
      *
      * @param ExpressionData $value Value to convert.

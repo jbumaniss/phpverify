@@ -16,6 +16,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `isset()`, `empty()` and `??` of local variables (`IssetRule`, `EmptyRule`, `CoalesceRule`, sharing `AbstractPresenceRule`). They give unknown for a potentially initialized variable. `ExpressionCompiler::inScope()` and `initialization()` let rules ask what the evaluated state establishes about a variable without a value; outside a state, as in contracts, an unbound variable is potentially initialized.
 - `TypeInterface::nullness()`, `falsy()` and `withoutNull()`, `ExpressionData::withSafety()` and `convertsTo()`.
 - Tests for presence tests through branches, `unset()`, loops and contracts, compared with PHP execution.
+- Byte strings: `string` and `?string` parameters and returns (`ByteStringType`), literals (`StringLiteralRule`), concatenation and `.=` with PHP's conversions (`ConcatRule`, `TypeInterface::stringValue()`), offset reads with bounds as safety conditions (`OffsetReadRule`, `OffsetReadableInterface`), `empty()` of strings, and the built-in functions `strlen()`, `str_contains()`, `str_starts_with()` and `str_ends_with()` (`StrlenFunction`, `StringPredicateFunction`). Lengths and offsets count bytes. `SmtBuilder::string()`, `byteString()` and `unusedName()` build string literals, the byte domain and fresh let symbols.
+- Tests for strings, compared with PHP execution on empty, `"0"`, UTF-8 and non-ASCII byte inputs.
 
 ### Changed
 
@@ -23,10 +25,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `SymbolicStateData::withoutVariables()` now records the removed variables as definitely uninitialized when the state does not already establish it for unlisted variables.
 - `unset()` of local variables is supported instead of giving unknown. A custom handler for `unset` must be prepended to take precedence over `UnsetHandler`.
 - `ExpressionData::$sort`, `ExpressionData::requireSort()`, `SignatureData::$returnSort`, `ExecutionContextInterface::returnSort()`, `ExecutionEngine::analyse()`, `TypeMapper::sortFor()` and `LoopContractResolverInterface::fresh()` use `TypeInterface` instead of `SortEnum`. `SortEnum` implements `TypeInterface`, so comparisons with `SortEnum::Int` and `SortEnum::Bool` keep working; compare other types with `equals()`, use `name()` instead of `->value` and `smtSort()` instead of `smtName()`. Migration: a custom `LoopContractResolverInterface` must declare `fresh(string $variable, TypeInterface $sort)`, and a subclass of `ExecutionEngine` overriding `analyse()` must accept a `TypeInterface` return type. `IntegerSemanticsInterface::domain()` is unchanged; types delegate integer ranges to it.
-- `TypeInterface` gained `nullness()`, `falsy()` and `withoutNull()`; a custom type must implement them.
+- `TypeInterface` gained `nullness()`, `falsy()`, `withoutNull()` and `stringValue()`; a custom type must implement them.
+- `TypeMapper::sorts()` and `TypeMapper::named()` use `TypeInterface` instead of `SortEnum` and map `string`. Migration: an override of `sorts()` returns `array<string, TypeInterface>`.
+- Concatenation and compound concatenation (`.=`) are supported instead of giving unknown.
 - A custom `Solver` must declare `SmtBuilder::preamble()` before the constants of each query; `Z3Solver::script()` does.
 - `ReturnHandler` converts returned values to the declared return type (`convertTo()`), and callee arguments are converted to the parameter types, instead of requiring the same type.
-- Unsupported declared types report `Only int and bool types, optionally nullable, are supported.`
+- Unsupported declared types report `Only int, bool and string types, optionally nullable, are supported.`
 
 ## [0.4.0] - 2026-12-23
 

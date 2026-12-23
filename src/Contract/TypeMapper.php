@@ -7,6 +7,7 @@ namespace PHPVerify\Contract;
 use PhpParser\Node;
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
+use PHPVerify\Analysis\Type\ByteStringType;
 use PHPVerify\Analysis\Type\NullableType;
 use PHPVerify\Analysis\Type\TypeInterface;
 
@@ -16,13 +17,13 @@ use PHPVerify\Analysis\Type\TypeInterface;
 class TypeMapper
 {
     /**
-     * Maps lowercase PHP type names to sorts; override to support more types.
+     * Maps lowercase PHP type names to types; override to support more types.
      *
-     * @return array<string, SortEnum> Type name mapped to sort.
+     * @return array<string, TypeInterface> Type name mapped to type.
      */
     protected function sorts(): array
     {
-        return ['int' => SortEnum::Int, 'bool' => SortEnum::Bool];
+        return ['int' => SortEnum::Int, 'bool' => SortEnum::Bool, 'string' => new ByteStringType()];
     }
 
     /**
@@ -43,14 +44,14 @@ class TypeMapper
      * Returns the mapped type of a named type.
      *
      * @param Node|null $type Declared type node.
-     * @return SortEnum Mapped type.
+     * @return TypeInterface Mapped type.
      * @throws UnsupportedException When the type is not a mapped name.
      */
-    protected function named(?Node $type): SortEnum
+    protected function named(?Node $type): TypeInterface
     {
         $name = $type instanceof Node\Identifier ? $type->toLowerString() : null;
 
-        return $this->sorts()[$name] ?? throw new UnsupportedException('Only int and bool types, optionally nullable, are supported.');
+        return $this->sorts()[$name] ?? throw new UnsupportedException('Only int, bool and string types, optionally nullable, are supported.');
     }
 
     /**

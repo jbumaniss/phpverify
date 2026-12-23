@@ -92,6 +92,55 @@ final class SmtBuilder
     }
 
     /**
+     * Returns a symbol that occurs in none of the terms, so a let binding it captures none of their symbols.
+     *
+     * @param string $stem Symbol prefix, such as `s!`, which no generated constant uses.
+     * @param list<string> $terms Terms the binding encloses.
+     * @return string Stem followed by the first number found in no term.
+     */
+    public static function unusedName(string $stem, array $terms): string
+    {
+        $text = implode(' ', $terms);
+        $number = 0;
+        while (str_contains($text, $stem . $number)) {
+            ++$number;
+        }
+
+        return $stem . $number;
+    }
+
+    /**
+     * Formats a PHP byte string as an SMT-LIB string literal, one character per byte.
+     *
+     * Printable ASCII other than the quote and backslash is written as is, every other byte as a `\u{..}` escape.
+     *
+     * @param string $bytes PHP string.
+     * @return string SMT string literal.
+     */
+    public static function string(string $bytes): string
+    {
+        $characters = array_map(
+            static fn (string $byte): string => preg_match('/^[\x20-\x7e]$/', $byte) === 1 && $byte !== '"' && $byte !== '\\'
+                ? $byte
+                : sprintf('\\u{%x}', ord($byte)),
+            $bytes === '' ? [] : str_split($bytes),
+        );
+
+        return '"' . implode('', $characters) . '"';
+    }
+
+    /**
+     * Builds the constraint that a string consists of bytes: characters in the range 0 to 255.
+     *
+     * @param string $term SMT string term.
+     * @return string Boolean SMT term.
+     */
+    public static function byteString(string $term): string
+    {
+        return self::apply('str.in_re', $term, '(re.* (re.range "\\u{0}" "\\u{ff}"))');
+    }
+
+    /**
      * Formats an integer as an SMT-LIB numeral.
      *
      * @param int $value Integer value.

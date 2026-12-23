@@ -72,6 +72,24 @@ enum SortEnum: string implements TypeInterface
         };
     }
 
+    /**
+     * Converts an int to its decimal digits with a leading minus sign when negative, and a bool to "1" or "".
+     *
+     * @inheritDoc
+     */
+    public function stringValue(string $term): string
+    {
+        return match ($this) {
+            self::Int => SmtBuilder::apply(
+                'ite',
+                SmtBuilder::apply('>=', $term, '0'),
+                SmtBuilder::apply('str.from_int', $term),
+                SmtBuilder::apply('str.++', SmtBuilder::string('-'), SmtBuilder::apply('str.from_int', SmtBuilder::apply('-', $term))),
+            ),
+            self::Bool => SmtBuilder::apply('ite', $term, SmtBuilder::string('1'), SmtBuilder::string('')),
+        };
+    }
+
     /** @inheritDoc */
     public function accept(ExpressionData $value): ExpressionData
     {
