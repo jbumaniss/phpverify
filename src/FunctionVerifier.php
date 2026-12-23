@@ -255,7 +255,8 @@ readonly class FunctionVerifier
 
     /**
      * Revokes verified results that assumed objects of a class well-formed whose trust the final results do not
-     * establish, such as a class with a writing method that turned out not verified, until no result changes.
+     * establish, such as a class with a writing method that turned out not verified, and results that used a revoked
+     * contract, until no result changes.
      *
      * @param VerificationScope $scope Source declarations and recorded results.
      * @param list<Stmt\Function_|Stmt\ClassMethod> $declarations Verified declarations.
@@ -279,13 +280,22 @@ readonly class FunctionVerifier
      */
     private function revoke(VerificationScope $scope, ClassTrustInterface $trust, Stmt\Function_|Stmt\ClassMethod $function): bool
     {
-        $distrusted = array_values(array_filter($scope->reliance($function), static fn (string $key): bool => !$trust->trusts($scope->classes()->model($key))));
-        if ($distrusted === [] || $scope->result($function)?->status !== VerificationStatus::Verified) {
+        if ($scope->result($function)?->status !== VerificationStatus::Verified) {
             return false;
         }
 
-        $class = $scope->classes()->model($distrusted[0])->name;
-        $scope->record($function, $this->result($function, VerificationStatus::Unknown, "Relies on objects of {$class} being well-formed, which its verified methods do not establish."));
+        $distrusted = array_values(array_filter($scope->reliance($function), static fn (string $key): bool => !$trust->trusts($scope->classes()->model($key))));
+        $revoked = array_values(array_filter($scope->dependencies($function), static fn (Stmt\Function_|Stmt\ClassMethod $callee): bool => $scope->result($callee)?->status !== VerificationStatus::Verified));
+        $reason = match (true) {
+            $distrusted !== [] => 'Relies on objects of ' . $scope->classes()->model($distrusted[0])->name . ' being well-formed, which its verified methods do not establish.',
+            $revoked !== [] => 'Relies on the contract of ' . ($scope->result($revoked[0])?->name ?? $revoked[0]->name->toString()) . ', which is no longer verified.',
+            default => null,
+        };
+        if ($reason === null) {
+            return false;
+        }
+
+        $scope->record($function, $this->result($function, VerificationStatus::Unknown, $reason));
 
         return true;
     }

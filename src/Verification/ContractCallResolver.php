@@ -425,8 +425,21 @@ final class ContractCallResolver implements ObjectCallResolverInterface
             !$this->contracts->hasContract($callee) => throw new UnsupportedException("Call to {$name}() cannot be verified: {$name} has no contract."),
             $result === null => throw new UnsupportedException("Call to {$name}() cannot be verified: {$name} is recursive or not yet verified."),
             $result->status !== VerificationStatus::Verified => throw new UnsupportedException("Call to {$name}() relies on a contract that is not verified: {$name} is {$result->status->value}."),
-            default => $callee,
+            default => $this->depend($callee),
         };
+    }
+
+    /**
+     * Records that the caller relies on a callee's verified contract, so that revoking it revokes the caller.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $callee Verified callee.
+     * @return Stmt\Function_|Stmt\ClassMethod The callee.
+     */
+    private function depend(Stmt\Function_|Stmt\ClassMethod $callee): Stmt\Function_|Stmt\ClassMethod
+    {
+        $this->scope->depend($this->caller, $callee);
+
+        return $callee;
     }
 
     /**

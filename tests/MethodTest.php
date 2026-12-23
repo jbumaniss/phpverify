@@ -439,6 +439,33 @@ final class MethodTest extends TestCase
         self::assertSame(VerificationStatus::Verified, $this->resultOf(str_replace("['a' => 1]", '[1]', $source), 'read')->status);
     }
 
+    public function testCallersOfRevokedContractsAreRevoked(): void
+    {
+        $source = <<<'PHP'
+            final class Guarded
+            {
+                /** @var list<int> */
+                private array $items;
+                #[\PHPVerify\Ensures('true')]
+                public function __construct() { $this->items = []; }
+                /** @return list<int> */
+                #[\PHPVerify\Ensures('true')]
+                public static function read(Guarded $g): array { return $g->items; }
+                #[\PHPVerify\Modifies('$this')]
+                #[\PHPVerify\Ensures('true')]
+                public function spoil(): int { $this->items = ['a' => 1]; return 1; }
+            }
+            /** @return list<int> */
+            #[\PHPVerify\Ensures('true')]
+            function client(Guarded $g): array { return Guarded::read($g); }
+            PHP;
+
+        $client = $this->resultOf($source, 'client');
+
+        self::assertSame(VerificationStatus::Unknown, $client->status, $client->message);
+        self::assertStringContainsString('Relies on the contract of', $client->message);
+    }
+
     /**
      * Runs the aliasing client in PHP: with distinct accounts the verified postcondition holds, and with one
      * account passed twice it fails, which is why the analysis cannot verify the version without `$a !== $b`.
