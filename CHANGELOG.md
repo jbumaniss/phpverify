@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Explicit initialization states: `InitializationEnum` (`Initialized`, `Uninitialized`, `Potential`), `SymbolicStateData::initialization()`, `listed()`, `withPotential()` and `entry()`, and the optional constructor arguments `$initialization` and `$unlisted`. A missing binding is no longer the only record of a variable's existence: a function body starts from `SymbolicStateData::entry()`, in which only the parameters exist, and a state built with the constructor treats unlisted variables as potentially initialized.
+- `unset()` of local variables (`UnsetHandler` in the default handlers), after which they are definitely uninitialized; unsetting a missing variable has no effect.
+- Tests for initialization states through branches, loops, nested loops, calls, `unset()` and custom handlers, compared with PHP execution.
+
+### Changed
+
+- At a loop head, a declared modified variable without a value at entry is now recorded as potentially initialized, and every edge back to the head must keep the initialization state of each other variable. A handler that introduces a variable it does not declare, or returns a state that no longer establishes which variables are uninitialized, now makes the loop unknown; previously the loop could be verified while its head state claimed the variable did not exist. Migration: declare every variable a handler assigns in `modifiedVariables()`, and derive returned states from the given state (`withVariable()`, `withoutVariables()`, `withPotential()`) instead of the constructor.
+- `SymbolicStateData::withoutVariables()` now records the removed variables as definitely uninitialized when the state does not already establish it for unlisted variables.
+- `unset()` of local variables is supported instead of giving unknown. A custom handler for `unset` must be prepended to take precedence over `UnsetHandler`.
+
 ## [0.4.0] - 2026-12-23
 
 Fourth experimental release: loops verified through invariants and termination measures, and declared variable effects of statement handlers. The verification engine is not yet independently validated and must not be relied on as the only evidence of correctness in production.

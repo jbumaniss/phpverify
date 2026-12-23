@@ -20,7 +20,6 @@ use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\Loop\LoopContext;
 use PHPVerify\Analysis\Loop\LoopContractResolverInterface;
 use PHPVerify\Analysis\Policy\AnalysisLimitsPolicy;
-use PHPVerify\Analysis\Smt\SmtBuilder;
 
 /**
  * Explores one function body path by path, dispatching statements to handlers; single use per body.
@@ -74,7 +73,7 @@ final class ControlFlowExecutor implements ExecutionContextInterface
      */
     public function analyse(array $statements): ExecutionResultData
     {
-        foreach ($this->walk($statements, [new SymbolicStateData(SmtBuilder::true(), $this->parameters)]) as $state) {
+        foreach ($this->walk($statements, [SymbolicStateData::entry($this->parameters)]) as $state) {
             $this->obligations->add(ObligationEnum::ReturnCoverage, $state->path);
         }
 

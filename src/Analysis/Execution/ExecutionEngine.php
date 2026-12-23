@@ -19,6 +19,7 @@ use PHPVerify\Analysis\Execution\Handler\IfHandler;
 use PHPVerify\Analysis\Execution\Handler\JumpHandler;
 use PHPVerify\Analysis\Execution\Handler\NopHandler;
 use PHPVerify\Analysis\Execution\Handler\ReturnHandler;
+use PHPVerify\Analysis\Execution\Handler\UnsetHandler;
 use PHPVerify\Analysis\Execution\Handler\WhileHandler;
 use PHPVerify\Analysis\Loop\LoopContractResolverInterface;
 use PHPVerify\Analysis\Policy\AnalysisLimitsPolicy;
@@ -112,6 +113,7 @@ class ExecutionEngine
             new NopHandler(),
             new ReturnHandler(),
             new AssignmentHandler(),
+            new UnsetHandler($this->compiler->variables()),
             new IfHandler(),
             new WhileHandler(),
             new ForHandler(),

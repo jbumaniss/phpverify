@@ -7,6 +7,7 @@ namespace PHPVerify\Analysis\Execution\Loop;
 use PhpParser\Node\Stmt;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
+use PHPVerify\Analysis\Enum\InitializationEnum;
 use PHPVerify\Analysis\Enum\ObligationEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\ExecutionContextInterface;
@@ -17,9 +18,10 @@ use PHPVerify\Analysis\Smt\SmtBuilder;
  *
  * Variables the loop may modify, as its handlers declare, get fresh solver constants within their integer domain at
  * the head; every other variable keeps its value. The invariant is assumed there, so one symbolic iteration covers
- * every iteration. Each edge back to the head must keep every head variable with its sort, keep every undeclared
- * variable's exact value, re-establish the invariant and, for termination, decrease the measure from a non-negative
- * value. A variable first assigned inside the loop has no value at the head.
+ * every iteration. A modified variable without a value at entry is potentially initialized at the head: it may hold a
+ * value from an earlier iteration. Each edge back to the head must keep every head variable with its sort, keep every
+ * undeclared variable's exact value and initialization state, re-establish the invariant and, for termination,
+ * decrease the measure from a non-negative value.
  */
 final class LoopIteration
 {
@@ -59,13 +61,16 @@ final class LoopIteration
         $havocked = [];
         foreach ($modified as $name) {
             $value = $entry->variables[$name] ?? null;
-            if ($value !== null) {
-                $symbol = $loops->contracts()->fresh($name, $value->sort);
-                $havocked[$name] = true;
-                $head = $head
-                    ->assuming($loops->integers()->domain($value->sort, $symbol))
-                    ->withVariable($name, new ExpressionData($value->sort, $symbol));
+            if ($value === null) {
+                $head = $head->withPotential([$name]);
+                continue;
             }
+
+            $symbol = $loops->contracts()->fresh($name, $value->sort);
+            $havocked[$name] = true;
+            $head = $head
+                ->assuming($loops->integers()->domain($value->sort, $symbol))
+                ->withVariable($name, new ExpressionData($value->sort, $symbol));
         }
 
         $invariant = self::compile($head, $context, static fn (): ExpressionData => $loops->contracts()->invariant($loop, $head->variables));
@@ -95,13 +100,15 @@ final class LoopIteration
      * Checks a state returning to the loop head: its frame, invariant preservation and measure decrease.
      *
      * @param SymbolicStateData $state State about to re-enter the loop head.
-     * @throws UnsupportedException When a head variable is removed, changes its sort, or changes its value without being declared modified.
+     * @throws UnsupportedException When a head variable is removed, changes its sort, or changes its value without being declared modified, or a variable's initialization state changes without being declared.
      */
     public function back(SymbolicStateData $state): void
     {
         foreach ($this->head->variables as $name => $atHead) {
             $this->requireFramed($name, $atHead, $state->variables[$name] ?? null);
         }
+
+        $this->requireInitializationFramed($state);
 
         self::establish($this->loop, $state, ObligationEnum::LoopInvariantPreservation, $this->context);
         $this->decrease($state);
@@ -127,6 +134,32 @@ final class LoopIteration
         };
         if ($problem !== null) {
             throw new UnsupportedException("Unsupported loop: \${$name} {$problem} in an iteration.");
+        }
+    }
+
+    /**
+     * Requires every variable without a value at the head to be representable by the head state when it returns there.
+     *
+     * A potentially initialized head variable admits any state. A definitely uninitialized one must stay so, since
+     * the head state would otherwise prove its absence in iterations where it exists; a handler introducing a variable
+     * it does not declare therefore makes the loop unsupported instead of unsound.
+     *
+     * @param SymbolicStateData $state State about to re-enter the loop head.
+     * @throws UnsupportedException When a variable definitely uninitialized at the head is not so on return.
+     */
+    private function requireInitializationFramed(SymbolicStateData $state): void
+    {
+        $names = array_diff([...$state->listed(), ...$this->head->listed()], array_keys($this->head->variables));
+        if ($state->unlisted !== $this->head->unlisted && $this->head->unlisted === InitializationEnum::Uninitialized) {
+            throw new UnsupportedException('Unsupported loop: an iteration loses which variables are uninitialized.');
+        }
+
+        foreach (array_unique($names) as $name) {
+            $atHead = $this->head->initialization($name);
+            $returning = $state->initialization($name);
+            if ($atHead === InitializationEnum::Uninitialized && $returning !== $atHead) {
+                throw new UnsupportedException("Unsupported loop: \${$name} becomes {$returning->description()} in an iteration without being declared modified.");
+            }
         }
     }
 
