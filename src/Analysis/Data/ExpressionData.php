@@ -4,9 +4,9 @@ declare(strict_types=1);
 
 namespace PHPVerify\Analysis\Data;
 
-use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Smt\SmtBuilder;
+use PHPVerify\Analysis\Type\TypeInterface;
 
 /**
  * Compiled expression: SMT term, its sort and the condition under which evaluating it is safe.
@@ -16,12 +16,12 @@ final readonly class ExpressionData
     public string $safe;
 
     /**
-     * @param SortEnum $sort Value domain of the term.
+     * @param TypeInterface $sort Type of the term's value.
      * @param string $term SMT term denoting the value.
      * @param string|null $safe SMT condition for safe evaluation; null means always safe.
      */
     public function __construct(
-        public SortEnum $sort,
+        public TypeInterface $sort,
         public string $term,
         ?string $safe = null,
     ) {
@@ -29,17 +29,29 @@ final readonly class ExpressionData
     }
 
     /**
-     * Asserts the expression has the given sort.
+     * Asserts the expression has the given type.
      *
-     * @param SortEnum $sort Required sort.
+     * @param TypeInterface $sort Required type.
      * @return self This expression.
-     * @throws UnsupportedException When the sort differs.
+     * @throws UnsupportedException When the type differs.
      */
-    public function requireSort(SortEnum $sort): self
+    public function requireSort(TypeInterface $sort): self
     {
-        return $this->sort === $sort
+        return $this->sort->equals($sort)
             ? $this
-            : throw new UnsupportedException("Expected {$sort->value}, got {$this->sort->value}.");
+            : throw new UnsupportedException("Expected {$sort->name()}, got {$this->sort->name()}.");
+    }
+
+    /**
+     * Converts the expression to a type that accepts its values unchanged, such as a declared return type.
+     *
+     * @param TypeInterface $type Target type.
+     * @return self Expression of the target type.
+     * @throws UnsupportedException When the target type does not accept the expression's values.
+     */
+    public function convertTo(TypeInterface $type): self
+    {
+        return $type->accept($this);
     }
 
     /**
@@ -53,6 +65,23 @@ final readonly class ExpressionData
     }
 
     /**
+     * Tells whether a type accepts the expression's values unchanged, as convertTo() requires.
+     *
+     * @param TypeInterface $type Candidate type.
+     * @return bool True when convertTo() succeeds.
+     */
+    public function convertsTo(TypeInterface $type): bool
+    {
+        try {
+            $type->accept($this);
+
+            return true;
+        } catch (UnsupportedException) {
+            return false;
+        }
+    }
+
+    /**
      * Returns the same value without its safety condition, for use once the path implies it.
      *
      * @return self Expression that is unconditionally safe.
@@ -60,5 +89,16 @@ final readonly class ExpressionData
     public function withoutSafety(): self
     {
         return new self($this->sort, $this->term);
+    }
+
+    /**
+     * Returns the same value whose safety additionally requires a condition.
+     *
+     * @param string $condition Boolean SMT term evaluation must also satisfy.
+     * @return self Value with the strengthened safety condition.
+     */
+    public function withSafety(string $condition): self
+    {
+        return new self($this->sort, $this->term, SmtBuilder::and($this->safe, $condition));
     }
 }

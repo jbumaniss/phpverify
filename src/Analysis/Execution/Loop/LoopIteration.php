@@ -7,6 +7,7 @@ namespace PHPVerify\Analysis\Execution\Loop;
 use PhpParser\Node\Stmt;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
+use PHPVerify\Analysis\Enum\InitializationEnum;
 use PHPVerify\Analysis\Enum\ObligationEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\ExecutionContextInterface;
@@ -17,9 +18,10 @@ use PHPVerify\Analysis\Smt\SmtBuilder;
  *
  * Variables the loop may modify, as its handlers declare, get fresh solver constants within their integer domain at
  * the head; every other variable keeps its value. The invariant is assumed there, so one symbolic iteration covers
- * every iteration. Each edge back to the head must keep every head variable with its sort, keep every undeclared
- * variable's exact value, re-establish the invariant and, for termination, decrease the measure from a non-negative
- * value. A variable first assigned inside the loop has no value at the head.
+ * every iteration. A modified variable without a value at entry is potentially initialized at the head: it may hold a
+ * value from an earlier iteration. Each edge back to the head must keep every head variable with its sort, keep every
+ * undeclared variable's exact value and initialization state, re-establish the invariant and, for termination,
+ * decrease the measure from a non-negative value.
  */
 final class LoopIteration
 {
@@ -29,6 +31,7 @@ final class LoopIteration
      * @param SymbolicStateData $head State at the head of an arbitrary iteration, assuming the invariant.
      * @param array<string, true> $modified Modified variables that have a value at the head.
      * @param ExpressionData|null $measure Termination measure at the head; null when none is declared or it cannot be compiled.
+     * @param (\Closure(SymbolicStateData): ExpressionData)|null $intrinsic Measure of a loop that terminates by construction, used when none is declared.
      */
     private function __construct(
         private readonly Stmt $loop,
@@ -36,6 +39,7 @@ final class LoopIteration
         private readonly SymbolicStateData $head,
         private readonly array $modified,
         private readonly ?ExpressionData $measure,
+        private readonly ?\Closure $intrinsic,
     ) {}
 
     /**
@@ -45,10 +49,11 @@ final class LoopIteration
      * @param SymbolicStateData $entry State entering the loop head for the first time.
      * @param list<string> $modified Variables the handlers of the repeated parts declare they may change, including in nested loops.
      * @param ExecutionContextInterface $context Context of the body.
+     * @param (\Closure(SymbolicStateData): ExpressionData)|null $intrinsic Measure of a loop that terminates by construction, such as foreach, used when the loop declares none; null requires a declared measure.
      * @return self|null Abstracted loop, or null when the path reads an undefined variable in a loop annotation.
      * @throws UnsupportedException When loops or the annotations are unsupported.
      */
-    public static function begin(Stmt $loop, SymbolicStateData $entry, array $modified, ExecutionContextInterface $context): ?self
+    public static function begin(Stmt $loop, SymbolicStateData $entry, array $modified, ExecutionContextInterface $context, ?\Closure $intrinsic = null): ?self
     {
         $loops = $context->loops();
         if (!self::establish($loop, $entry, ObligationEnum::LoopInvariantInitialization, $context)) {
@@ -59,13 +64,16 @@ final class LoopIteration
         $havocked = [];
         foreach ($modified as $name) {
             $value = $entry->variables[$name] ?? null;
-            if ($value !== null) {
-                $symbol = $loops->contracts()->fresh($name, $value->sort);
-                $havocked[$name] = true;
-                $head = $head
-                    ->assuming($loops->integers()->domain($value->sort, $symbol))
-                    ->withVariable($name, new ExpressionData($value->sort, $symbol));
+            if ($value === null) {
+                $head = $head->withPotential([$name]);
+                continue;
             }
+
+            $symbol = $loops->contracts()->fresh($name, $value->sort);
+            $havocked[$name] = true;
+            $head = $head
+                ->assuming($value->sort->domain($symbol, $loops->integers()))
+                ->withVariable($name, new ExpressionData($value->sort, $symbol));
         }
 
         $invariant = self::compile($head, $context, static fn (): ExpressionData => $loops->contracts()->invariant($loop, $head->variables));
@@ -74,11 +82,14 @@ final class LoopIteration
         }
 
         $head = $head->assuming($invariant->term);
-        $measure = $loops->contracts()->hasVariant($loop)
-            ? self::compile($head, $context, static fn (): ExpressionData => $loops->contracts()->variant($loop, $head->variables))
-            : null;
+        $declared = $loops->contracts()->hasVariant($loop);
+        $measure = match (true) {
+            $declared => self::compile($head, $context, static fn (): ExpressionData => $loops->contracts()->variant($loop, $head->variables)),
+            $intrinsic !== null => $intrinsic($head),
+            default => null,
+        };
 
-        return new self($loop, $context, $head, $havocked, $measure);
+        return new self($loop, $context, $head, $havocked, $measure, $declared ? null : $intrinsic);
     }
 
     /**
@@ -95,16 +106,33 @@ final class LoopIteration
      * Checks a state returning to the loop head: its frame, invariant preservation and measure decrease.
      *
      * @param SymbolicStateData $state State about to re-enter the loop head.
-     * @throws UnsupportedException When a head variable is removed, changes its sort, or changes its value without being declared modified.
+     * @throws UnsupportedException When a head variable is removed, changes its sort, or changes its value without being declared modified, or a variable's initialization state changes without being declared.
      */
     public function back(SymbolicStateData $state): void
     {
         foreach ($this->head->variables as $name => $atHead) {
-            $this->requireFramed($name, $atHead, $state->variables[$name] ?? null);
+            $value = self::converted($state->variables[$name] ?? null, $atHead);
+            $this->requireFramed($name, $atHead, $value);
+            $state = $value === null ? $state : $state->withVariable($name, $value);
         }
+
+        $this->requireInitializationFramed($state);
 
         self::establish($this->loop, $state, ObligationEnum::LoopInvariantPreservation, $this->context);
         $this->decrease($state);
+    }
+
+    /**
+     * Converts a value returning to the head to the head variable's type when that type accepts it, as `array<int>`
+     * accepts the empty array and `?int` an `int`; other values are returned unchanged.
+     *
+     * @param ExpressionData|null $value Value returning to the head; null when removed.
+     * @param ExpressionData $atHead Value at the head.
+     * @return ExpressionData|null Value of the head type where possible.
+     */
+    private static function converted(?ExpressionData $value, ExpressionData $atHead): ?ExpressionData
+    {
+        return $value !== null && !$value->sort->equals($atHead->sort) && $value->convertsTo($atHead->sort) ? $value->convertTo($atHead->sort) : $value;
     }
 
     /**
@@ -121,7 +149,7 @@ final class LoopIteration
     private function requireFramed(string $name, ExpressionData $atHead, ?ExpressionData $value): void
     {
         $problem = match (true) {
-            $value?->sort !== $atHead->sort => "changes from {$atHead->sort->value} to " . ($value?->sort->value ?? 'no value'),
+            $value === null || !$value->sort->equals($atHead->sort) => "changes from {$atHead->sort->name()} to " . ($value?->sort->name() ?? 'no value'),
             isset($this->modified[$name]), $value->term === $atHead->term => null,
             default => 'changes without being declared modified',
         };
@@ -131,9 +159,36 @@ final class LoopIteration
     }
 
     /**
+     * Requires every variable without a value at the head to be representable by the head state when it returns there.
+     *
+     * A potentially initialized head variable admits any state. A definitely uninitialized one must stay so, since
+     * the head state would otherwise prove its absence in iterations where it exists; a handler introducing a variable
+     * it does not declare therefore makes the loop unsupported instead of unsound.
+     *
+     * @param SymbolicStateData $state State about to re-enter the loop head.
+     * @throws UnsupportedException When a variable definitely uninitialized at the head is not so on return.
+     */
+    private function requireInitializationFramed(SymbolicStateData $state): void
+    {
+        $names = array_diff([...$state->listed(), ...$this->head->listed()], array_keys($this->head->variables));
+        if ($state->unlisted !== $this->head->unlisted && $this->head->unlisted === InitializationEnum::Uninitialized) {
+            throw new UnsupportedException('Unsupported loop: an iteration loses which variables are uninitialized.');
+        }
+
+        foreach (array_unique($names) as $name) {
+            $atHead = $this->head->initialization($name);
+            $returning = $state->initialization($name);
+            if ($atHead === InitializationEnum::Uninitialized && $returning !== $atHead) {
+                throw new UnsupportedException("Unsupported loop: \${$name} becomes {$returning->description()} in an iteration without being declared modified.");
+            }
+        }
+    }
+
+    /**
      * Records that the measure may fail to decrease from a non-negative value on the way back to the head.
      *
-     * Without a measure, termination cannot be established for any iteration that returns to the head.
+     * Without a measure, termination cannot be established for any iteration that returns to the head. A declared
+     * measure takes precedence over an intrinsic one.
      *
      * @param SymbolicStateData $state State about to re-enter the loop head.
      */
@@ -147,7 +202,9 @@ final class LoopIteration
             return;
         }
 
-        $next = self::compile($state, $this->context, fn (): ExpressionData => $contracts->variant($this->loop, $state->variables));
+        $next = $this->intrinsic !== null
+            ? ($this->intrinsic)($state)
+            : self::compile($state, $this->context, fn (): ExpressionData => $contracts->variant($this->loop, $state->variables));
         if ($next !== null) {
             $decreases = SmtBuilder::and(
                 SmtBuilder::apply('>=', $this->measure->term, SmtBuilder::integer(0)),

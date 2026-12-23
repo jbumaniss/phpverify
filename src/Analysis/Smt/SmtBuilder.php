@@ -92,6 +92,57 @@ final class SmtBuilder
     }
 
     /**
+     * Returns a symbol that occurs in none of the terms, so a let binding it captures none of their symbols.
+     *
+     * @param string $stem Symbol prefix, such as `s!`, which no generated constant uses.
+     * @param list<string> $terms Terms the binding encloses.
+     * @return string Stem followed by the first number found in no term.
+     */
+    public static function unusedName(string $stem, array $terms): string
+    {
+        $text = implode(' ', $terms);
+        $number = 0;
+        while (str_contains($text, $stem . $number)) {
+            ++$number;
+        }
+
+        return $stem . $number;
+    }
+
+    /**
+     * Formats a PHP byte string as an SMT-LIB string literal, one character per byte.
+     *
+     * Printable ASCII other than the quote and backslash is written as is, every other byte as a `\u{..}` escape.
+     *
+     * @param string $bytes PHP string.
+     * @return string SMT string literal.
+     */
+    public static function string(string $bytes): string
+    {
+        $characters = array_map(
+            static fn (string $byte): string => preg_match('/^[\x20-\x7e]$/', $byte) === 1 && $byte !== '"' && $byte !== '\\'
+                ? $byte
+                : sprintf('\\u{%x}', ord($byte)),
+            $bytes === '' ? [] : str_split($bytes),
+        );
+
+        return '"' . implode('', $characters) . '"';
+    }
+
+    /**
+     * Builds the constraint that a string consists of bytes: characters in the range 0 to 255.
+     *
+     * @param string $term SMT string term.
+     * @return string Boolean SMT term.
+     */
+    public static function byteString(string $term): string
+    {
+        $index = self::unusedName('c!', [$term]);
+
+        return "(forall (({$index} Int)) (=> (and (<= 0 {$index}) (< {$index} (str.len {$term}))) (<= (str.to_code (str.at {$term} {$index})) 255)))";
+    }
+
+    /**
      * Formats an integer as an SMT-LIB numeral.
      *
      * @param int $value Integer value.
@@ -131,5 +182,74 @@ final class SmtBuilder
             1 => $terms[0],
             default => self::apply($operator, ...$terms),
         };
+    }
+
+    /**
+     * Lists the declarations every script using these terms must contain before its constants.
+     *
+     * @return list<string> SMT-LIB declarations.
+     */
+    public static function preamble(): array
+    {
+        return ['(declare-datatypes (T) ((Nullable null (some (some_value T)))))', ...PhpArraySmt::declarations()];
+    }
+
+    /**
+     * Returns the sort of values that are null or of the inner sort.
+     *
+     * @param string $inner SMT sort of the non-null values.
+     * @return string SMT sort.
+     */
+    public static function nullableSort(string $inner): string
+    {
+        return "(Nullable {$inner})";
+    }
+
+    /**
+     * Returns the null value of a nullable sort.
+     *
+     * @param string $sort Nullable SMT sort.
+     * @return string SMT term.
+     */
+    public static function null(string $sort): string
+    {
+        return "(as null {$sort})";
+    }
+
+    /**
+     * Wraps a non-null value in its nullable sort.
+     *
+     * The constructor is qualified with its sort, which solvers cannot always infer for parametric datatypes.
+     *
+     * @param string $term SMT term of the inner value.
+     * @param string $sort Nullable SMT sort.
+     * @return string SMT term.
+     */
+    public static function some(string $term, string $sort): string
+    {
+        return "((as some {$sort}) {$term})";
+    }
+
+    /**
+     * Tests whether a nullable value is null, by comparison with the null of its sort rather than a recognizer, which solvers may resolve to another instance of the datatype.
+     *
+     * @param string $term SMT term of a nullable sort.
+     * @param string $sort Nullable SMT sort.
+     * @return string Boolean SMT term.
+     */
+    public static function isNull(string $term, string $sort): string
+    {
+        return self::apply('=', $term, self::null($sort));
+    }
+
+    /**
+     * Returns the inner value of a non-null nullable value; unspecified for null.
+     *
+     * @param string $term SMT term of a nullable sort.
+     * @return string SMT term of the inner sort.
+     */
+    public static function nonNull(string $term): string
+    {
+        return "(some_value {$term})";
     }
 }

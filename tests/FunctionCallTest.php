@@ -150,7 +150,7 @@ final class FunctionCallTest extends TestCase
             function natural(int $x): int { if ($x >= 0) { return $x; } return 0; }
             #[\PHPVerify\Ensures('$result >= 1')]
             function successor(int $y): int { return natural($y) + 1; }
-            PHP, 'successor', $unknown, 'Cannot establish integer safety.'];
+            PHP, 'successor', $unknown, 'Cannot establish operation safety.'];
 
         yield 'result domain below the maximum' => [<<<'PHP'
             #[\PHPVerify\Ensures('$result >= 0 && $result < 9223372036854775807')]
@@ -169,7 +169,7 @@ final class FunctionCallTest extends TestCase
         yield 'unsafe built-in call statement' => [<<<'PHP'
             #[\PHPVerify\Ensures('$result === $x')]
             function discarded(int $x): int { intdiv($x, 0); return $x; }
-            PHP, 'discarded', $unknown, 'Cannot establish integer safety.'];
+            PHP, 'discarded', $unknown, 'Cannot establish operation safety.'];
 
         yield 'postcondition not implied by a weak callee contract is never disproved' => [<<<'PHP'
             #[\PHPVerify\Ensures('$result >= 0')]
@@ -365,7 +365,7 @@ final class FunctionCallTest extends TestCase
         yield 'abs of the minimum' => [<<<'PHP'
             #[\PHPVerify\Ensures('$result >= 0')]
             function magnitude(int $x): int { return abs($x); }
-            PHP, 'magnitude', $unknown, 'Cannot establish integer safety.'];
+            PHP, 'magnitude', $unknown, 'Cannot establish operation safety.'];
 
         yield 'min and max clamp' => [<<<'PHP'
             #[\PHPVerify\Requires('$low <= $high')]

@@ -48,6 +48,12 @@ class BuiltinFunctionRegistry
             new AbsFunction(),
             new MinMaxFunction('min'),
             new MinMaxFunction('max'),
+            new StrlenFunction(),
+            ...StringPredicateFunction::defaults(),
+            new CountFunction(),
+            new ArrayKeyExistsFunction(),
+            new ArrayKeyExistsFunction('key_exists'),
+            new ArrayIsListFunction(),
         ];
     }
 }

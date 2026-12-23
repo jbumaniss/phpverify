@@ -8,6 +8,7 @@ use PhpParser\Error;
 use PhpParser\Node;
 use PhpParser\Node\Stmt;
 use PhpParser\Parser;
+use PHPVerify\Analysis\Compiler\ContractExpressionCompiler;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Data\ExecutionResultData;
 use PHPVerify\Analysis\Data\ExpressionData;
@@ -22,6 +23,7 @@ use PHPVerify\Contract\ContractReader;
 use PHPVerify\Contract\LoopContractReader;
 use PHPVerify\Contract\Data\ContractsData;
 use PHPVerify\Contract\Data\SignatureData;
+use PHPVerify\Contract\PhpDoc\PhpDocVariableTypes;
 use PHPVerify\Contract\SignatureReader;
 use PHPVerify\Solver\Solver;
 use PHPVerify\Solver\SolverResult;
@@ -64,8 +66,8 @@ readonly class FunctionVerifier
     ) {
         $this->signatures = $signatures ?? new SignatureReader();
         $this->contracts = $contracts ?? new ContractReader($parser);
-        $this->engine = $engine ?? new ExecutionEngine();
-        $this->contractCompiler = $contractCompiler ?? new ExpressionCompiler(
+        $this->engine = $engine ?? new ExecutionEngine(variableTypes: new PhpDocVariableTypes());
+        $this->contractCompiler = $contractCompiler ?? new ContractExpressionCompiler(
             new MathematicalIntegerSemantics(),
             limits: $this->engine->limits(),
             functions: $this->engine->functions(),
@@ -184,7 +186,7 @@ readonly class FunctionVerifier
     }
 
     /**
-     * Builds the feasible, well-defined precondition from parameter domains and preconditions.
+     * Builds the feasible, well-defined precondition from parameter domains, declared refinements and preconditions.
      *
      * @param SignatureData $signature Symbolic signature.
      * @param ContractsData $contracts Function contracts.
@@ -195,7 +197,7 @@ readonly class FunctionVerifier
     {
         $requires = $this->clauses($contracts->requires, $signature->parameters);
         $this->assertDefined($signature, $requires);
-        $precondition = SmtBuilder::and(...[...$signature->domain, $requires->term]);
+        $precondition = SmtBuilder::and(...[...$signature->domain, $signature->refinement($signature->parameters), $requires->term]);
         $feasibility = $this->solver->check($signature->symbols, $precondition);
 
         return match ($feasibility->status) {
@@ -214,7 +216,7 @@ readonly class FunctionVerifier
      */
     private function assertDefined(SignatureData $signature, ExpressionData $requires): void
     {
-        $undefined = $requires->isSafe() ? null : $this->solver->check($signature->symbols, SmtBuilder::and(...[...$signature->domain, SmtBuilder::not($requires->safe)]));
+        $undefined = $requires->isSafe() ? null : $this->solver->check($signature->symbols, SmtBuilder::and(...[...$signature->domain, $signature->refinement($signature->parameters), SmtBuilder::not($requires->safe)]));
         if ($undefined !== null && $undefined->status !== SolverStatus::Unsatisfiable) {
             throw new UnsupportedException('Cannot establish ' . ObligationEnum::ContractDefinedness->description() . '. ' . $undefined->diagnostic);
         }
@@ -226,14 +228,15 @@ readonly class FunctionVerifier
      * @param SignatureData $signature Symbolic signature.
      * @param ContractsData $contracts Function contracts.
      * @param ExecutionResultData $execution Explored body.
-     * @return list<ExpressionData> Postcondition conjunction per return, in the order of $execution->returns.
+     * @return list<ExpressionData> Conjunction of the postconditions and the return declaration's refinements per return, in the order of $execution->returns.
      */
     private function ensured(SignatureData $signature, ContractsData $contracts, ExecutionResultData $execution): array
     {
         return array_map(function (ReturnPointData $return) use ($signature, $contracts): ExpressionData {
             $scope = [...$signature->parameters, $this->signatures->naming()->resultVariable() => $return->value];
+            $ensures = $this->clauses($contracts->ensures, $scope);
 
-            return $this->clauses($contracts->ensures, $scope);
+            return new ExpressionData(SortEnum::Bool, SmtBuilder::and($signature->returnRefinement($return->value->term), $ensures->term), $ensures->safe);
         }, $execution->returns);
     }
 

@@ -15,12 +15,11 @@ use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\ReturnPointData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Enum\ObligationEnum;
-use PHPVerify\Analysis\Enum\SortEnum;
+use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\Loop\LoopContext;
 use PHPVerify\Analysis\Loop\LoopContractResolverInterface;
 use PHPVerify\Analysis\Policy\AnalysisLimitsPolicy;
-use PHPVerify\Analysis\Smt\SmtBuilder;
 
 /**
  * Explores one function body path by path, dispatching statements to handlers; single use per body.
@@ -46,7 +45,7 @@ final class ControlFlowExecutor implements ExecutionContextInterface
      * @param list<StatementHandlerInterface> $handlers Statement handlers in priority order.
      * @param AnalysisLimitsPolicy $limits Exploration limits.
      * @param array<string, ExpressionData> $parameters Initial symbolic value of each parameter.
-     * @param SortEnum $returnSort Required sort of returned values.
+     * @param TypeInterface $returnSort Required type of returned values.
      * @param CallResolverInterface|null $calls Contracts of callees; null makes calls that need one unsupported.
      * @param LoopContractResolverInterface|null $loops Loop invariants and measures; null makes loops unsupported.
      */
@@ -55,7 +54,7 @@ final class ControlFlowExecutor implements ExecutionContextInterface
         private readonly array $handlers,
         private readonly AnalysisLimitsPolicy $limits,
         private readonly array $parameters,
-        private readonly SortEnum $returnSort,
+        private readonly TypeInterface $returnSort,
         ?CallResolverInterface $calls = null,
         ?LoopContractResolverInterface $loops = null,
     ) {
@@ -74,7 +73,7 @@ final class ControlFlowExecutor implements ExecutionContextInterface
      */
     public function analyse(array $statements): ExecutionResultData
     {
-        foreach ($this->walk($statements, [new SymbolicStateData(SmtBuilder::true(), $this->parameters)]) as $state) {
+        foreach ($this->walk($statements, [SymbolicStateData::entry($this->parameters)]) as $state) {
             $this->obligations->add(ObligationEnum::ReturnCoverage, $state->path);
         }
 
@@ -127,7 +126,7 @@ final class ControlFlowExecutor implements ExecutionContextInterface
     }
 
     /** @inheritDoc */
-    public function returnSort(): SortEnum
+    public function returnSort(): TypeInterface
     {
         return $this->returnSort;
     }

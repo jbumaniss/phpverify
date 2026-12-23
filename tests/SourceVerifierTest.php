@@ -253,7 +253,7 @@ final class SourceVerifierTest extends TestCase
             function overflow(int $x): int { $y = $x + 1; return 0; }
             PHP,
             VerificationStatus::Unknown,
-            'Cannot establish integer safety.',
+            'Cannot establish operation safety.',
         ];
 
         yield 'assignment at lower overflow boundary' => [
@@ -271,7 +271,7 @@ final class SourceVerifierTest extends TestCase
             function previous(int $x): int { $y = $x - 1; return $y; }
             PHP,
             VerificationStatus::Unknown,
-            'Cannot establish integer safety.',
+            'Cannot establish operation safety.',
         ];
 
         yield 'branch guards assignment overflow' => [
@@ -367,13 +367,13 @@ final class SourceVerifierTest extends TestCase
             'Expr_AssignRef',
         ];
 
-        yield 'unsupported array element assignment' => [
+        yield 'element assignment creates an array' => [
             <<<'PHP'
-            #[\PHPVerify\Ensures('$result === 1')]
-            function element(int $x): int { $items[0] = $x; return 1; }
+            #[\PHPVerify\Ensures('$result === $x')]
+            function element(int $x): int { $items[0] = $x; return $items[0]; }
             PHP,
-            VerificationStatus::Unknown,
-            'Only assignments to local variables are supported.',
+            VerificationStatus::Verified,
+            'All postconditions hold',
         ];
 
         yield 'unsupported list assignment' => [
@@ -382,7 +382,7 @@ final class SourceVerifierTest extends TestCase
             function destructure(int $x): int { [$a] = $x; return 1; }
             PHP,
             VerificationStatus::Unknown,
-            'Only assignments to local variables are supported.',
+            'Only assignments to local variables and their elements are supported.',
         ];
 
         yield 'unsupported superglobal assignment' => [
@@ -391,7 +391,7 @@ final class SourceVerifierTest extends TestCase
             function superglobal(int $x): int { $_GET = $x; return 1; }
             PHP,
             VerificationStatus::Unknown,
-            'Only assignments to local variables are supported.',
+            'Only assignments to local variables and their elements are supported.',
         ];
 
         yield 'postfix increment yields the previous value' => [
@@ -437,7 +437,7 @@ final class SourceVerifierTest extends TestCase
             function increment(int $x): int { $x++; return 0; }
             PHP,
             VerificationStatus::Unknown,
-            'Cannot establish integer safety.',
+            'Cannot establish operation safety.',
         ];
 
         yield 'increment just below the integer maximum' => [
@@ -455,7 +455,7 @@ final class SourceVerifierTest extends TestCase
             function decrement(int $x): int { --$x; return 0; }
             PHP,
             VerificationStatus::Unknown,
-            'Cannot establish integer safety.',
+            'Cannot establish operation safety.',
         ];
 
         yield 'postfix increment overflow is checked although its value is the old one' => [
@@ -464,7 +464,7 @@ final class SourceVerifierTest extends TestCase
             function postfix(int $x): int { return $x++; }
             PHP,
             VerificationStatus::Unknown,
-            'Cannot establish integer safety.',
+            'Cannot establish operation safety.',
         ];
 
         yield 'compound assignments' => [
@@ -492,7 +492,7 @@ final class SourceVerifierTest extends TestCase
             function grow(int $x): int { $x *= 2; return 0; }
             PHP,
             VerificationStatus::Unknown,
-            'Cannot establish integer safety.',
+            'Cannot establish operation safety.',
         ];
 
         yield 'incorrect compound assignment' => [
@@ -615,13 +615,13 @@ final class SourceVerifierTest extends TestCase
             'Expr_AssignOp_Coalesce',
         ];
 
-        yield 'unsupported compound concatenation' => [
+        yield 'unsupported compound exponentiation' => [
             <<<'PHP'
             #[\PHPVerify\Ensures('$result === 1')]
-            function concat(int $x): int { $x .= 1; return 1; }
+            function power(int $x): int { $x **= 2; return 1; }
             PHP,
             VerificationStatus::Unknown,
-            'Expr_BinaryOp_Concat',
+            'Expr_BinaryOp_Pow',
         ];
 
         yield 'increment of an undefined variable' => [
@@ -648,7 +648,7 @@ final class SourceVerifierTest extends TestCase
             function superglobal(int $x): int { $_GET++; return 1; }
             PHP,
             VerificationStatus::Unknown,
-            'Only assignments to local variables are supported.',
+            'Only assignments to local variables and their elements are supported.',
         ];
 
         yield 'exact division' => [
@@ -666,7 +666,7 @@ final class SourceVerifierTest extends TestCase
             function halve(int $x): int { return $x / 2; }
             PHP,
             VerificationStatus::Unknown,
-            'Cannot establish integer safety.',
+            'Cannot establish operation safety.',
         ];
 
         yield 'division by zero' => [
@@ -676,7 +676,7 @@ final class SourceVerifierTest extends TestCase
             function divide(int $x, int $y): int { return $y / $x; }
             PHP,
             VerificationStatus::Unknown,
-            'Cannot establish integer safety.',
+            'Cannot establish operation safety.',
         ];
 
         yield 'division of the integer minimum by minus one' => [
@@ -686,7 +686,7 @@ final class SourceVerifierTest extends TestCase
             function divide(int $x): int { return $x / -1; }
             PHP,
             VerificationStatus::Unknown,
-            'Cannot establish integer safety.',
+            'Cannot establish operation safety.',
         ];
 
         yield 'division of the integer minimum by one' => [
@@ -731,7 +731,7 @@ final class SourceVerifierTest extends TestCase
             function remainder(int $x, int $d): int { return $x % $d; }
             PHP,
             VerificationStatus::Unknown,
-            'Cannot establish integer safety.',
+            'Cannot establish operation safety.',
         ];
 
         yield 'compound division and modulo' => [
@@ -759,7 +759,7 @@ final class SourceVerifierTest extends TestCase
             function quotient(int $x, int $d): int { return \intdiv($x, $d); }
             PHP,
             VerificationStatus::Unknown,
-            'Cannot establish integer safety.',
+            'Cannot establish operation safety.',
         ];
 
         yield 'unsupported unqualified intdiv in a namespace' => [
@@ -862,7 +862,7 @@ final class SourceVerifierTest extends TestCase
             function absolute(int $x): int { return abs($x); }
             PHP,
             VerificationStatus::Unknown,
-            'Cannot establish integer safety.',
+            'Cannot establish operation safety.',
         ];
 
         yield 'static method and aliases' => [

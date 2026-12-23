@@ -55,8 +55,8 @@ final class MinMaxFunction implements BuiltinFunctionInterface
     public function compile(array $arguments, ExpressionCompiler $compiler): ExpressionData
     {
         $terms = array_map(static fn (ExpressionData $argument): string => $argument->requireSort(SortEnum::Int)->term, $arguments);
-        $selected = self::unusedName('s!', $terms);
-        $next = self::unusedName('a!', $terms);
+        $selected = SmtBuilder::unusedName('s!', $terms);
+        $next = SmtBuilder::unusedName('a!', $terms);
         $kept = SmtBuilder::apply('ite', SmtBuilder::apply($this->name === 'min' ? '<=' : '>=', $selected, $next), $selected, $next);
         $body = $selected;
         for ($index = count($terms) - 1; $index > 0; --$index) {
@@ -68,23 +68,5 @@ final class MinMaxFunction implements BuiltinFunctionInterface
             SmtBuilder::let($selected, $terms[0], $body),
             SmtBuilder::and(...array_map(static fn (ExpressionData $argument): string => $argument->safe, $arguments)),
         );
-    }
-
-    /**
-     * Returns a symbol that occurs in none of the terms, so binding it captures none of their symbols.
-     *
-     * @param string $stem Symbol prefix.
-     * @param list<string> $terms Argument terms.
-     * @return string Stem followed by the first number not found in any term.
-     */
-    private static function unusedName(string $stem, array $terms): string
-    {
-        $text = implode(' ', $terms);
-        $number = 0;
-        while (str_contains($text, $stem . $number)) {
-            ++$number;
-        }
-
-        return $stem . $number;
     }
 }
