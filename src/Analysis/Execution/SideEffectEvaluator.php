@@ -9,9 +9,11 @@ use PhpParser\Node\Expr;
 use PhpParser\Node\Expr\BinaryOp;
 use PhpParser\Node\Scalar;
 use PHPVerify\Analysis\Call\CallResolverInterface;
+use PHPVerify\Analysis\Call\ObjectCallResolverInterface;
 use PHPVerify\Analysis\Compiler\EvaluationOrderInterface;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Compiler\Rule\CallResultRule;
+use PHPVerify\Analysis\Compiler\Rule\PropertyFetchRule;
 use PHPVerify\Analysis\Compiler\Rule\UpdateValueRule;
 use PHPVerify\Analysis\Data\EvaluationData;
 use PHPVerify\Analysis\Data\ExpressionData;
@@ -77,6 +79,7 @@ final class SideEffectEvaluator
     {
         $scan = $this->compiler->scan($expression);
         $this->assertOrderIndependent($scan);
+        $this->assertPropertyWritesStandAlone($expression, $scan);
 
         $results = [];
         if (!$this->walk($expression, $scan, $state, $results, $obligations)) {
@@ -215,12 +218,15 @@ final class SideEffectEvaluator
             $arguments[] = $value->withoutSafety();
         }
 
-        $instance = $calls->instantiate($call, $arguments);
+        $instance = $calls instanceof ObjectCallResolverInterface && $state->heap !== null
+            ? $calls->instantiateIn($call, $arguments, $state)
+            : $calls->instantiate($call, $arguments);
         $path = $obligations->assumeEstablished(ObligationEnum::CalleePrecondition, $state->path, $instance->precondition);
         $results[] = UpdateValueRule::resultName($call);
         $state = $state
             ->withPath(SmtBuilder::and($path, $instance->assumption))
             ->withVariable(UpdateValueRule::resultName($call), $instance->result);
+        $state = $instance->heap === null ? $state : $state->withHeap($instance->heap);
 
         return true;
     }
@@ -252,6 +258,10 @@ final class SideEffectEvaluator
     private function apply(Expr $update, SymbolicStateData &$state, array &$results, ProofObligationCollector $obligations): bool
     {
         $this->budget->spend();
+        if ($update->var instanceof Expr\PropertyFetch) {
+            return $this->writeProperty($update, $update->var, $state, $results, $obligations);
+        }
+
         $target = $this->target($update);
         $assigned = match (true) {
             $update instanceof Expr\Assign => $update->expr,
@@ -278,6 +288,68 @@ final class SideEffectEvaluator
             ->withVariable(UpdateValueRule::resultName($update), $previous?->withoutSafety() ?? $value->withoutSafety());
 
         return true;
+    }
+
+    /**
+     * Stores a value into a property of an object, as a whole-property assignment.
+     *
+     * The write is safe where the receiver is not null and a readonly property is still uninitialized; the heap
+     * services decide which objects the analysed code may write.
+     *
+     * @param Expr $update Assignment whose assigned expression has been evaluated.
+     * @param Expr\PropertyFetch $target Assigned property.
+     * @param SymbolicStateData $state State, advanced past the write.
+     * @param list<string> $results Names of bound update results.
+     * @param ProofObligationCollector $obligations Collector receiving safety and initialization obligations.
+     * @return bool False when the path reads an undefined variable.
+     * @throws UnsupportedException For compound updates, element writes, inaccessible or restricted properties, or values of another type.
+     */
+    private function writeProperty(Expr $update, Expr\PropertyFetch $target, SymbolicStateData &$state, array &$results, ProofObligationCollector $obligations): bool
+    {
+        if (!$update instanceof Expr\Assign || !$target->name instanceof Node\Identifier) {
+            throw new UnsupportedException('Only plain assignments to named properties are supported.');
+        }
+
+        $receiver = $this->compileScanned($target->var, $state, $obligations);
+        $value = $this->compileScanned($update->expr, $state, $obligations);
+        if ($receiver === null || $value === null) {
+            return false;
+        }
+
+        $heap = $state->heap ?? throw new UnsupportedException('Unsupported property write: object state is not available.');
+        $property = PropertyFetchRule::property($receiver, $target->name->toString(), $this->compiler);
+        $reference = PropertyFetchRule::reference($receiver);
+        $restriction = $this->compiler->heaps()->writeRestriction($property, $reference->term);
+        if ($restriction !== null) {
+            throw new UnsupportedException($restriction);
+        }
+
+        $stored = $value->convertTo($property->type);
+        $writable = $property->readonly ? SmtBuilder::not($heap->isInitialized($property, $reference->term)) : SmtBuilder::true();
+        $write = $stored->withSafety(SmtBuilder::and($reference->safe, $writable));
+        $results[] = UpdateValueRule::resultName($update);
+        $state = $state
+            ->withPath($obligations->assumeSafe($state->path, $write))
+            ->withHeap($heap->withStored($property, $reference->term, $stored->term))
+            ->withVariable(UpdateValueRule::resultName($update), $stored->withoutSafety());
+
+        return true;
+    }
+
+    /**
+     * Rejects property writes nested in larger expressions, whose other operands PHP may evaluate before or after the write.
+     *
+     * @param Expr $expression Evaluated expression.
+     * @param UpdateScanData $scan Its scan.
+     * @throws UnsupportedException When a property write is not the whole expression or its assigned expression writes a property.
+     */
+    private function assertPropertyWritesStandAlone(Expr $expression, UpdateScanData $scan): void
+    {
+        foreach ($scan->updates as [$update]) {
+            if (UpdateValueRule::isUpdate($update) && ($update->var ?? null) instanceof Expr\PropertyFetch && $update !== $expression) {
+                throw new UnsupportedException('Unsupported property write inside a larger expression: write the property in its own statement.');
+            }
+        }
     }
 
     /**

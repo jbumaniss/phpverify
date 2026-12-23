@@ -5,24 +5,36 @@ declare(strict_types=1);
 namespace PHPVerify\Analysis\Heap;
 
 use PHPVerify\Analysis\Data\ClassModelData;
+use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\HeapData;
 use PHPVerify\Analysis\Data\PropertyModelData;
 use PHPVerify\Analysis\Enum\VisibilityEnum;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
 use PHPVerify\Analysis\Smt\SmtBuilder;
+use PHPVerify\Analysis\Type\NullableType;
+use PHPVerify\Analysis\Type\ObjectType;
 
 /**
- * Heap services of one analysis, shared by the program and contract compilers: the heap expressions read,
- * the class whose code is analysed, the classes whose objects the analysis reasons about, and the solver
- * constants and facts object state introduces.
+ * Heap services of one analysis, shared by the program and contract compilers: the heap and path expressions
+ * read, the class whose code is analysed, the object under construction, the classes whose objects are trusted,
+ * and the solver constants and facts object state introduces.
+ *
+ * Facts are conditions every real execution satisfies, such as a stored reference denoting an existing object;
+ * each is recorded under the path condition it was derived on and assumed for the whole body.
  */
 final class HeapScope
 {
     private ?HeapData $heap = null;
 
+    private string $path = 'true';
+
     private ?string $classKey = null;
 
     private ?string $base = null;
+
+    private ?string $constructing = null;
+
+    private ?ClassTrustInterface $trust = null;
 
     /** @var array<string, string> */
     private array $symbols = [];
@@ -30,19 +42,30 @@ final class HeapScope
     /** @var array<string, ClassModelData> */
     private array $touched = [];
 
+    /** @var array<string, true> */
+    private array $facts = [];
+
+    private bool $observed = false;
+
     /**
-     * Starts a new analysis, forgetting the classes and constants of the previous one.
+     * Starts a new analysis, forgetting the classes, constants and facts of the previous one.
      *
      * @param string|null $base Name prefix of the heap's solver constants; null models no object state.
      * @param string|null $classKey Lower-case fully qualified name of the class whose code is analysed, deciding which properties it may access; null outside classes.
+     * @param ClassTrustInterface|null $trust Classes whose objects are well-formed; null trusts none.
      */
-    public function begin(?string $base, ?string $classKey = null): void
+    public function begin(?string $base, ?string $classKey = null, ?ClassTrustInterface $trust = null): void
     {
         $this->heap = null;
+        $this->path = SmtBuilder::true();
         $this->base = $base;
         $this->classKey = $classKey;
+        $this->constructing = null;
+        $this->trust = $trust;
         $this->symbols = [];
         $this->touched = [];
+        $this->facts = [];
+        $this->observed = false;
     }
 
     /**
@@ -56,21 +79,42 @@ final class HeapScope
     }
 
     /**
-     * Runs a compilation reading the given heap.
+     * Declares the object a constructor creates, which is not well-formed until the constructor returns.
+     *
+     * @param string $reference SMT term of the object's reference.
+     */
+    public function construct(string $reference): void
+    {
+        $this->constructing = $reference;
+    }
+
+    /**
+     * Returns the object under construction.
+     *
+     * @return string|null SMT term of its reference, or null outside constructors.
+     */
+    public function constructing(): ?string
+    {
+        return $this->constructing;
+    }
+
+    /**
+     * Runs a compilation reading the given heap on the given path.
      *
      * @template T
      * @param HeapData|null $heap Heap property reads use; null makes them unsupported.
      * @param \Closure(): T $compilation Compilation to run.
+     * @param string $path Path condition under which facts derived by the compilation hold.
      * @return T Result of the compilation.
      */
-    public function within(?HeapData $heap, \Closure $compilation): mixed
+    public function within(?HeapData $heap, \Closure $compilation, string $path = 'true'): mixed
     {
-        $outer = $this->heap;
-        $this->heap = $heap;
+        [$outerHeap, $outerPath] = [$this->heap, $this->path];
+        [$this->heap, $this->path] = [$heap, $path];
         try {
             return $compilation();
         } finally {
-            $this->heap = $outer;
+            [$this->heap, $this->path] = [$outerHeap, $outerPath];
         }
     }
 
@@ -103,6 +147,23 @@ final class HeapScope
     public function mayAccess(PropertyModelData $property): bool
     {
         return $property->visibility === VisibilityEnum::Public || $this->classKey === $property->owner;
+    }
+
+    /**
+     * Explains why the analysed code may not write a property of an object.
+     *
+     * Only the object under construction may be written: writes to existing objects need declared modification
+     * contracts, which the analysis does not support yet.
+     *
+     * @param PropertyModelData $property Written property.
+     * @param string $reference SMT term of the receiver's reference.
+     * @return string|null Reason, or null when the write is allowed.
+     */
+    public function writeRestriction(PropertyModelData $property, string $reference): ?string
+    {
+        return $this->constructing !== null && $reference === $this->constructing && $this->classKey === $property->owner
+            ? null
+            : "Unsupported write to {$property->slot()}: only properties of the object a constructor creates can be written.";
     }
 
     /**
@@ -141,9 +202,101 @@ final class HeapScope
     }
 
     /**
+     * Records a fact that holds on the current path of every real execution.
+     *
+     * @param string $fact Boolean SMT term.
+     */
+    public function assume(string $fact): void
+    {
+        $guarded = SmtBuilder::implies($this->path, $fact);
+        if ($guarded !== SmtBuilder::true()) {
+            $this->facts[$guarded] = true;
+        }
+    }
+
+    /**
+     * Records that the analysis read object state, whose values at entry may include states no execution reaches.
+     */
+    public function observe(): void
+    {
+        $this->observed = true;
+    }
+
+    /**
+     * Tells whether the analysis read object state.
+     *
+     * @return bool True after some property read.
+     */
+    public function observed(): bool
+    {
+        return $this->observed;
+    }
+
+    /**
+     * Builds what every real execution guarantees about a value read from or stored in the heap: it lies in its type's
+     * domain and, if it is an object reference, denotes an existing, well-formed object.
+     *
+     * @param ExpressionData $value Value of any type.
+     * @param HeapData $heap Heap in which the value is observed.
+     * @param IntegerSemanticsInterface $integers Integer semantics defining integer ranges.
+     * @return string Boolean SMT term.
+     */
+    public function valueFacts(ExpressionData $value, HeapData $heap, IntegerSemanticsInterface $integers): string
+    {
+        return SmtBuilder::and($value->sort->domain($value->term, $integers), $this->objectFacts($value, $heap));
+    }
+
+    /**
+     * Builds what every real execution guarantees about an object reference obtained in a heap: it denotes an
+     * existing object of its class which, if the class is trusted, is well-formed.
+     *
+     * @param ExpressionData $value Value of any type.
+     * @param HeapData $heap Heap in which the reference is observed.
+     * @return string Boolean SMT term; true for values that are not object references.
+     */
+    public function objectFacts(ExpressionData $value, HeapData $heap): string
+    {
+        $type = ObjectType::of($value->sort);
+        if ($type === null) {
+            return SmtBuilder::true();
+        }
+
+        $reference = $value->sort instanceof NullableType ? SmtBuilder::nonNull($value->term) : $value->term;
+        $facts = SmtBuilder::and($heap->isAllocated($type, $reference), $this->wellFormed($type, $heap, $reference));
+
+        return $value->sort instanceof NullableType ? SmtBuilder::or($value->sort->nullness($value->term), $facts) : $facts;
+    }
+
+    /**
+     * Builds the well-formedness of an object: if its class is trusted and the object is not under construction,
+     * its guarded properties are initialized and satisfy their refinements.
+     *
+     * @param ObjectType $type Object type.
+     * @param HeapData $heap Heap holding the object's state.
+     * @param string $reference SMT term of the reference.
+     * @return string Boolean SMT term; true for untrusted classes.
+     */
+    public function wellFormed(ObjectType $type, HeapData $heap, string $reference): string
+    {
+        $class = $type->model();
+        $this->touch($class);
+        if ($this->trust === null || !$this->trust->trusts($class)) {
+            return SmtBuilder::true();
+        }
+
+        $state = SmtBuilder::and(...array_map(
+            static fn (PropertyModelData $property): string => SmtBuilder::and($heap->isInitialized($property, $reference), $property->refinement($heap->read($property, $reference))),
+            $class->guarded(),
+        ));
+        $exempt = $this->constructing !== null && $this->classKey === $class->key;
+
+        return $exempt ? SmtBuilder::implies(SmtBuilder::not(SmtBuilder::apply('=', $reference, $this->constructing)), $state) : $state;
+    }
+
+    /**
      * Returns the solver constants object state introduced so far.
      *
-     * @return array<string, string> Constant name mapped to its SMT sort; empty while no class is used.
+     * @return array<string, string> Constant name mapped to its SMT sort; only fresh constants while no class is used.
      */
     public function symbols(): array
     {
@@ -162,23 +315,50 @@ final class HeapScope
     }
 
     /**
-     * Builds the facts that hold of the entry heap whoever created its objects: references are positive, and
-     * initialized properties hold values of their declared types.
+     * Builds the facts recorded so far, with the positivity of the entry allocation counter.
      *
-     * @param IntegerSemanticsInterface $integers Integer semantics defining integer ranges.
      * @return string Boolean SMT term; true while no class is used.
      */
-    public function facts(IntegerSemanticsInterface $integers): string
+    public function facts(): string
     {
         $entry = $this->entry();
         if ($entry === null || $this->touched === []) {
             return SmtBuilder::true();
         }
 
-        return SmtBuilder::and(
-            SmtBuilder::apply('>=', $entry->next, SmtBuilder::integer(1)),
-            ...array_map(static fn (PropertyModelData $property): string => $entry->typeFacts($property, $integers), $this->slots()),
+        $stored = array_map(fn (PropertyModelData $property): string => $this->storedReferences($entry, $property), $this->slots());
+
+        return SmtBuilder::and(SmtBuilder::apply('>=', $entry->next, SmtBuilder::integer(1)), ...$stored, ...array_keys($this->facts));
+    }
+
+    /**
+     * Builds the fact that references stored at entry in an object slot denote objects that already exist, so that
+     * objects allocated later are distinct from them however the heap is read.
+     *
+     * @param HeapData $entry Entry heap.
+     * @param PropertyModelData $property Property of an object type.
+     * @return string Boolean SMT term quantified over the objects existing at entry; true for other types.
+     */
+    private function storedReferences(HeapData $entry, PropertyModelData $property): string
+    {
+        $type = ObjectType::of($property->type);
+        if ($type === null) {
+            return SmtBuilder::true();
+        }
+
+        $values = $entry->values($property);
+        $holder = SmtBuilder::unusedName('o!', [$values, $entry->next]);
+        $value = new ExpressionData($property->type, SmtBuilder::apply('select', $values, $holder));
+        $reference = $property->type instanceof NullableType ? SmtBuilder::nonNull($value->term) : $value->term;
+        $existing = SmtBuilder::and(SmtBuilder::apply('>=', $reference, SmtBuilder::integer(1)), SmtBuilder::apply('<', $reference, $entry->next));
+        $allocated = $property->type instanceof NullableType ? SmtBuilder::or($property->type->nullness($value->term), $existing) : $existing;
+        $guard = SmtBuilder::and(
+            SmtBuilder::apply('>=', $holder, SmtBuilder::integer(1)),
+            SmtBuilder::apply('<', $holder, $entry->next),
+            $entry->isInitialized($property, $holder),
         );
+
+        return "(forall (({$holder} Int)) (! (=> {$guard} {$allocated}) :pattern ((select {$values} {$holder}))))";
     }
 
     /**

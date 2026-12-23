@@ -6,6 +6,7 @@ namespace PHPVerify\Analysis\Compiler\Rule;
 
 use PhpParser\Node\Arg;
 use PhpParser\Node\Expr;
+use PhpParser\Node\Name;
 use PHPVerify\Analysis\Compiler\EvaluationOrderInterface;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Compiler\ExpressionRuleInterface;
@@ -22,14 +23,14 @@ use PHPVerify\Analysis\Exception\UnsupportedException;
 class CallResultRule implements ExpressionRuleInterface, EvaluationOrderInterface
 {
     /**
-     * Tells whether a node calls a function or static method, as opposed to creating a first-class callable.
+     * Tells whether a node calls a function or static method, or creates an object of a named class, as opposed to creating a first-class callable.
      *
      * @param Expr $node PHP expression node.
-     * @return bool True for function and static method calls.
+     * @return bool True for function and static method calls and `new` with a class name.
      */
     public static function isCall(Expr $node): bool
     {
-        return ($node instanceof Expr\FuncCall || $node instanceof Expr\StaticCall) && !$node->isFirstClassCallable();
+        return ($node instanceof Expr\FuncCall || $node instanceof Expr\StaticCall || ($node instanceof Expr\New_ && $node->class instanceof Name)) && !$node->isFirstClassCallable();
     }
 
     /**
@@ -46,7 +47,7 @@ class CallResultRule implements ExpressionRuleInterface, EvaluationOrderInterfac
     }
 
     /**
-     * Accepts function and static method calls.
+     * Accepts function and static method calls and object creation.
      *
      * @param Expr $node PHP expression node.
      * @return bool True for calls.

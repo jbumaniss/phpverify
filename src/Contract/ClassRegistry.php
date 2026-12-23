@@ -7,6 +7,7 @@ namespace PHPVerify\Contract;
 use PhpParser\Node;
 use PhpParser\Node\Name;
 use PhpParser\Node\Stmt;
+use PhpParser\NodeFinder;
 use PHPVerify\Analysis\Data\ClassModelData;
 use PHPVerify\Analysis\Data\PropertyModelData;
 use PHPVerify\Analysis\Enum\VisibilityEnum;
@@ -80,6 +81,59 @@ class ClassRegistry implements ClassModelsInterface
         return $reason === null && $declaration !== null
             ? new ObjectType($key, $this->className($declaration), $this)
             : throw new UnsupportedException("Unsupported class type {$name->toString()}: {$reason}.");
+    }
+
+    /**
+     * Lists the constructors a function's verification may rely on: those of the classes its signature names or it
+     * creates, and of the classes their properties hold, so that callers can verify them first.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Function declaration.
+     * @return list<Stmt\ClassMethod> Constructors of supported classes.
+     */
+    public function constructorsUsedBy(Stmt\Function_|Stmt\ClassMethod $function): array
+    {
+        $finder = new NodeFinder();
+        $types = [...array_map(static fn (Node\Param $parameter): ?Node => $parameter->type, $function->params), $function->returnType];
+        $names = $finder->findInstanceOf(array_values(array_filter($types)), Name::class);
+        $created = array_map(static fn (Node\Expr\New_ $new): Node => $new->class, $finder->findInstanceOf($function->stmts ?? [], Node\Expr\New_::class));
+        $pending = array_map(static fn (Name $name): string => $name->toLowerString(), array_filter([...$names, ...$created], static fn (Node $name): bool => $name instanceof Name));
+        $constructors = [];
+        $seen = [];
+        while ($pending !== []) {
+            $key = array_pop($pending);
+            if (isset($seen[$key])) {
+                continue;
+            }
+            $seen[$key] = true;
+            $model = $this->supportedModel($key);
+            $constructor = $model?->method('__construct');
+            if ($constructor !== null && $constructor !== $function) {
+                $constructors[] = $constructor;
+            }
+            foreach ($model?->properties ?? [] as $property) {
+                $held = ObjectType::of($property->type);
+                if ($held !== null) {
+                    $pending[] = $held->key;
+                }
+            }
+        }
+
+        return $constructors;
+    }
+
+    /**
+     * Returns the model of a class when its objects can be modelled.
+     *
+     * @param string $key Lower-case fully qualified class name.
+     * @return ClassModelData|null Model, or null for undeclared or unsupported classes.
+     */
+    private function supportedModel(string $key): ?ClassModelData
+    {
+        try {
+            return array_key_exists($key, $this->declarations) ? $this->model($key) : null;
+        } catch (UnsupportedException) {
+            return null;
+        }
     }
 
     /**

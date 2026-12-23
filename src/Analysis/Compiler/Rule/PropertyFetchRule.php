@@ -20,7 +20,8 @@ use PHPVerify\Analysis\Type\ObjectType;
  * Compiles reads of declared instance properties (`$object->property`) from the heap of the evaluated state.
  *
  * The read is safe only where the receiver is not null, which PHP answers with a warning, and the property is
- * initialized, which PHP answers with an error.
+ * initialized, which PHP answers with an error. A safe read records what PHP guarantees about the value: it has
+ * the declared type and, as a reference, denotes an existing object, well-formed if its class is trusted.
  */
 class PropertyFetchRule implements ExpressionRuleInterface, EvaluationOrderInterface
 {
@@ -62,12 +63,15 @@ class PropertyFetchRule implements ExpressionRuleInterface, EvaluationOrderInter
         $property = self::property($receiver, $node->name->toString(), $compiler);
         $heap = $compiler->heaps()->current() ?? throw new UnsupportedException("Unsupported read of \${$property->name}: object state is not available here.");
         $reference = self::reference($receiver);
-
-        return new ExpressionData(
+        $value = new ExpressionData(
             $property->type,
             $heap->read($property, $reference->term),
             SmtBuilder::and($reference->safe, $heap->isInitialized($property, $reference->term)),
         );
+        $compiler->heaps()->observe();
+        $compiler->heaps()->assume(SmtBuilder::implies($value->safe, $compiler->heaps()->valueFacts($value->withoutSafety(), $heap, $compiler->integers())));
+
+        return $value;
     }
 
     /**

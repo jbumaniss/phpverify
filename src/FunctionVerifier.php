@@ -7,17 +7,20 @@ namespace PHPVerify;
 use PhpParser\Error;
 use PhpParser\Node;
 use PhpParser\Node\Stmt;
+use PhpParser\NodeFinder;
 use PhpParser\Parser;
 use PHPVerify\Analysis\Compiler\ContractExpressionCompiler;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Data\ExecutionResultData;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\HeapData;
+use PHPVerify\Analysis\Data\PropertyModelData;
 use PHPVerify\Analysis\Data\ReturnPointData;
 use PHPVerify\Analysis\Enum\ObligationEnum;
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\ExecutionEngine;
+use PHPVerify\Analysis\Heap\ClassTrustInterface;
 use PHPVerify\Analysis\Heap\HeapScope;
 use PHPVerify\Analysis\Semantics\MathematicalIntegerSemantics;
 use PHPVerify\Analysis\Smt\SmtBuilder;
@@ -34,9 +37,11 @@ use PHPVerify\Solver\SolverResult;
 use PHPVerify\Solver\SolverStatus;
 use PHPVerify\Verification\ContractCallResolver;
 use PHPVerify\Verification\ContractLoopResolver;
+use PHPVerify\Verification\Data\ConstructionData;
 use PHPVerify\Verification\Data\ObligationViolationData;
 use PHPVerify\Verification\DeclarationRegistry;
 use PHPVerify\Verification\ObligationChecker;
+use PHPVerify\Verification\ScopeClassTrust;
 use PHPVerify\Verification\VerificationScope;
 
 /**
@@ -147,11 +152,17 @@ readonly class FunctionVerifier
         $signature = $signatures->read($function, $this->engine->integers());
         $contracts = $this->contracts->read($function);
         $precondition = $this->precondition($signature, $contracts, $entry);
+        $construction = SignatureReader::isConstructor($function) ? $this->construction($function, $scope, $signature, $entry) : null;
         $calls = $scope === null ? null : $this->callResolver($scope, $function, $signatures);
         $loops = $this->loopResolver();
-        $execution = $this->engine->analyse($function->stmts ?? [], $signature->parameters, $signature->returnSort, $calls, $loops, $entry);
-        $ensured = $this->ensured($signature, $contracts, $execution);
+        $variables = $construction === null ? $signature->parameters : [...$signature->parameters, 'this' => $construction->object];
+        $execution = $this->engine->analyse($this->body($function), $variables, $signature->returnSort, $calls, $loops, $construction?->heap ?? $entry);
+        $ensured = $this->ensured($signature, $contracts, $execution, $construction?->object);
         $this->recordContractDefinedness($execution, $ensured);
+        if ($construction !== null) {
+            $this->recordConstruction($execution, $construction);
+            $precondition = SmtBuilder::and($precondition, $construction->fact);
+        }
         $callResults = $calls?->symbols() ?? [];
         $symbols = [...$signature->symbols, ...$this->heapSymbols(), ...$callResults, ...$loops->symbols()];
         $precondition = SmtBuilder::and($precondition, $this->heapFacts());
@@ -163,7 +174,11 @@ readonly class FunctionVerifier
 
         $postconditions = $this->postconditionViolations($execution, $ensured);
 
-        $abstractions = array_keys(array_filter(['the callee contracts' => $callResults !== [], 'the loop invariants' => $loops->hasAbstracted()]));
+        $abstractions = array_keys(array_filter([
+            'the callee contracts' => $callResults !== [],
+            'the loop invariants' => $loops->hasAbstracted(),
+            'the state of supplied objects' => $this->readsSuppliedObjects($signature),
+        ]));
 
         return $this->outcome($function, $this->solver->check($symbols, SmtBuilder::and($precondition, $postconditions)), $abstractions);
     }
@@ -178,7 +193,134 @@ readonly class FunctionVerifier
      */
     protected function callResolver(VerificationScope $scope, Stmt\Function_|Stmt\ClassMethod $function, SignatureReader $signatures): ContractCallResolver
     {
-        return new ContractCallResolver($scope, $function, $signatures, $this->contracts, $this->engine->integers(), $this->clauses(...));
+        return new ContractCallResolver($scope, $function, $signatures, $this->contracts, $this->engine->integers(), $this->clauses(...), $this->contractCompiler->heaps(), $this->constant(...));
+    }
+
+    /**
+     * Creates the policy deciding which classes' objects are assumed well-formed.
+     *
+     * @param VerificationScope $scope Source declarations and recorded results.
+     * @return ClassTrustInterface Trust policy; by default, classes whose writers are verified.
+     */
+    protected function classTrust(VerificationScope $scope): ClassTrustInterface
+    {
+        return new ScopeClassTrust($scope, $this->contracts);
+    }
+
+    /**
+     * Returns the statements to explore: a constructor returns null when its body completes.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Function declaration.
+     * @return list<Stmt> Body statements.
+     */
+    private function body(Stmt\Function_|Stmt\ClassMethod $function): array
+    {
+        $statements = $function->stmts ?? [];
+
+        return SignatureReader::isConstructor($function)
+            ? [...$statements, new Stmt\Return_(new Node\Expr\ConstFetch(new Node\Name('null')))]
+            : $statements;
+    }
+
+    /**
+     * Allocates the object a constructor creates: properties with defaults and promoted parameters are initialized,
+     * the others are not, and `$this` may only be used to access the object's properties.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $constructor Constructor declaration.
+     * @param VerificationScope|null $scope Source declarations, or null.
+     * @param SignatureData $signature Constructor signature.
+     * @param HeapData|null $entry Heap before the allocation.
+     * @return ConstructionData Object, heap at the start of the body and allocation fact.
+     * @throws UnsupportedException Without a scope, for unsupported classes or when `$this` escapes.
+     */
+    private function construction(Stmt\Function_|Stmt\ClassMethod $constructor, ?VerificationScope $scope, SignatureData $signature, ?HeapData $entry): ConstructionData
+    {
+        $key = $constructor instanceof Stmt\ClassMethod ? $scope?->declarations()->classOf($constructor) : null;
+        if ($scope === null || $key === null || $entry === null) {
+            throw new UnsupportedException('Unsupported constructor: its class is not part of a verified source.');
+        }
+
+        $this->assertThisDoesNotEscape($constructor);
+        $class = $scope->classes()->model($key);
+        $type = $scope->classes()->objectType(new Node\Name\FullyQualified($class->name));
+        [$reference, $heap, $allocated] = $entry->allocate($class);
+        foreach ($class->properties as $property) {
+            $heap = match (true) {
+                $property->promoted => $heap->withStored($property, $reference, $signature->parameters[$property->name]->convertTo($property->type)->term),
+                $property->default !== null => $heap->withStored($property, $reference, $this->defaultValue($property)),
+                default => $heap->withInitialized($property, $reference, false),
+            };
+        }
+        foreach ($this->heapScopes() as $heaps) {
+            $heaps->touch($class);
+            $heaps->construct($reference);
+        }
+
+        return new ConstructionData(new ExpressionData($type, $reference), $heap, $allocated);
+    }
+
+    /**
+     * Requires `$this` to be used only to access properties, so that no other code observes the object before its constructor returns.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $constructor Constructor declaration.
+     * @throws UnsupportedException When `$this` is used in any other way.
+     */
+    private function assertThisDoesNotEscape(Stmt\Function_|Stmt\ClassMethod $constructor): void
+    {
+        $finder = new NodeFinder();
+        $isThis = static fn (Node $node): bool => $node instanceof Node\Expr\Variable && $node->name === 'this';
+        $uses = count($finder->find($constructor->stmts ?? [], $isThis));
+        $accesses = count($finder->find($constructor->stmts ?? [], static fn (Node $node): bool => $node instanceof Node\Expr\PropertyFetch && $isThis($node->var)));
+        if ($uses !== $accesses) {
+            throw new UnsupportedException('Unsupported constructor: $this may only be used to access its properties.');
+        }
+    }
+
+    /**
+     * Records the constructor's obligations at each return: every property initialized and satisfying its refinement.
+     *
+     * @param ExecutionResultData $execution Explored body whose obligations receive the conditions.
+     * @param ConstructionData $construction Constructed object.
+     */
+    private function recordConstruction(ExecutionResultData $execution, ConstructionData $construction): void
+    {
+        $type = ObjectType::of($construction->object->sort) ?? throw new \LogicException('Not an object.');
+        $reference = $construction->object->term;
+        foreach ($execution->returns as $return) {
+            $heap = $return->heap ?? throw new \LogicException('Constructor returned without object state.');
+            foreach ($type->model()->properties as $property) {
+                $initialized = $heap->isInitialized($property, $reference);
+                $execution->obligations->add(ObligationEnum::PropertyInitialization, SmtBuilder::and($return->path, SmtBuilder::not($initialized)));
+                $refined = $property->refinement($heap->read($property, $reference));
+                $execution->obligations->add(ObligationEnum::PropertyRefinement, SmtBuilder::and($return->path, $initialized, SmtBuilder::not($refined)));
+            }
+        }
+    }
+
+    /**
+     * Compiles the default of a property, which PHP evaluates as a constant expression.
+     *
+     * @param PropertyModelData $property Property with a default.
+     * @return string SMT term of the default, of the property's type.
+     * @throws UnsupportedException When the default is not a supported, safe constant of the property's type.
+     */
+    private function defaultValue(PropertyModelData $property): string
+    {
+        $value = $this->constant($property->default ?? throw new \LogicException('No default.'))->convertTo($property->type);
+
+        return $value->isSafe() ? $value->term : throw new UnsupportedException("Unsupported default of {$property->slot()}.");
+    }
+
+    /**
+     * Compiles a constant expression, such as a property default.
+     *
+     * @param Node\Expr $expression Constant expression.
+     * @return ExpressionData Compiled value.
+     * @throws UnsupportedException When the expression is unsupported.
+     */
+    private function constant(Node\Expr $expression): ExpressionData
+    {
+        return $this->contractCompiler->compileSideEffectFree($expression, []);
     }
 
     /**
@@ -195,11 +337,27 @@ readonly class FunctionVerifier
     {
         $base = $scope?->classes()->hasClasses() === true ? $this->signatures->naming()->heapPrefix() : null;
         $class = $function instanceof Stmt\ClassMethod ? $scope?->declarations()->classOf($function) : null;
+        $trust = $scope === null ? null : $this->classTrust($scope);
         foreach ($this->heapScopes() as $heaps) {
-            $heaps->begin($base, $class);
+            $heaps->begin($base, $class, $trust);
         }
 
         return $this->engine->heaps()->entry();
+    }
+
+    /**
+     * Tells whether the analysis read object state of parameters, whose entry values may include states no
+     * execution reaches, so that a violation using them is only a candidate.
+     *
+     * @param SignatureData $signature Symbolic signature.
+     * @return bool True when some parameter is an object and object state was read.
+     */
+    private function readsSuppliedObjects(SignatureData $signature): bool
+    {
+        $objects = array_filter($signature->parameters, static fn (ExpressionData $parameter): bool => ObjectType::of($parameter->sort) !== null);
+        $observed = array_filter($this->heapScopes(), static fn (HeapScope $heaps): bool => $heaps->observed());
+
+        return $objects !== [] && $observed !== [];
     }
 
     /**
@@ -232,24 +390,26 @@ readonly class FunctionVerifier
      */
     private function heapFacts(): string
     {
-        return SmtBuilder::and(...array_map(fn (HeapScope $heaps): string => $heaps->facts($this->engine->integers()), $this->heapScopes()));
+        return SmtBuilder::and(...array_map(static fn (HeapScope $heaps): string => $heaps->facts(), $this->heapScopes()));
     }
 
     /**
-     * Builds the condition that every object parameter denotes an existing object of its class; parameters may alias.
+     * Builds the condition that every object parameter denotes an existing object of its class, well-formed if the
+     * class is trusted; parameters may alias.
      *
      * @param SignatureData $signature Symbolic signature.
      * @param HeapData|null $entry Entry heap, or null where no object state is modelled.
      * @return string Boolean SMT term.
+     * @throws UnsupportedException When an object parameter has no heap to live in.
      */
     private function objectDomain(SignatureData $signature, ?HeapData $entry): string
     {
-        $objects = array_filter($signature->parameters, static fn (ExpressionData $parameter): bool => ObjectType::of($parameter->sort) !== null);
-        foreach ($objects as $parameter) {
-            $this->contractCompiler->heaps()->touch(ObjectType::of($parameter->sort)?->model() ?? throw new \LogicException('Not an object.'));
+        $objects = array_values(array_filter($signature->parameters, static fn (ExpressionData $parameter): bool => ObjectType::of($parameter->sort) !== null));
+        if ($objects !== [] && $entry === null) {
+            throw new UnsupportedException('Unsupported object parameter: object state is not available.');
         }
 
-        return SmtBuilder::and(...array_map(static fn (ExpressionData $parameter): string => $entry?->reaches($parameter) ?? throw new UnsupportedException('Unsupported object parameter: object state is not available.'), array_values($objects)));
+        return SmtBuilder::and(...array_map(fn (ExpressionData $parameter): string => $this->engine->heaps()->objectFacts($parameter, $entry ?? throw new \LogicException('No heap.')), $objects));
     }
 
     /**
@@ -324,13 +484,15 @@ readonly class FunctionVerifier
      * @param SignatureData $signature Symbolic signature.
      * @param ContractsData $contracts Function contracts.
      * @param ExecutionResultData $execution Explored body.
+     * @param ExpressionData|null $object Object a constructor creates, visible as `$this`; null for other functions.
      * @return list<ExpressionData> Conjunction of the postconditions and the return declaration's refinements per return, in the order of $execution->returns.
      */
-    private function ensured(SignatureData $signature, ContractsData $contracts, ExecutionResultData $execution): array
+    private function ensured(SignatureData $signature, ContractsData $contracts, ExecutionResultData $execution, ?ExpressionData $object = null): array
     {
-        return array_map(function (ReturnPointData $return) use ($signature, $contracts): ExpressionData {
+        return array_map(function (ReturnPointData $return) use ($signature, $contracts, $object): ExpressionData {
             $scope = [...$signature->parameters, $this->signatures->naming()->resultVariable() => $return->value];
-            $ensures = $this->contractCompiler->heaps()->within($return->heap, fn (): ExpressionData => $this->clauses($contracts->ensures, $scope));
+            $scope = $object === null ? $scope : [...$scope, 'this' => $object];
+            $ensures = $this->contractCompiler->heaps()->within($return->heap, fn (): ExpressionData => $this->clauses($contracts->ensures, $scope), $return->path);
 
             return new ExpressionData(SortEnum::Bool, SmtBuilder::and($signature->returnRefinement($return->value->term), $ensures->term), $ensures->safe);
         }, $execution->returns);

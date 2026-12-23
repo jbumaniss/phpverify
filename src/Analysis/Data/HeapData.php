@@ -4,9 +4,7 @@ declare(strict_types=1);
 
 namespace PHPVerify\Analysis\Data;
 
-use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
 use PHPVerify\Analysis\Smt\SmtBuilder;
-use PHPVerify\Analysis\Type\NullableType;
 use PHPVerify\Analysis\Type\ObjectType;
 
 /**
@@ -216,51 +214,22 @@ final readonly class HeapData
     }
 
     /**
-     * Builds the condition that a value, if it is an object reference, denotes an existing object of its class.
+     * Returns the heap after allocating an object: its reference is the allocation counter, which then advances.
      *
-     * @param ExpressionData $value Value of any type.
-     * @return string Boolean SMT term; true for values that are not object references and for null.
+     * @param ClassModelData $class Class of the new object.
+     * @param string|null $next SMT term of the counter after the allocation and whatever allocations follow before the next observation; null advances it by one.
+     * @return array{string, self, string} Reference, heap with the advanced counter, and the condition that the reference denotes an object of the class.
      */
-    public function reaches(ExpressionData $value): string
+    public function allocate(ClassModelData $class, ?string $next = null): array
     {
-        $type = ObjectType::of($value->sort);
-
-        return match (true) {
-            $type === null => SmtBuilder::true(),
-            $value->sort instanceof NullableType => SmtBuilder::or($value->sort->nullness($value->term), $this->isAllocated($type, SmtBuilder::nonNull($value->term))),
-            default => $this->isAllocated($type, $value->term),
-        };
-    }
-
-    /**
-     * Builds the facts PHP's typed properties guarantee for a slot: where an existing object of the declaring class
-     * has the property initialized, the value has the declared type, and a reference denotes an existing object
-     * of its class.
-     *
-     * PHP enforces declared types on every write, so the facts hold whoever created the object; PHPDoc refinements
-     * are not part of them.
-     *
-     * @param PropertyModelData $property Property.
-     * @param IntegerSemanticsInterface $integers Integer semantics defining integer ranges.
-     * @return string Boolean SMT term quantified over references.
-     */
-    public function typeFacts(PropertyModelData $property, IntegerSemanticsInterface $integers): string
-    {
-        $values = $this->values($property);
-        $initialized = $this->initialization($property);
-        $reference = SmtBuilder::unusedName('r!', [$values, $initialized, $this->next, $this->classes]);
-        $value = new ExpressionData($property->type, SmtBuilder::apply('select', $values, $reference));
-        $facts = SmtBuilder::and($property->type->domain($value->term, $integers), $this->reaches($value));
-        $holder = SmtBuilder::and(
-            SmtBuilder::apply('>=', $reference, SmtBuilder::integer(1)),
-            SmtBuilder::apply('<', $reference, $this->next),
-            SmtBuilder::apply('=', SmtBuilder::apply('select', $this->classes, $reference), SmtBuilder::integer($property->ownerId)),
-            SmtBuilder::apply('select', $initialized, $reference),
+        $reference = $this->next;
+        $advanced = $next ?? SmtBuilder::apply('+', $this->next, SmtBuilder::integer(1));
+        $fact = SmtBuilder::and(
+            SmtBuilder::apply('>', $advanced, $reference),
+            SmtBuilder::apply('=', SmtBuilder::apply('select', $this->classes, $reference), SmtBuilder::integer($class->id)),
         );
 
-        return $facts === SmtBuilder::true()
-            ? $facts
-            : "(forall (({$reference} Int)) (! (=> {$holder} {$facts}) :pattern ((select {$values} {$reference}))))";
+        return [$reference, $this->withNext($advanced), $fact];
     }
 
     /**

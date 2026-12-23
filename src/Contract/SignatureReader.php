@@ -9,7 +9,9 @@ use PhpParser\Node\Stmt;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
+use PHPVerify\Analysis\Type\NullType;
 use PHPVerify\Analysis\Type\ClassModelsInterface;
+use PHPVerify\Contract\Data\DeclaredTypeData;
 use PHPVerify\Contract\Data\SignatureData;
 use PHPVerify\Contract\PhpDoc\PhpDocReader;
 use PHPVerify\Contract\Policy\SymbolNamingPolicy;
@@ -76,7 +78,9 @@ class SignatureReader
         $this->assertSupported($function, $integers);
         $doc = $function->getDocComment()?->getText();
         $documented = $this->documentation->parameters($doc);
-        $returnDeclaration = $this->types->declared($function->returnType, $this->documentation->returnType($doc));
+        $returnDeclaration = self::isConstructor($function)
+            ? new DeclaredTypeData(new NullType())
+            : $this->types->declared($function->returnType, $this->documentation->returnType($doc));
         $returnSort = $returnDeclaration->type;
         $parameters = [];
         $symbols = [];
@@ -105,10 +109,21 @@ class SignatureReader
      */
     protected function assertSupported(Stmt\Function_|Stmt\ClassMethod $function, IntegerSemanticsInterface $integers): void
     {
-        $instanceMethod = $function instanceof Stmt\ClassMethod && !$function->isStatic();
+        $instanceMethod = $function instanceof Stmt\ClassMethod && !$function->isStatic() && !self::isConstructor($function);
         if (!$integers->isSupportedByHost() || $function->byRef || $function->stmts === null || $instanceMethod) {
-            throw new UnsupportedException('Only concrete, non-reference functions and static methods on 64-bit PHP are supported.');
+            throw new UnsupportedException('Only concrete, non-reference functions, static methods and constructors on 64-bit PHP are supported.');
         }
+    }
+
+    /**
+     * Tells whether a declaration is a constructor, whose signature has no return type and whose result is null.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Function or method declaration.
+     * @return bool True for `__construct` methods.
+     */
+    public static function isConstructor(Stmt\Function_|Stmt\ClassMethod $function): bool
+    {
+        return $function instanceof Stmt\ClassMethod && !$function->isStatic() && $function->name->toLowerString() === '__construct';
     }
 
     /**

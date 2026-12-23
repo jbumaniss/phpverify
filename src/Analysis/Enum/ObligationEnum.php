@@ -16,6 +16,10 @@ enum ObligationEnum
     case LoopInvariantInitialization;
     case LoopInvariantPreservation;
     case LoopTermination;
+    /** A constructor initializes every typed property of the object it creates. */
+    case PropertyInitialization;
+    /** A constructor leaves every property satisfying its PHPDoc refinement, which PHP does not enforce. */
+    case PropertyRefinement;
     case ReturnCoverage;
     case ContractDefinedness;
 
@@ -33,6 +37,8 @@ enum ObligationEnum
             self::LoopInvariantInitialization => 'loop invariant initialization',
             self::LoopInvariantPreservation => 'loop invariant preservation',
             self::LoopTermination => 'termination',
+            self::PropertyInitialization => 'property initialization',
+            self::PropertyRefinement => 'property refinement',
             self::ReturnCoverage => 'complete return coverage',
             self::ContractDefinedness => 'contract well-definedness',
         };

@@ -230,7 +230,7 @@ final class ObjectTest extends TestCase
         yield 'self type' => ['final class Me { public static function m(self $o): int { return 1; } }', 'self', 'relative class name self is not supported'];
     }
 
-    public function testStaticMethodMayAccessPrivatePropertyOfItsClass(): void
+    public function testStaticMethodMayReadPrivatePropertyOfTrustedClass(): void
     {
         $result = $this->resultOf(<<<'PHP'
             final class Counter
@@ -242,8 +242,7 @@ final class ObjectTest extends TestCase
             }
             PHP, 'read');
 
-        self::assertSame(VerificationStatus::Unknown, $result->status);
-        self::assertStringContainsString('Cannot establish operation safety.', $result->message);
+        self::assertSame(VerificationStatus::Verified, $result->status, $result->message);
     }
 
     public function testClassRegistryOverrideRejectsFurtherFeatures(): void

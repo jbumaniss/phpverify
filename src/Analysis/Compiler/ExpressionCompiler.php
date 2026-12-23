@@ -125,7 +125,7 @@ class ExpressionCompiler
         $outer = $this->scope;
         $this->scope = $state;
         try {
-            return $this->heaps->within($state->heap, $compilation);
+            return $this->heaps->within($state->heap, $compilation, $state->path);
         } finally {
             $this->scope = $outer;
         }

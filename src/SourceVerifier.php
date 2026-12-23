@@ -65,7 +65,7 @@ readonly class SourceVerifier
     }
 
     /**
-     * Orders annotated declarations so that every annotated callee precedes its callers.
+     * Orders annotated declarations so that every annotated callee, and every constructor a declaration relies on, precedes its callers.
      *
      * Declarations on a call cycle keep an order in which some callee is still unverified when its caller
      * is verified, so recursive calls give unknown.
@@ -84,7 +84,7 @@ readonly class SourceVerifier
             }
 
             $visited[spl_object_id($function)] = true;
-            foreach ($scope->declarations()->callees($function) as $callee) {
+            foreach ([...$scope->declarations()->callees($function), ...$scope->classes()->constructorsUsedBy($function)] as $callee) {
                 if ($this->functions->hasContract($callee)) {
                     $visit($callee);
                 }

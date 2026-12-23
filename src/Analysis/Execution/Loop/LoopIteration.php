@@ -73,7 +73,7 @@ final class LoopIteration
             $havocked[$name] = true;
             $head = $head
                 ->assuming($value->sort->domain($symbol, $loops->integers()))
-                ->assuming($entry->heap?->reaches(new ExpressionData($value->sort, $symbol)) ?? SmtBuilder::true())
+                ->assuming($entry->heap === null ? SmtBuilder::true() : $context->heaps()->objectFacts(new ExpressionData($value->sort, $symbol), $entry->heap))
                 ->withVariable($name, new ExpressionData($value->sort, $symbol));
         }
 
