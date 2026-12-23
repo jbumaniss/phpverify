@@ -13,13 +13,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - New obligations `ObligationEnum::LoopInvariantInitialization`, `LoopInvariantPreservation` and `LoopTermination`, reported as `Cannot establish loop invariant initialization.`, `Cannot establish loop invariant preservation.` and `Cannot establish termination.`.
 - `LoopContractResolverInterface`; `ExecutionEngine::analyse()` and `ControlFlowExecutor` take an optional loop resolver as their last argument. `LoopContractReader`, `LoopContractsData` and `ContractLoopResolver`, with the overridable `FunctionVerifier::loopResolver()`.
 - `AbstractLoopHandler`, `WhileHandler`, `ForHandler`, `DoWhileHandler` and `JumpHandler` in the default handlers; `LoopContext` and `LoopIteration`; `ExecutionContextInterface::loops()`.
+- `VariableEffectsInterface`, through which statement handlers declare the variables a statement may assign, remove or retype, and `ExecutionContextInterface::modifiedBy()`, which resolves the declarations of nested statements through the registered handlers and the updates of expressions through `SideEffectEvaluator::modifiedVariables()`. Loops havoc exactly the declared variables, and every edge back to the head checks that each other variable keeps its exact value and each head variable its type, so a missing or wrong declaration gives unknown. All default handlers implement it. `AbstractLoopHandler::initial()` lists expressions evaluated once before the head, such as `for` initializers.
 - `SymbolNamingPolicy::loopSymbol()`, `ProofObligationCollector::initialized()` and the public `UpdateValueRule::targetName()`.
 - Tests for each loop form, jumps, nesting, measures, type changes, limits and annotation parsing, loops compared with PHP execution, and effects skipped by custom rules.
 
 ### Changed
 
 - Expressions with effects other than updates and calls (`print`, `include`/`require`, `eval`, `exit`, `throw`, `yield`, `yield from`, shell execution, `clone`) are rejected wherever an expression is scanned, with `Unsupported side-effecting expression: …`. Previously a custom rule that skipped an operand, such as one folding `0 * …`, could discard them and verify the expression. Override `ExpressionCompiler::isUnsupportedEffect()` to change the set.
-- `ExecutionContextInterface` has the new method `loops()`. Migration: a custom implementation must return a `LoopContext`, for example `new LoopContext($compiler->integers())`, which makes loops give unknown.
+- `ExecutionContextInterface` has the new methods `loops()` and `modifiedBy()`. Migration: a custom implementation must return a `LoopContext`, for example `new LoopContext($compiler->integers())`, which makes loops give unknown, and may implement `modifiedBy()` by throwing `UnsupportedException` when it does not support loops.
+- A custom statement handler whose statements occur inside a loop must implement `VariableEffectsInterface`; otherwise the loop gives `Unsupported loop: the handler of … does not declare which variables it changes.` Handlers used only outside loops need no change. Migration: implement `modifiedVariables()`, returning `[]` for a handler that changes no variable and `$context->modifiedBy([...])` for its nested statements and expressions.
 - `ObligationEnum` has three new cases, checked after `CalleePrecondition` and before `ReturnCoverage`; an exhaustive `match` over the enum must handle them.
 - Loops that previously gave unknown as unsupported statements are now analysed: with an invariant and measure they can be verified, and without a measure they give `Cannot establish termination.`. A custom handler list without the loop handlers keeps loops unsupported; a handler appended after the defaults no longer receives loops, `break` or `continue`. Migration: prepend it.
 - A postcondition that does not follow while a loop is abstracted gives unknown with `Postconditions do not follow from the loop invariants.` (or `… from the callee contracts and the loop invariants.`), never disproved.
@@ -27,7 +29,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Known limitations
 
 - Invariants and measures are not inferred, and only one integer measure per loop is supported. Facts about assigned variables that the invariant does not state are lost after the loop.
-- A variable first assigned inside a loop has no value at the loop head or after the loop.
+- A variable first assigned inside a loop has no value at the loop head; after the loop it has a value only on exits that assign it (a `break`, a condition that assigns it, or a `do`-`while` body). Removing a variable that has a value at the head, or changing its type, gives unknown.
+- A statement whose handler does not implement `VariableEffectsInterface` makes the enclosing loops unknown.
 - `foreach`, `switch`, `goto` and non-literal `break`/`continue` levels give unknown.
 
 ## [0.3.0] - 2026-12-23
