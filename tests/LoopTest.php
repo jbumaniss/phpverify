@@ -239,6 +239,143 @@ final class LoopTest extends TestCase
             PHP, $unknown, 'Unsupported update in an expression evaluated without side effects'];
     }
 
+    #[DataProvider('jumpCases')]
+    public function testJumpsAndNesting(string $requires, string $ensures, string $body, VerificationStatus $expected, ?string $message = null): void
+    {
+        $result = $this->verifyBody($requires, $ensures, $body, 'int $n, int $m');
+
+        self::assertSame($expected, $result->status, $result->message);
+        if ($message !== null) {
+            self::assertStringContainsString($message, $result->message);
+        }
+    }
+
+    /**
+     * @return iterable<string, array{string, string, string, VerificationStatus, 4?: string}>
+     */
+    public static function jumpCases(): iterable
+    {
+        $verified = VerificationStatus::Verified;
+        $unknown = VerificationStatus::Unknown;
+        $bounded = '$n >= 0 && $n <= 100 && $m >= 0 && $m <= 100';
+
+        yield 'break leaves an unconditional loop' => ['$n >= 0', '$result === $n', <<<'PHP'
+            $i = 0;
+            /** @invariant 0 <= $i && $i <= $n @variant $n - $i */
+            while (true) { if ($i >= $n) { break; } $i++; }
+            return $i;
+            PHP, $verified];
+        yield 'break needs no decrease' => ['$n >= 0', '$result === \min($n, 3)', <<<'PHP'
+            $i = 0;
+            /** @invariant 0 <= $i && $i <= $n && $i <= 3 @variant $n - $i */
+            while ($i < $n) { if ($i === 3) { break; } $i++; }
+            return $i;
+            PHP, $verified];
+        yield 'break state need not satisfy the invariant' => ['$n >= 0 && $n < 1000', '$result === -1 || $result === $n', <<<'PHP'
+            $i = 0;
+            /** @invariant 0 <= $i && $i <= $n @variant $n - $i */
+            while ($i < $n) { if ($i === 7) { $i = -1; break; } $i++; }
+            return $i;
+            PHP, $verified];
+        yield 'continue must decrease the measure' => ['$n >= 0', '$result === $n', <<<'PHP'
+            $i = 0;
+            /** @invariant 0 <= $i && $i <= $n @variant $n - $i */
+            while ($i < $n) { if ($i === 2) { continue; } $i++; }
+            return $i;
+            PHP, $unknown, 'Cannot establish termination.'];
+        yield 'continue must preserve the invariant' => ['$n >= 0 && $n < 1000', '$result === $n', <<<'PHP'
+            $i = 0;
+            /** @invariant 0 <= $i && $i <= $n @variant $n - $i */
+            while ($i < $n) { $i++; if ($i === 2) { $i = $n + 1; continue; } }
+            return $i;
+            PHP, $unknown, 'Cannot establish loop invariant preservation.'];
+        yield 'continue after progress' => ['$n >= 0 && $n < 1000', '$result >= 0 && $result <= $n', <<<'PHP'
+            $i = 0; $odd = 0;
+            /** @invariant 0 <= $i && $i <= $n && 0 <= $odd && $odd <= $i @variant $n - $i */
+            while ($i < $n) { $i++; if ($i % 2 === 0) { continue; } $odd++; }
+            return $odd;
+            PHP, $verified];
+        yield 'nested loops' => [$bounded, '$result === $n * $m', <<<'PHP'
+            $total = 0; $i = 0;
+            /** @invariant 0 <= $i && $i <= $n && $total === $i * $m @variant $n - $i */
+            while ($i < $n) {
+                $j = 0;
+                /** @invariant 0 <= $j && $j <= $m && $total === $i * $m + $j @variant $m - $j */
+                while ($j < $m) { $total++; $j++; }
+                $i++;
+            }
+            return $total;
+            PHP, $verified];
+        yield 'variables modified only by an inner loop are abstracted in the outer loop' => [$bounded . ' && $n >= 1 && $m >= 1', '$result === 0', <<<'PHP'
+            $flag = 0; $i = 0;
+            /** @invariant 0 <= $i && $i <= $n @variant $n - $i */
+            while ($i < $n) {
+                $j = 0;
+                /** @invariant 0 <= $j && $j <= $m @variant $m - $j */
+                while ($j < $m) { $flag = 1; $j++; }
+                $i++;
+            }
+            return $flag;
+            PHP, $unknown, 'Postconditions do not follow from the loop invariants.'];
+        yield 'break leaves only the inner loop' => [$bounded, '$result === $n', <<<'PHP'
+            $i = 0;
+            /** @invariant 0 <= $i && $i <= $n @variant $n - $i */
+            while ($i < $n) {
+                $j = 0;
+                /** @invariant 0 <= $j && $j <= $m @variant $m - $j */
+                while ($j < $m) { if ($j === 1) { break; } $j++; }
+                $i++;
+            }
+            return $i;
+            PHP, $verified];
+        yield 'break 2 leaves both loops' => [$bounded . ' && $m >= 1', '$result === \min($n, 1)', <<<'PHP'
+            $i = 0;
+            /** @invariant $i === 0 @variant $n - $i */
+            while ($i < $n) {
+                $i++;
+                $j = 0;
+                /** @invariant 0 <= $j && $j <= $m @variant $m - $j */
+                while ($j < $m) { break 2; }
+            }
+            return $i;
+            PHP, $verified];
+        yield 'continue 2 returns to the outer head' => [$bounded, '$result === $n', <<<'PHP'
+            $i = 0;
+            /** @invariant 0 <= $i && $i <= $n @variant $n - $i */
+            while ($i < $n) {
+                $i++;
+                $j = 0;
+                /** @invariant 0 <= $j && $j <= $m @variant $m - $j */
+                while ($j < $m) { $j++; continue 2; }
+            }
+            return $i;
+            PHP, $verified];
+        yield 'continue 2 is checked against the outer measure' => [$bounded, '$result === $n', <<<'PHP'
+            $i = 0;
+            /** @invariant 0 <= $i && $i <= $n @variant $n - $i */
+            while ($i < $n) {
+                $j = 0;
+                /** @invariant 0 <= $j && $j <= $m @variant $m - $j */
+                while ($j < $m) { $j++; continue 2; }
+                $i++;
+            }
+            return $i;
+            PHP, $unknown, 'Cannot establish termination.'];
+        yield 'break beyond the enclosing loops' => ['$n >= 0', '$result === $n', <<<'PHP'
+            $i = 0;
+            /** @invariant 0 <= $i && $i <= $n @variant $n - $i */
+            while ($i < $n) { $i++; if ($i > 5) { break 2; } }
+            return $i;
+            PHP, $unknown, 'Unsupported break 2: only 1 enclosing loop.'];
+        yield 'continue outside a loop' => ['$n >= 0', '$result === $n', 'continue; return $n;', $unknown, 'Unsupported continue 1: only 0 enclosing loops.'];
+        yield 'break with a non-literal level' => ['$n >= 0', '$result === $n', <<<'PHP'
+            $i = 0;
+            /** @invariant 0 <= $i && $i <= $n @variant $n - $i */
+            while ($i < $n) { $i++; break $m; }
+            return $i;
+            PHP, $unknown, 'Unsupported break level'];
+    }
+
     public function testCallInsideLoopUsesCalleeContract(): void
     {
         $source = <<<'PHP'
@@ -322,9 +459,9 @@ final class LoopTest extends TestCase
             PHP, static fn (int $n, int $result): bool => $result === $n + 1];
     }
 
-    private function verifyBody(string $requires, string $ensures, string $body): VerificationResult
+    private function verifyBody(string $requires, string $ensures, string $body, string $parameters = 'int $n'): VerificationResult
     {
-        $source = "<?php #[\\PHPVerify\\Requires('{$requires}')] #[\\PHPVerify\\Ensures('{$ensures}')] function subject(int \$n): int { {$body} }";
+        $source = "<?php #[\\PHPVerify\\Requires('{$requires}')] #[\\PHPVerify\\Ensures('{$ensures}')] function subject({$parameters}): int { {$body} }";
         $results = (new SourceVerifier($this->solver()))->verify($source);
 
         self::assertCount(1, $results);
