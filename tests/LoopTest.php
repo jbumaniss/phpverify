@@ -161,6 +161,48 @@ final class LoopTest extends TestCase
             while ($i < $n) { $next = $i + 1; $i = $next; }
             return $i;
             PHP, $verified];
+        yield 'loop without a measure and without a path back to the head' => ['$n >= 1', '$result === 0', <<<'PHP'
+            $i = 0;
+            /** @invariant $i === 0 */
+            while ($i < $n) { return $i; }
+            return -1;
+            PHP, $verified];
+        yield 'loop without a measure left at the first break' => ['$n >= 0', '$result === 0', <<<'PHP'
+            $i = 0;
+            /** @invariant $i === 0 */
+            while (true) { break; }
+            return $i;
+            PHP, $verified];
+        yield 'loop without a measure whose path back is unreachable' => ['$n >= 0', '$result === 0', <<<'PHP'
+            $i = 0;
+            /** @invariant $i === 0 */
+            while ($i < $n) { if ($i === 0) { break; } $i++; }
+            return $i;
+            PHP, $verified];
+        yield 'variable first assigned in the loop keeps its value at a break' => ['$n >= 1 && $n < 1000', '$result === 3 || ($n <= 3 && $result === -1)', <<<'PHP'
+            $i = 0; $found = -1;
+            /** @invariant 0 <= $i && $i <= $n && $i <= 3 && $found === -1 @variant $n - $i */
+            while ($i < $n) { $candidate = $i; if ($candidate === 3) { $found = $candidate; break; } $i++; }
+            return $found;
+            PHP, $verified];
+        yield 'variable first assigned in a break path is usable after the loop on that path' => ['$n >= 4 && $n < 1000', '$result === 3', <<<'PHP'
+            $i = 0;
+            /** @invariant 0 <= $i && $i <= 3 @variant $n - $i */
+            while (true) { if ($i === 3) { $last = $i; break; } $i++; }
+            return $last;
+            PHP, $verified];
+        yield 'variable first assigned by the condition keeps its value on exit' => ['$n >= 0 && $n < 1000', '$result === $n + 1', <<<'PHP'
+            $i = 0;
+            /** @invariant 0 <= $i && $i <= $n @variant $n - $i */
+            while (($j = $i + 1) <= $n) { $i = $j; }
+            return $j;
+            PHP, $verified];
+        yield 'assignment only in an else branch is a change of the loop' => ['$n >= 1 && $n < 1000', '$result === 1', <<<'PHP'
+            $i = 0; $x = 1;
+            /** @invariant 0 <= $i && $i <= $n @variant $n - $i */
+            while ($i < $n) { if ($i < 0) { $i++; } else { $x = 0; $i++; } }
+            return $x;
+            PHP, $unknown, 'Postconditions do not follow from the loop invariants.'];
         yield 'type change of a modified variable' => ['$n >= 0', '$result === $n', <<<'PHP'
             $i = 0; $flag = 0;
             /** @invariant 0 <= $i && $i <= $n @variant $n - $i */
@@ -459,6 +501,15 @@ final class LoopTest extends TestCase
             return $i;
             PHP, $unknown, 'Expected Bool, got Int.'];
 
+        yield 'initializers of a nested for loop are changes of the outer loop' => ['$n >= 0 && $n <= 100', '$result === 7 || ($n === 0 && $result === 0)', <<<'PHP'
+            $k = 0;
+            /** @invariant 0 <= $i && $i <= $n && (($i === 0 && $k === 0) || $k === 7) @variant $n - $i */
+            for ($i = 0; $i < $n; $i++) {
+                /** @invariant 0 <= $j && $j <= 2 && $k === 7 @variant 2 - $j */
+                for ($k = 7, $j = 0; $j < 2; $j++) { }
+            }
+            return $k;
+            PHP, $verified];
         yield 'do-while body runs before the condition' => ['$n <= 0', '$result === 1', $doWhile, $verified];
         yield 'do-while loop' => ['$n >= -5', '$result === \max($n, 1)', $doWhile, $verified];
         yield 'do-while loop with a wrong postcondition' => ['$n <= 0', '$result === 0', $doWhile, $unknown, 'Postconditions do not follow from the loop invariants.'];
@@ -492,6 +543,12 @@ final class LoopTest extends TestCase
             do { $i++; } while ($i < $n);
             return $i;
             PHP, $unknown, 'Cannot establish termination.'];
+        yield 'variable first assigned in a do-while body keeps its value on exit' => ['$n >= 1 && $n < 1000', '$result === $n - 1', <<<'PHP'
+            $i = 0;
+            /** @invariant 0 <= $i && $i < $n @variant $n - $i */
+            do { $last = $i; $i++; } while ($i < $n);
+            return $last;
+            PHP, $verified];
         yield 'break leaves a do-while loop' => ['$n >= 0', '$result === 3', <<<'PHP'
             $i = 0;
             /** @invariant 0 <= $i && $i <= 2 @variant 3 - $i */

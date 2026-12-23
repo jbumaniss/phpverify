@@ -8,7 +8,6 @@ use PhpParser\Node\Stmt;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Enum\ObligationEnum;
-use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\ExecutionContextInterface;
 use PHPVerify\Analysis\Smt\SmtBuilder;
@@ -16,11 +15,11 @@ use PHPVerify\Analysis\Smt\SmtBuilder;
 /**
  * One loop abstracted by its invariant: checks it on entry, provides the state at the head of an arbitrary iteration and checks every edge back to the head.
  *
- * Variables the loop may modify get fresh solver constants within their integer domain at the head; every other
- * variable keeps its value. The invariant is assumed there, so one symbolic iteration covers every iteration.
- * Each edge back to the head must re-establish the invariant, keep the sort of each modified variable and, for
- * termination, decrease the measure from a non-negative value. A variable first assigned inside the loop has no
- * value at the head or after the loop.
+ * Variables the loop may modify, as its handlers declare, get fresh solver constants within their integer domain at
+ * the head; every other variable keeps its value. The invariant is assumed there, so one symbolic iteration covers
+ * every iteration. Each edge back to the head must keep every head variable with its sort, keep every undeclared
+ * variable's exact value, re-establish the invariant and, for termination, decrease the measure from a non-negative
+ * value. A variable first assigned inside the loop has no value at the head.
  */
 final class LoopIteration
 {
@@ -28,7 +27,7 @@ final class LoopIteration
      * @param Stmt $loop Loop statement.
      * @param ExecutionContextInterface $context Context of the body.
      * @param SymbolicStateData $head State at the head of an arbitrary iteration, assuming the invariant.
-     * @param array<string, SortEnum> $modified Sort of each modified variable that has a value at the head.
+     * @param array<string, true> $modified Modified variables that have a value at the head.
      * @param ExpressionData|null $measure Termination measure at the head; null when none is declared or it cannot be compiled.
      */
     private function __construct(
@@ -44,7 +43,7 @@ final class LoopIteration
      *
      * @param Stmt $loop Loop statement.
      * @param SymbolicStateData $entry State entering the loop head for the first time.
-     * @param list<string> $modified Variables that the repeated part of the loop may update, including in nested loops.
+     * @param list<string> $modified Variables the handlers of the repeated parts declare they may change, including in nested loops.
      * @param ExecutionContextInterface $context Context of the body.
      * @return self|null Abstracted loop, or null when the path reads an undefined variable in a loop annotation.
      * @throws UnsupportedException When loops or the annotations are unsupported.
@@ -57,12 +56,12 @@ final class LoopIteration
         }
 
         $head = $entry;
-        $sorts = [];
+        $havocked = [];
         foreach ($modified as $name) {
             $value = $entry->variables[$name] ?? null;
             if ($value !== null) {
                 $symbol = $loops->contracts()->fresh($name, $value->sort);
-                $sorts[$name] = $value->sort;
+                $havocked[$name] = true;
                 $head = $head
                     ->assuming($loops->integers()->domain($value->sort, $symbol))
                     ->withVariable($name, new ExpressionData($value->sort, $symbol));
@@ -79,7 +78,7 @@ final class LoopIteration
             ? self::compile($head, $context, static fn (): ExpressionData => $loops->contracts()->variant($loop, $head->variables))
             : null;
 
-        return new self($loop, $context, $head, $sorts, $measure);
+        return new self($loop, $context, $head, $havocked, $measure);
     }
 
     /**
@@ -93,22 +92,42 @@ final class LoopIteration
     }
 
     /**
-     * Checks a state returning to the loop head: types, invariant preservation and measure decrease.
+     * Checks a state returning to the loop head: its frame, invariant preservation and measure decrease.
      *
      * @param SymbolicStateData $state State about to re-enter the loop head.
-     * @throws UnsupportedException When a modified variable changes its sort.
+     * @throws UnsupportedException When a head variable is removed, changes its sort, or changes its value without being declared modified.
      */
     public function back(SymbolicStateData $state): void
     {
-        foreach ($this->modified as $name => $sort) {
-            $value = $state->variables[$name] ?? null;
-            if ($value?->sort !== $sort) {
-                throw new UnsupportedException("Unsupported loop: \${$name} changes from {$sort->value} to " . ($value?->sort->value ?? 'no value') . ' in an iteration.');
-            }
+        foreach ($this->head->variables as $name => $atHead) {
+            $this->requireFramed($name, $atHead, $state->variables[$name] ?? null);
         }
 
         self::establish($this->loop, $state, ObligationEnum::LoopInvariantPreservation, $this->context);
         $this->decrease($state);
+    }
+
+    /**
+     * Requires a head variable to be representable by the head state when it returns there.
+     *
+     * A declared modified variable may take any value of its sort; any other variable must keep its exact value,
+     * so a handler changing a variable it does not declare makes the loop unsupported instead of unsound.
+     *
+     * @param string $name Variable name.
+     * @param ExpressionData $atHead Value at the head.
+     * @param ExpressionData|null $value Value returning to the head; null when removed.
+     * @throws UnsupportedException When the head state cannot represent the returning value.
+     */
+    private function requireFramed(string $name, ExpressionData $atHead, ?ExpressionData $value): void
+    {
+        $problem = match (true) {
+            $value?->sort !== $atHead->sort => "changes from {$atHead->sort->value} to " . ($value?->sort->value ?? 'no value'),
+            isset($this->modified[$name]), $value->term === $atHead->term => null,
+            default => 'changes without being declared modified',
+        };
+        if ($problem !== null) {
+            throw new UnsupportedException("Unsupported loop: \${$name} {$problem} in an iteration.");
+        }
     }
 
     /**

@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace PHPVerify\Analysis\Execution\Handler;
 
 use PhpParser\Node\Stmt;
-use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Execution\ExecutionContextInterface;
 use PHPVerify\Analysis\Execution\Loop\LoopIteration;
 
@@ -29,9 +28,9 @@ class ForHandler extends AbstractLoopHandler
     }
 
     /** @inheritDoc */
-    protected function enter(Stmt $statement, SymbolicStateData $state, ExecutionContextInterface $context): ?SymbolicStateData
+    protected function initial(Stmt $statement): array
     {
-        return $this->effects(self::loop($statement)->init, $state, $context);
+        return self::loop($statement)->init;
     }
 
     /** @inheritDoc */

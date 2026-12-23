@@ -12,11 +12,12 @@ use PHPVerify\Analysis\Enum\JumpEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\ExecutionContextInterface;
 use PHPVerify\Analysis\Execution\StatementHandlerInterface;
+use PHPVerify\Analysis\Execution\VariableEffectsInterface;
 
 /**
  * Executes break and continue, sending the state to the enclosing loop they leave.
  */
-class JumpHandler implements StatementHandlerInterface
+class JumpHandler implements StatementHandlerInterface, VariableEffectsInterface
 {
     /**
      * Accepts break and continue statements.
@@ -61,5 +62,17 @@ class JumpHandler implements StatementHandlerInterface
             $level instanceof Scalar\Int_ && $level->value >= 1 => $level->value,
             default => throw new UnsupportedException('Unsupported ' . strtolower($jump->name) . ' level: it must be a positive integer literal.'),
         };
+    }
+
+    /**
+     * Declares that break and continue pass the state unchanged to the loop they leave.
+     *
+     * @param Stmt $statement Statement accepted by supports().
+     * @param ExecutionContextInterface $context Unused context.
+     * @return list<string> Always empty.
+     */
+    public function modifiedVariables(Stmt $statement, ExecutionContextInterface $context): array
+    {
+        return [];
     }
 }

@@ -9,12 +9,13 @@ use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Execution\ExecutionContextInterface;
 use PHPVerify\Analysis\Execution\StatementHandlerInterface;
+use PHPVerify\Analysis\Execution\VariableEffectsInterface;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 
 /**
  * Executes if/elseif/else, giving each branch its own copy of the variable state.
  */
-class IfHandler implements StatementHandlerInterface
+class IfHandler implements StatementHandlerInterface, VariableEffectsInterface
 {
     /**
      * Accepts if statements.
@@ -52,5 +53,26 @@ class IfHandler implements StatementHandlerInterface
         }
 
         return [...$states, ...$context->walk($statement->else?->stmts ?? [], [$remaining])];
+    }
+
+    /**
+     * Declares the variables any condition or branch may change.
+     *
+     * @param Stmt $statement Statement accepted by supports().
+     * @param ExecutionContextInterface $context Context resolving nested statements and expressions.
+     * @return list<string> Changed variable names.
+     */
+    public function modifiedVariables(Stmt $statement, ExecutionContextInterface $context): array
+    {
+        if (!$statement instanceof Stmt\If_) {
+            return [];
+        }
+
+        $parts = [];
+        foreach ([$statement, ...$statement->elseifs] as $branch) {
+            $parts = [...$parts, $branch->cond, ...$branch->stmts];
+        }
+
+        return $context->modifiedBy([...$parts, ...($statement->else?->stmts ?? [])]);
     }
 }

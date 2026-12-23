@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PHPVerify\Analysis\Execution;
 
+use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
 use PHPVerify\Analysis\Data\EvaluationData;
@@ -52,6 +53,15 @@ interface ExecutionContextInterface
      * @throws UnsupportedException For an unsupported or order-dependent update, or when an analysis limit is exceeded.
      */
     public function evaluateWithEffects(Expr $expression, SymbolicStateData $state): ?EvaluationData;
+
+    /**
+     * Lists the variables that executing statements or evaluating expressions may change, as declared by the registered handlers and found by the side-effect evaluator.
+     *
+     * @param list<Node> $nodes Statements and expressions.
+     * @return list<string> Variable names without the dollar sign.
+     * @throws UnsupportedException When a statement has no handler, its handler declares no variable effects (VariableEffectsInterface), or an expression exceeds an analysis limit.
+     */
+    public function modifiedBy(array $nodes): array;
 
     /**
      * Returns the obligations collected for this body.

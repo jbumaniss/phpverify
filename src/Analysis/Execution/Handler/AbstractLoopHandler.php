@@ -7,8 +7,6 @@ namespace PHPVerify\Analysis\Execution\Handler;
 use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
-use PhpParser\NodeFinder;
-use PHPVerify\Analysis\Compiler\Rule\UpdateValueRule;
 use PHPVerify\Analysis\Data\ConditionBranchData;
 use PHPVerify\Analysis\Data\LoopBodyData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
@@ -17,6 +15,7 @@ use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\ExecutionContextInterface;
 use PHPVerify\Analysis\Execution\Loop\LoopIteration;
 use PHPVerify\Analysis\Execution\StatementHandlerInterface;
+use PHPVerify\Analysis\Execution\VariableEffectsInterface;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 
 /**
@@ -24,7 +23,7 @@ use PHPVerify\Analysis\Smt\SmtBuilder;
  *
  * Subclasses define which parts repeat and the order in which condition, body and step run.
  */
-abstract class AbstractLoopHandler implements StatementHandlerInterface
+abstract class AbstractLoopHandler implements StatementHandlerInterface, VariableEffectsInterface
 {
     /**
      * Abstracts the loop by its invariant on every state entering it.
@@ -38,13 +37,25 @@ abstract class AbstractLoopHandler implements StatementHandlerInterface
     public function execute(Stmt $statement, SymbolicStateData $state, ExecutionContextInterface $context): array
     {
         $entry = $this->enter($statement, $state, $context);
-        $iteration = $entry === null ? null : LoopIteration::begin($statement, $entry, $this->modified($statement), $context);
+        $iteration = $entry === null ? null : LoopIteration::begin($statement, $entry, $this->modified($statement, $context), $context);
 
         return $iteration === null ? [] : $this->iterate($statement, $iteration, $context);
     }
 
     /**
-     * Runs what precedes the first arrival at the loop head.
+     * Declares the variables the loop may change: those of its initial expressions and of its repeated parts.
+     *
+     * @param Stmt $statement Loop statement accepted by supports().
+     * @param ExecutionContextInterface $context Context resolving nested statements and expressions.
+     * @return list<string> Changed variable names.
+     */
+    public function modifiedVariables(Stmt $statement, ExecutionContextInterface $context): array
+    {
+        return $context->modifiedBy([...$this->initial($statement), ...$this->repeated($statement)]);
+    }
+
+    /**
+     * Runs what precedes the first arrival at the loop head: the initial expressions, in order.
      *
      * @param Stmt $statement Loop statement.
      * @param SymbolicStateData $state State before the loop.
@@ -53,7 +64,18 @@ abstract class AbstractLoopHandler implements StatementHandlerInterface
      */
     protected function enter(Stmt $statement, SymbolicStateData $state, ExecutionContextInterface $context): ?SymbolicStateData
     {
-        return $state;
+        return $this->effects($this->initial($statement), $state, $context);
+    }
+
+    /**
+     * Lists the expressions evaluated once before the first arrival at the loop head.
+     *
+     * @param Stmt $statement Loop statement.
+     * @return list<Expr> Initial expressions; none by default.
+     */
+    protected function initial(Stmt $statement): array
+    {
+        return [];
     }
 
     /**
@@ -75,19 +97,16 @@ abstract class AbstractLoopHandler implements StatementHandlerInterface
     abstract protected function repeated(Stmt $statement): array;
 
     /**
-     * Lists the variables that the repeated parts may update, including updates inside nested loops and branches.
+     * Lists the variables the repeated parts may change, as their handlers declare, including inside nested loops and branches.
      *
      * @param Stmt $statement Loop statement.
+     * @param ExecutionContextInterface $context Context resolving nested statements and expressions.
      * @return list<string> Variable names without the dollar sign.
+     * @throws UnsupportedException When a repeated statement's handler declares no variable effects.
      */
-    protected function modified(Stmt $statement): array
+    protected function modified(Stmt $statement, ExecutionContextInterface $context): array
     {
-        $updates = (new NodeFinder())->find($this->repeated($statement), static fn (Node $node): bool => UpdateValueRule::isUpdate($node));
-
-        return array_values(array_unique(array_filter(
-            array_map(static fn (Expr $update): ?string => UpdateValueRule::targetName($update), $updates),
-            static fn (?string $name): bool => $name !== null,
-        )));
+        return $context->modifiedBy($this->repeated($statement));
     }
 
     /**

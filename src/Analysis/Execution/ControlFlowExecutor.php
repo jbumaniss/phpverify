@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PHPVerify\Analysis\Execution;
 
+use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
 use PHPVerify\Analysis\Call\CallResolverInterface;
@@ -36,6 +37,9 @@ final class ControlFlowExecutor implements ExecutionContextInterface
     private SideEffectEvaluator $effects;
 
     private LoopContext $loops;
+
+    /** @var array<int, list<string>> */
+    private array $modifications = [];
 
     /**
      * @param ExpressionCompiler $compiler Compiles program expressions.
@@ -100,6 +104,17 @@ final class ControlFlowExecutor implements ExecutionContextInterface
     }
 
     /** @inheritDoc */
+    public function modifiedBy(array $nodes): array
+    {
+        $names = [];
+        foreach ($nodes as $node) {
+            $names = [...$names, ...($this->modifications[spl_object_id($node)] ??= $this->modifiedByNode($node))];
+        }
+
+        return array_values(array_unique($names));
+    }
+
+    /** @inheritDoc */
     public function obligations(): ProofObligationCollector
     {
         return $this->obligations;
@@ -145,6 +160,37 @@ final class ControlFlowExecutor implements ExecutionContextInterface
         }
 
         return $next;
+    }
+
+    /**
+     * Lists the variables one statement or expression may change, asking the statement's handler or the side-effect evaluator.
+     *
+     * @param Node $node Statement or expression.
+     * @return list<string> Variable names without the dollar sign.
+     * @throws UnsupportedException When the statement's handler declares no variable effects, or for another kind of node.
+     */
+    private function modifiedByNode(Node $node): array
+    {
+        return match (true) {
+            $node instanceof Expr => $this->effects->modifiedVariables($node),
+            $node instanceof Stmt => $this->effectsOf($this->handlerFor($node), $node)->modifiedVariables($node, $this),
+            default => throw new UnsupportedException('Unsupported node in a loop: ' . $node->getType()),
+        };
+    }
+
+    /**
+     * Returns a handler's declaration of its variable effects.
+     *
+     * @param StatementHandlerInterface $handler Handler executing the statement.
+     * @param Stmt $statement Statement it executes.
+     * @return VariableEffectsInterface The same handler.
+     * @throws UnsupportedException When the handler declares no variable effects.
+     */
+    private function effectsOf(StatementHandlerInterface $handler, Stmt $statement): VariableEffectsInterface
+    {
+        return $handler instanceof VariableEffectsInterface
+            ? $handler
+            : throw new UnsupportedException("Unsupported loop: the handler of {$statement->getType()} does not declare which variables it changes.");
     }
 
     /**

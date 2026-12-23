@@ -86,6 +86,22 @@ final class SideEffectEvaluator
     }
 
     /**
+     * Lists the variables evaluating an expression may change: the local targets of its updates.
+     *
+     * Updates of other targets are rejected when evaluated, and calls change no variable of the caller.
+     *
+     * @param Expr $expression Expression to inspect.
+     * @return list<string> Variable names without the dollar sign.
+     * @throws UnsupportedException When the expression exceeds the node limit or contains an unsupported effect.
+     */
+    public function modifiedVariables(Expr $expression): array
+    {
+        $targets = array_map(static fn (array $update): ?string => $update[1], $this->compiler->scan($expression)->updates);
+
+        return array_values(array_unique(array_filter($targets, static fn (?string $target): bool => $target !== null)));
+    }
+
+    /**
      * Compiles part of an expression already validated by evaluate()'s scan; update results are bound in the state.
      *
      * @param Expr $expression Scanned expression or sub-expression.

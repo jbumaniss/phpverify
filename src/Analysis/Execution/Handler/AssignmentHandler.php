@@ -11,11 +11,12 @@ use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\ExecutionContextInterface;
 use PHPVerify\Analysis\Execution\StatementHandlerInterface;
+use PHPVerify\Analysis\Execution\VariableEffectsInterface;
 
 /**
  * Executes assignment, compound assignment, increment and decrement statements, and call statements.
  */
-class AssignmentHandler implements StatementHandlerInterface
+class AssignmentHandler implements StatementHandlerInterface, VariableEffectsInterface
 {
     /**
      * Accepts update and call statements, leaving other expression statements to later handlers.
@@ -45,5 +46,17 @@ class AssignmentHandler implements StatementHandlerInterface
         return $evaluation === null
             ? []
             : [$evaluation->state->withPath($context->obligations()->assumeSafe($evaluation->state->path, $evaluation->value))];
+    }
+
+    /**
+     * Declares the variables the statement's expression updates.
+     *
+     * @param Stmt $statement Statement accepted by supports().
+     * @param ExecutionContextInterface $context Context resolving expression effects.
+     * @return list<string> Updated variable names.
+     */
+    public function modifiedVariables(Stmt $statement, ExecutionContextInterface $context): array
+    {
+        return $statement instanceof Stmt\Expression ? $context->modifiedBy([$statement->expr]) : [];
     }
 }

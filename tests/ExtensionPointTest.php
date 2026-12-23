@@ -28,6 +28,7 @@ use PHPVerify\Analysis\Execution\ExecutionContextInterface;
 use PHPVerify\Analysis\Execution\ExecutionEngine;
 use PHPVerify\Analysis\Execution\Handler\ReturnHandler;
 use PHPVerify\Analysis\Execution\StatementHandlerInterface;
+use PHPVerify\Analysis\Execution\VariableEffectsInterface;
 use PHPVerify\Analysis\Policy\AnalysisLimitsPolicy;
 use PHPVerify\Analysis\Policy\FunctionCallPolicy;
 use PHPVerify\Analysis\Compiler\Builtin\BuiltinFunctionInterface;
@@ -975,6 +976,109 @@ final class ExtensionPointTest extends TestCase
         self::assertSame(VerificationStatus::Verified, $this->verifyWith($source, $this->engineWith(append: [new PrintEvaluatingHandler()]))->status);
     }
 
+    public function testLoopRejectsVariableRemovedByUndeclaredHandler(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            #[\PHPVerify\Requires('$n === 1')]
+            #[\PHPVerify\Ensures('$result === 1')]
+            function example(int $n): int
+            {
+                $x = 1;
+                $i = 0;
+                /**
+                 * @invariant 0 <= $i && $i <= $n
+                 * @variant $n - $i
+                 */
+                while ($i < $n) {
+                    unset($x);
+                    $i++;
+                }
+
+                return $x;
+            }
+            PHP;
+
+        $result = $this->verifyWith($source, $this->engineWith(prepend: [new UnsetHandler()]));
+
+        self::assertSame(VerificationStatus::Unknown, $result->status, $result->message);
+        self::assertStringContainsString('Unsupported loop: the handler of Stmt_Unset does not declare which variables it changes.', $result->message);
+    }
+
+    /**
+     * @param list<StatementHandlerInterface> $handlers
+     */
+    #[DataProvider('customLoopHandlers')]
+    public function testLoopsWithCustomHandlers(array $handlers, string $body, string $ensures, VerificationStatus $expected, ?string $message = null): void
+    {
+        $source = "<?php\n#[\\PHPVerify\\Requires('\$n >= 1 && \$n <= 100')]\n#[\\PHPVerify\\Ensures('{$ensures}')]\nfunction example(int \$n): int { \$x = 1; \$i = 0; {$body} }";
+
+        $result = $this->verifyWith($source, $this->engineWith(prepend: $handlers));
+
+        self::assertSame($expected, $result->status, $result->message);
+        if ($message !== null) {
+            self::assertStringContainsString($message, $result->message);
+        }
+    }
+
+    /**
+     * Custom handlers for `unset($v)` and `echo` inside loops, with and without declared variable effects.
+     *
+     * @return iterable<string, array{list<StatementHandlerInterface>, string, string, VerificationStatus, 4?: string}>
+     */
+    public static function customLoopHandlers(): iterable
+    {
+        $loop = static fn (string $statements, string $invariant = 'true'): string => "/** @invariant 0 <= \$i && \$i <= \$n && ({$invariant}) @variant \$n - \$i */ while (\$i < \$n) { {$statements} \$i++; }";
+        $verified = VerificationStatus::Verified;
+        $unknown = VerificationStatus::Unknown;
+
+        yield 'declared removal of an existing variable' => [[new DeclaredUnsetHandler()], $loop('unset($x);') . ' return $i;', '$result === $n', $unknown, 'Unsupported loop: $x changes from Int to no value in an iteration.'];
+        yield 'undeclared change of an existing variable' => [[new ZeroingHandler()], $loop('unset($x);') . ' return $x;', '$result === 1', $unknown, 'Unsupported loop: the handler of Stmt_Unset does not declare which variables it changes.'];
+        yield 'wrongly declared change of an existing variable' => [[new MisdeclaredZeroingHandler()], $loop('unset($x);') . ' return $x;', '$result === 1', $unknown, 'Unsupported loop: $x changes without being declared modified in an iteration.'];
+        yield 'declared change of an existing variable' => [[new DeclaredZeroingHandler()], $loop('unset($x);', '$x === 0 || $x === 1') . ' return $x;', '$result === 0', $unknown, 'Postconditions do not follow from the loop invariants.'];
+        yield 'declared change established by the invariant' => [[new DeclaredZeroingHandler()], $loop('unset($x);', '$x === 0 || ($x === 1 && $i === 0)') . ' return $x;', '$result === 0', $verified];
+        yield 'declared change of a different variable keeps the others' => [[new DeclaredZeroingHandler()], '$y = 0; ' . $loop('unset($y);') . ' return $x;', '$result === 1', $verified];
+        yield 'declared change of the wrong type' => [[new DeclaredFlaggingHandler()], $loop('unset($x);') . ' return $i;', '$result === $n', $unknown, 'Unsupported loop: $x changes from Int to Bool in an iteration.'];
+        yield 'declared introduction used within the iteration' => [[new DeclaredZeroingHandler()], $loop('unset($t); $x = $t + 1;', '$x === 1') . ' return $x;', '$result === 1', $verified];
+        yield 'declared introduction has no value after the loop' => [[new DeclaredZeroingHandler()], $loop('unset($t);') . ' return $t;', '$result === 0', $unknown, 'Cannot establish variable initialization.'];
+        yield 'declared introduction kept at a break' => [[new DeclaredZeroingHandler()], $loop('unset($t); break;') . ' return 0;', '$result === 0', $verified];
+        yield 'handler declaring no effects' => [[new DeclaredEchoIgnoringHandler()], $loop('echo $i;') . ' return $i;', '$result === $n', $verified];
+        yield 'handler without a declaration' => [[new EchoIgnoringHandler()], $loop('echo $i;') . ' return $i;', '$result === $n', $unknown, 'Unsupported loop: the handler of Stmt_Echo does not declare which variables it changes.'];
+        yield 'handler without a declaration outside loops' => [[new EchoIgnoringHandler()], 'echo $i; return $i;', '$result === 0', $verified];
+        yield 'nested declared change' => [[new DeclaredZeroingHandler()], $loop('$j = 0; /** @invariant 0 <= $j && $j <= $n @variant $n - $j */ while ($j < $n) { if ($j === 1) { unset($x); } $j++; }') . ' return $x;', '$result === 1', $unknown, 'Postconditions do not follow from the loop invariants.'];
+        yield 'nested undeclared change' => [[new MisdeclaredZeroingHandler()], $loop('$j = 0; /** @invariant 0 <= $j && $j <= $n @variant $n - $j */ while ($j < $n) { if ($j === 1) { unset($x); } $j++; }') . ' return $x;', '$result === 1', $unknown, 'Unsupported loop: $x changes without being declared modified in an iteration.'];
+        yield 'nested handler without a declaration' => [[new EchoIgnoringHandler()], $loop('$j = 0; /** @invariant 0 <= $j && $j <= $n @variant $n - $j */ while ($j < $n) { if ($j === 1) { echo $j; } $j++; }') . ' return $i;', '$result === $n', $unknown, 'Unsupported loop: the handler of Stmt_Echo does not declare which variables it changes.'];
+        yield 'nested declared change seen by the outer loop' => [[new DeclaredZeroingHandler()], $loop('$j = 0; /** @invariant 0 <= $j && $j <= $n && ($x === 0 || ($x === 1 && $j === 0 && $i === 0)) @variant $n - $j */ while ($j < $n) { unset($x); $j++; }', '$x === 0 || ($x === 1 && $i === 0)') . ' return $x;', '$result === 0', $verified];
+    }
+
+    public function testLoopModificationsAreDiscoveredOncePerStatement(): void
+    {
+        $counter = new CountingEchoHandler();
+        $source = <<<'PHP'
+            <?php
+            #[\PHPVerify\Requires('$n >= 0 && $n <= 100')]
+            #[\PHPVerify\Ensures('$result === $n')]
+            function example(int $n): int
+            {
+                $i = 0;
+                /** @invariant 0 <= $i && $i <= $n @variant $n - $i */
+                while ($i < $n) {
+                    if ($n > 50) { $i++; } else { $i++; }
+                    $j = 0;
+                    /** @invariant 0 <= $j && $j <= $n @variant $n - $j */
+                    while ($j < $n) { echo $j; $j++; }
+                }
+
+                return $i;
+            }
+            PHP;
+
+        $result = $this->verifyWith($source, $this->engineWith(prepend: [$counter]));
+
+        self::assertSame(VerificationStatus::Verified, $result->status, $result->message);
+        self::assertSame(1, $counter->declarations);
+    }
+
     /**
      * Builds an engine whose compiler enforces the given limits.
      *
@@ -1114,6 +1218,152 @@ final class ExtensionPointTest extends TestCase
 /**
  * Test handler that treats echo statements as having no effect on the analysed values.
  */
+/**
+ * Test handler removing local variables, as `unset($x)` does, without declaring it.
+ */
+class UnsetHandler implements StatementHandlerInterface
+{
+    public function supports(Stmt $statement): bool
+    {
+        return $statement instanceof Stmt\Unset_;
+    }
+
+    public function execute(Stmt $statement, SymbolicStateData $state, ExecutionContextInterface $context): array
+    {
+        return [$state->withoutVariables(self::names($statement))];
+    }
+
+    /**
+     * @return list<string>
+     */
+    public static function names(Stmt $statement): array
+    {
+        $vars = $statement instanceof Stmt\Unset_ ? $statement->vars : [];
+
+        return array_map(static fn (Expr $var): string => $var instanceof Expr\Variable && is_string($var->name) ? $var->name : throw new UnsupportedException('Unsupported unset target.'), $vars);
+    }
+}
+
+/**
+ * Test handler removing local variables and declaring them modified.
+ */
+final class DeclaredUnsetHandler extends UnsetHandler implements VariableEffectsInterface
+{
+    public function modifiedVariables(Stmt $statement, ExecutionContextInterface $context): array
+    {
+        return self::names($statement);
+    }
+}
+
+/**
+ * Test handler treating `unset($v)` as `$v = 0`, without declaring it.
+ */
+class ZeroingHandler implements StatementHandlerInterface
+{
+    public function supports(Stmt $statement): bool
+    {
+        return $statement instanceof Stmt\Unset_;
+    }
+
+    public function execute(Stmt $statement, SymbolicStateData $state, ExecutionContextInterface $context): array
+    {
+        foreach (UnsetHandler::names($statement) as $name) {
+            $state = $state->withVariable($name, $this->value());
+        }
+
+        return [$state];
+    }
+
+    protected function value(): ExpressionData
+    {
+        return new ExpressionData(SortEnum::Int, SmtBuilder::integer(0));
+    }
+}
+
+/**
+ * Test handler treating `unset($v)` as `$v = 0` and declaring it.
+ */
+final class DeclaredZeroingHandler extends ZeroingHandler implements VariableEffectsInterface
+{
+    public function modifiedVariables(Stmt $statement, ExecutionContextInterface $context): array
+    {
+        return UnsetHandler::names($statement);
+    }
+}
+
+/**
+ * Test handler treating `unset($v)` as `$v = 0` while declaring that it changes nothing.
+ */
+final class MisdeclaredZeroingHandler extends ZeroingHandler implements VariableEffectsInterface
+{
+    public function modifiedVariables(Stmt $statement, ExecutionContextInterface $context): array
+    {
+        return [];
+    }
+}
+
+/**
+ * Test handler treating `unset($v)` as `$v = true` and declaring it.
+ */
+final class DeclaredFlaggingHandler extends ZeroingHandler implements VariableEffectsInterface
+{
+    public function modifiedVariables(Stmt $statement, ExecutionContextInterface $context): array
+    {
+        return UnsetHandler::names($statement);
+    }
+
+    protected function value(): ExpressionData
+    {
+        return new ExpressionData(SortEnum::Bool, SmtBuilder::true());
+    }
+}
+
+/**
+ * Test handler treating echo statements as having no effect and declaring that they change nothing.
+ */
+final class DeclaredEchoIgnoringHandler implements StatementHandlerInterface, VariableEffectsInterface
+{
+    public function supports(Stmt $statement): bool
+    {
+        return $statement instanceof Stmt\Echo_;
+    }
+
+    public function execute(Stmt $statement, SymbolicStateData $state, ExecutionContextInterface $context): array
+    {
+        return [$state];
+    }
+
+    public function modifiedVariables(Stmt $statement, ExecutionContextInterface $context): array
+    {
+        return [];
+    }
+}
+
+/**
+ * Test handler counting how often its variable effects are requested.
+ */
+final class CountingEchoHandler implements StatementHandlerInterface, VariableEffectsInterface
+{
+    public int $declarations = 0;
+
+    public function supports(Stmt $statement): bool
+    {
+        return $statement instanceof Stmt\Echo_;
+    }
+
+    public function execute(Stmt $statement, SymbolicStateData $state, ExecutionContextInterface $context): array
+    {
+        return [$state];
+    }
+
+    public function modifiedVariables(Stmt $statement, ExecutionContextInterface $context): array
+    {
+        ++$this->declarations;
+
+        return [];
+    }
+}
+
 final class EchoIgnoringHandler implements StatementHandlerInterface
 {
     public function supports(Stmt $statement): bool
