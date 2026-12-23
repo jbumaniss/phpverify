@@ -269,7 +269,7 @@ class ExpressionCompiler
             $occurrences[$node->name] = ($occurrences[$node->name] ?? 0) + 1;
         }
 
-        $target = $node instanceof Expr && UpdateValueRule::isUpdate($node) ? self::targetName($node) : null;
+        $target = $node instanceof Expr && UpdateValueRule::isUpdate($node) ? UpdateValueRule::targetName($node) : null;
         $before = $target === null ? 0 : $occurrences[$target] ?? 0;
         $count = 0;
         foreach ($node->getSubNodeNames() as $name) {
@@ -293,19 +293,6 @@ class ExpressionCompiler
         }
 
         return $count;
-    }
-
-    /**
-     * Returns the statically named variable an update changes.
-     *
-     * @param Expr $update Update node.
-     * @return string|null Variable name, or null for other targets.
-     */
-    private static function targetName(Expr $update): ?string
-    {
-        $var = $update->var ?? null;
-
-        return $var instanceof Expr\Variable && is_string($var->name) ? $var->name : null;
     }
 
     /**

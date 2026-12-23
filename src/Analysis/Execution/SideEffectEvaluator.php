@@ -18,7 +18,6 @@ use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Data\UpdateScanData;
 use PHPVerify\Analysis\Enum\ObligationEnum;
-use PHPVerify\Analysis\Exception\UndefinedVariableException;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 
@@ -109,13 +108,7 @@ final class SideEffectEvaluator
      */
     private function guarded(\Closure $compilation, SymbolicStateData $state, ProofObligationCollector $obligations): ?ExpressionData
     {
-        try {
-            return $compilation();
-        } catch (UndefinedVariableException) {
-            $obligations->add(ObligationEnum::VariableInitialization, $state->path);
-
-            return null;
-        }
+        return $obligations->initialized($state->path, $compilation);
     }
 
     /**

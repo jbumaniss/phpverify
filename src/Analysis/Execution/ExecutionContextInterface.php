@@ -12,6 +12,7 @@ use PHPVerify\Analysis\Data\ReturnPointData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
+use PHPVerify\Analysis\Execution\Loop\LoopContext;
 use PHPVerify\Analysis\Policy\AnalysisLimitsPolicy;
 
 /**
@@ -72,6 +73,13 @@ interface ExecutionContextInterface
      * @return SortEnum Required sort of returned values.
      */
     public function returnSort(): SortEnum;
+
+    /**
+     * Returns the loop services of this body: loop contracts and the enclosing loops receiving break and continue.
+     *
+     * @return LoopContext Shared loop context.
+     */
+    public function loops(): LoopContext;
 
     /**
      * Returns the exploration limits in force.

@@ -16,6 +16,8 @@ use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Enum\ObligationEnum;
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
+use PHPVerify\Analysis\Execution\Loop\LoopContext;
+use PHPVerify\Analysis\Loop\LoopContractResolverInterface;
 use PHPVerify\Analysis\Policy\AnalysisLimitsPolicy;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 
@@ -33,6 +35,8 @@ final class ControlFlowExecutor implements ExecutionContextInterface
 
     private SideEffectEvaluator $effects;
 
+    private LoopContext $loops;
+
     /**
      * @param ExpressionCompiler $compiler Compiles program expressions.
      * @param list<StatementHandlerInterface> $handlers Statement handlers in priority order.
@@ -40,6 +44,7 @@ final class ControlFlowExecutor implements ExecutionContextInterface
      * @param array<string, ExpressionData> $parameters Initial symbolic value of each parameter.
      * @param SortEnum $returnSort Required sort of returned values.
      * @param CallResolverInterface|null $calls Contracts of callees; null makes calls that need one unsupported.
+     * @param LoopContractResolverInterface|null $loops Loop invariants and measures; null makes loops unsupported.
      */
     public function __construct(
         private readonly ExpressionCompiler $compiler,
@@ -48,10 +53,12 @@ final class ControlFlowExecutor implements ExecutionContextInterface
         private readonly array $parameters,
         private readonly SortEnum $returnSort,
         ?CallResolverInterface $calls = null,
+        ?LoopContractResolverInterface $loops = null,
     ) {
         $this->obligations = new ProofObligationCollector();
         $this->budget = new ExplorationBudget($limits->maxSteps());
         $this->effects = new SideEffectEvaluator($compiler, $this->budget, $calls);
+        $this->loops = new LoopContext($compiler->integers(), $loops);
     }
 
     /**
@@ -108,6 +115,12 @@ final class ControlFlowExecutor implements ExecutionContextInterface
     public function returnSort(): SortEnum
     {
         return $this->returnSort;
+    }
+
+    /** @inheritDoc */
+    public function loops(): LoopContext
+    {
+        return $this->loops;
     }
 
     /** @inheritDoc */

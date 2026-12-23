@@ -19,6 +19,7 @@ use PHPVerify\Analysis\Execution\ExecutionEngine;
 use PHPVerify\Analysis\Semantics\MathematicalIntegerSemantics;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Contract\ContractReader;
+use PHPVerify\Contract\LoopContractReader;
 use PHPVerify\Contract\Data\ContractsData;
 use PHPVerify\Contract\Data\SignatureData;
 use PHPVerify\Contract\SignatureReader;
@@ -26,6 +27,7 @@ use PHPVerify\Solver\Solver;
 use PHPVerify\Solver\SolverResult;
 use PHPVerify\Solver\SolverStatus;
 use PHPVerify\Verification\ContractCallResolver;
+use PHPVerify\Verification\ContractLoopResolver;
 use PHPVerify\Verification\Data\ObligationViolationData;
 use PHPVerify\Verification\DeclarationRegistry;
 use PHPVerify\Verification\ObligationChecker;
@@ -126,11 +128,12 @@ readonly class FunctionVerifier
         $contracts = $this->contracts->read($function);
         $precondition = $this->precondition($signature, $contracts);
         $calls = $scope === null ? null : $this->callResolver($scope, $function);
-        $execution = $this->engine->analyse($function->stmts ?? [], $signature->parameters, $signature->returnSort, $calls);
+        $loops = $this->loopResolver();
+        $execution = $this->engine->analyse($function->stmts ?? [], $signature->parameters, $signature->returnSort, $calls, $loops);
         $ensured = $this->ensured($signature, $contracts, $execution);
         $this->recordContractDefinedness($execution, $ensured);
         $callResults = $calls?->symbols() ?? [];
-        $symbols = [...$signature->symbols, ...$callResults];
+        $symbols = [...$signature->symbols, ...$callResults, ...$loops->symbols()];
         $violation = $this->obligations->firstViolation($symbols, $precondition, $execution->obligations);
 
         if ($violation !== null) {
@@ -139,7 +142,9 @@ readonly class FunctionVerifier
 
         $postconditions = $this->postconditionViolations($execution, $ensured);
 
-        return $this->outcome($function, $this->solver->check($symbols, SmtBuilder::and($precondition, $postconditions)), $callResults !== []);
+        $abstractions = array_keys(array_filter(['the callee contracts' => $callResults !== [], 'the loop invariants' => $loops->hasAbstracted()]));
+
+        return $this->outcome($function, $this->solver->check($symbols, SmtBuilder::and($precondition, $postconditions)), $abstractions);
     }
 
     /**
@@ -152,6 +157,16 @@ readonly class FunctionVerifier
     protected function callResolver(VerificationScope $scope, Stmt\Function_|Stmt\ClassMethod $function): ContractCallResolver
     {
         return new ContractCallResolver($scope, $function, $this->signatures, $this->contracts, $this->engine->integers(), $this->clauses(...));
+    }
+
+    /**
+     * Creates the resolver abstracting the loops of one function body by their invariants and measures.
+     *
+     * @return ContractLoopResolver Resolver sharing this verifier's symbol naming and contract compiler.
+     */
+    protected function loopResolver(): ContractLoopResolver
+    {
+        return new ContractLoopResolver(new LoopContractReader(), $this->signatures->naming(), $this->clauses(...), $this->expression(...));
     }
 
     /**
@@ -291,26 +306,40 @@ readonly class FunctionVerifier
      */
     private function contract(string $expression, array $scope): ExpressionData
     {
-        return $this->contractCompiler->compileSideEffectFree($this->contracts->parse($expression), $scope)->requireSort(SortEnum::Bool);
+        return $this->expression($expression, $scope)->requireSort(SortEnum::Bool);
+    }
+
+    /**
+     * Compiles one annotation expression of any sort with its well-definedness condition.
+     *
+     * @param string $expression Expression in PHP syntax.
+     * @param array<string, ExpressionData> $scope Variables visible to the expression.
+     * @return ExpressionData Compiled expression.
+     * @throws UnsupportedException When the expression is unsupported.
+     */
+    private function expression(string $expression, array $scope): ExpressionData
+    {
+        return $this->contractCompiler->compileSideEffectFree($this->contracts->parse($expression), $scope);
     }
 
     /**
      * Converts the postcondition check into a verification result.
      *
-     * A violation found while call results are abstracted by callee contracts is only a candidate, since the
-     * callees may never return the values it uses, so it is unknown rather than disproved.
+     * A violation found while call results are abstracted by callee contracts, or loops by their invariants, is
+     * only a candidate, since the callees may never return the values it uses and the loop may never reach the
+     * state it uses, so it is unknown rather than disproved.
      *
      * @param Stmt\Function_|Stmt\ClassMethod $function Verified function.
      * @param SolverResult $check Solver outcome for the violation condition.
-     * @param bool $abstracted Whether some call result was abstracted by a callee contract.
+     * @param list<string> $abstractions Descriptions of the abstractions used; empty when the body was modelled exactly.
      * @return VerificationResult Verified, disproved or unknown result.
      */
-    private function outcome(Stmt\Function_|Stmt\ClassMethod $function, SolverResult $check, bool $abstracted): VerificationResult
+    private function outcome(Stmt\Function_|Stmt\ClassMethod $function, SolverResult $check, array $abstractions): VerificationResult
     {
         return match ($check->status) {
             SolverStatus::Unsatisfiable => $this->result($function, VerificationStatus::Verified, 'All postconditions hold within the supported model.'),
-            SolverStatus::Satisfiable => $abstracted
-                ? $this->result($function, VerificationStatus::Unknown, 'Postconditions do not follow from the callee contracts.', $check->model)
+            SolverStatus::Satisfiable => $abstractions !== []
+                ? $this->result($function, VerificationStatus::Unknown, 'Postconditions do not follow from ' . implode(' and ', $abstractions) . '.', $check->model)
                 : $this->result($function, VerificationStatus::Disproved, 'Postcondition violated.', $check->model),
             SolverStatus::Unknown => $this->result($function, VerificationStatus::Unknown, 'Solver could not decide. ' . $check->diagnostic),
         };
