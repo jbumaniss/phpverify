@@ -376,6 +376,130 @@ final class LoopTest extends TestCase
             PHP, $unknown, 'Unsupported break level'];
     }
 
+    #[DataProvider('forAndDoWhileCases')]
+    public function testForAndDoWhile(string $requires, string $ensures, string $body, VerificationStatus $expected, ?string $message = null): void
+    {
+        $result = $this->verifyBody($requires, $ensures, $body);
+
+        self::assertSame($expected, $result->status, $result->message);
+        if ($message !== null) {
+            self::assertStringContainsString($message, $result->message);
+        }
+    }
+
+    /**
+     * @return iterable<string, array{string, string, string, VerificationStatus, 4?: string}>
+     */
+    public static function forAndDoWhileCases(): iterable
+    {
+        $verified = VerificationStatus::Verified;
+        $unknown = VerificationStatus::Unknown;
+        $forCount = <<<'PHP'
+            /** @invariant 0 <= $i && $i <= $n @variant $n - $i */
+            for ($i = 0; $i < $n; $i++) { }
+            return $i;
+            PHP;
+        $doWhile = <<<'PHP'
+            $i = 0;
+            /** @invariant 0 <= $i && ($i === 0 || $i < $n) @variant $n - $i */
+            do { $i++; } while ($i < $n);
+            return $i;
+            PHP;
+
+        yield 'for loop' => ['$n >= 0', '$result === $n', $forCount, $verified];
+        yield 'for loop with a wrong postcondition' => ['$n >= 0', '$result === $n - 1', $forCount, $unknown, 'Postconditions do not follow from the loop invariants.'];
+        yield 'for initializer runs before the invariant is checked' => ['$n >= 0', '$result === $n', <<<'PHP'
+            /** @invariant 0 <= $i && $i <= $n @variant $n - $i */
+            for ($i = 0; $i < $n; $i++) { }
+            return $i;
+            PHP, $verified];
+        yield 'for initializer that does not establish the invariant' => ['$n >= 0', '$result === $n', <<<'PHP'
+            /** @invariant 1 <= $i && $i <= $n @variant $n - $i */
+            for ($i = 0; $i < $n; $i++) { }
+            return $i;
+            PHP, $unknown, 'Cannot establish loop invariant initialization.'];
+        yield 'for step runs after continue' => ['$n >= 0', '$result === $n', <<<'PHP'
+            /** @invariant 0 <= $i && $i <= $n @variant $n - $i */
+            for ($i = 0; $i < $n; $i++) { if ($i % 2 === 0) { continue; } }
+            return $i;
+            PHP, $verified];
+        yield 'for step does not run after break' => ['$n >= 0', '$result === \min($n, 3)', <<<'PHP'
+            /** @invariant 0 <= $i && $i <= $n && $i <= 3 @variant $n - $i */
+            for ($i = 0; $i < $n; $i++) { if ($i === 3) { break; } }
+            return $i;
+            PHP, $verified];
+        yield 'for step does not run after break, wrong postcondition' => ['$n >= 4', '$result === 4', <<<'PHP'
+            /** @invariant 0 <= $i && $i <= $n && $i <= 3 @variant $n - $i */
+            for ($i = 0; $i < $n; $i++) { if ($i === 3) { break; } }
+            return $i;
+            PHP, $unknown];
+        yield 'every for condition expression is evaluated' => ['$n >= 0 && $n < 1000', '$result === $n + 11', <<<'PHP'
+            /** @invariant 0 <= $i && $i <= $n && $j === 10 + $i @variant $n - $i */
+            for ($i = 0, $j = 10; $j++, $i < $n; $i++) { }
+            return $j;
+            PHP, $verified];
+        yield 'for step with several expressions' => ['$n >= 0 && $n <= 1000', '2 * $result === $n * ($n - 1)', <<<'PHP'
+            /** @invariant 0 <= $i && $i <= $n && 2 * $sum === $i * ($i - 1) @variant $n - $i */
+            for ($i = 0, $sum = 0; $i < $n; $sum += $i, $i++) { }
+            return $sum;
+            PHP, $verified];
+        yield 'for loop without a condition left by break' => ['$n >= 0', '$result === $n', <<<'PHP'
+            /** @invariant 0 <= $i && $i <= $n @variant $n - $i */
+            for ($i = 0; ; $i++) { if ($i >= $n) { break; } }
+            return $i;
+            PHP, $verified];
+        yield 'for loop without a condition never ends' => ['$n >= 0', '$result === $n', <<<'PHP'
+            /** @invariant 0 <= $i @variant $n - $i */
+            for ($i = 0; ; ) { }
+            return $i;
+            PHP, $unknown, 'Cannot establish termination.'];
+        yield 'for condition that is not Boolean' => ['$n >= 0', '$result === $n', <<<'PHP'
+            /** @invariant 0 <= $i && $i <= $n @variant $n - $i */
+            for ($i = 0; $n - $i; $i++) { }
+            return $i;
+            PHP, $unknown, 'Expected Bool, got Int.'];
+
+        yield 'do-while body runs before the condition' => ['$n <= 0', '$result === 1', $doWhile, $verified];
+        yield 'do-while loop' => ['$n >= -5', '$result === \max($n, 1)', $doWhile, $verified];
+        yield 'do-while loop with a wrong postcondition' => ['$n <= 0', '$result === 0', $doWhile, $unknown, 'Postconditions do not follow from the loop invariants.'];
+        yield 'do-while invariant holds before the body' => ['$n >= 0 && $n < 1000', '$result >= 1', <<<'PHP'
+            $i = 0;
+            /** @invariant 1 <= $i && $i <= $n @variant $n - $i */
+            do { $i++; } while ($i < $n);
+            return $i;
+            PHP, $unknown, 'Cannot establish loop invariant initialization.'];
+        yield 'effects of a do-while condition are kept on exit' => ['$n >= 0 && $n < 1000', '$result === $n + 1', <<<'PHP'
+            $i = 0;
+            /** @invariant 0 <= $i && $i <= $n @variant $n - $i */
+            do { } while ($i++ < $n);
+            return $i;
+            PHP, $verified];
+        yield 'do-while continue evaluates the condition' => ['$n === 1', '$result === 0', <<<'PHP'
+            $i = 0; $k = 0;
+            /** @invariant $i === 0 && $k === 0 @variant $n - $i */
+            do { $i++; if ($i < 3) { continue; } $k++; } while ($i < $n);
+            return $k;
+            PHP, $verified];
+        yield 'do-while continue evaluates the condition, wrong postcondition' => ['$n === 1', '$result === 1', <<<'PHP'
+            $i = 0; $k = 0;
+            /** @invariant $i === 0 && $k === 0 @variant $n - $i */
+            do { $i++; if ($i < 3) { continue; } $k++; } while ($i < $n);
+            return $k;
+            PHP, $unknown];
+        yield 'do-while measure checked after the condition' => ['$n >= 0', '$result === \max($n, 1)', <<<'PHP'
+            $i = 0;
+            /** @invariant 0 <= $i && ($i === 0 || $i < $n) @variant $i */
+            do { $i++; } while ($i < $n);
+            return $i;
+            PHP, $unknown, 'Cannot establish termination.'];
+        yield 'break leaves a do-while loop' => ['$n >= 0', '$result === 3', <<<'PHP'
+            $i = 0;
+            /** @invariant 0 <= $i && $i <= 2 @variant 3 - $i */
+            do { $i++; if ($i === 3) { break; } } while (true);
+            return $i;
+            PHP, $verified];
+    }
+
     public function testCallInsideLoopUsesCalleeContract(): void
     {
         $source = <<<'PHP'
@@ -425,13 +549,15 @@ final class LoopTest extends TestCase
     }
 
     /**
-     * Each specification is checked against PHP execution, then verified for every input.
+     * Each specification is checked against PHP execution for inputs satisfying its precondition, then verified for every such input.
+     *
+     * @param list<int> $inputs Values of $n satisfying the precondition.
      */
     #[DataProvider('differentialCases')]
-    public function testSpecificationAgreesWithPhp(string $requires, string $ensures, string $body, \Closure $specification): void
+    public function testSpecificationAgreesWithPhp(string $requires, string $ensures, string $body, \Closure $specification, array $inputs = [0, 1, 2, 7, 30]): void
     {
         $function = eval('return static function (int $n): int { ' . $body . ' };');
-        foreach ([0, 1, 2, 7, 30] as $n) {
+        foreach ($inputs as $n) {
             self::assertTrue($specification($n, $function($n)), "Specification fails for PHP with n = {$n}.");
         }
 
@@ -440,7 +566,7 @@ final class LoopTest extends TestCase
     }
 
     /**
-     * @return iterable<string, array{string, string, string, \Closure(int, int): bool}>
+     * @return iterable<string, array{string, string, string, \Closure(int, int): bool, 4?: list<int>}>
      */
     public static function differentialCases(): iterable
     {
@@ -457,6 +583,32 @@ final class LoopTest extends TestCase
             while ($i++ < $n) { }
             return $i;
             PHP, static fn (int $n, int $result): bool => $result === $n + 1];
+        yield 'for loop with several conditions' => ['$n >= 0 && $n < 1000', '$result === $n + 11', <<<'PHP'
+            /** @invariant 0 <= $i && $i <= $n && $j === 10 + $i @variant $n - $i */
+            for ($i = 0, $j = 10; $j++, $i < $n; $i++) { }
+            return $j;
+            PHP, static fn (int $n, int $result): bool => $result === $n + 11];
+        yield 'for loop with continue' => ['$n >= 0 && $n < 1000', '$result === \\intdiv($n, 2)', <<<'PHP'
+            $odd = 0;
+            /** @invariant 0 <= $i && $i <= $n && $odd === \intdiv($i, 2) @variant $n - $i */
+            for ($i = 0; $i < $n; $i++) { if ($i % 2 === 0) { continue; } $odd++; }
+            return $odd;
+            PHP, static fn (int $n, int $result): bool => $result === intdiv($n, 2)];
+        yield 'do-while loop' => ['$n >= -5 && $n < 1000', '$result === \\max($n, 1)', <<<'PHP'
+            $i = 0;
+            /** @invariant 0 <= $i && ($i === 0 || $i < $n) @variant $n - $i */
+            do { $i++; } while ($i < $n);
+            return $i;
+            PHP, static fn (int $n, int $result): bool => $result === max($n, 1), [-5, -1, 0, 1, 2, 7, 30]];
+        yield 'nested loops with break' => ['$n >= 0 && $n <= 100', '$result === $n * \\min($n, 2)', <<<'PHP'
+            $total = 0;
+            /** @invariant 0 <= $i && $i <= $n && $total === $i * \min($n, 2) @variant $n - $i */
+            for ($i = 0; $i < $n; $i++) {
+                /** @invariant 0 <= $j && $j <= 2 && $j <= $n && $total === $i * \min($n, 2) + $j @variant $n - $j */
+                for ($j = 0; $j < $n; $j++) { if ($j === 2) { break; } $total++; }
+            }
+            return $total;
+            PHP, static fn (int $n, int $result): bool => $result === $n * min($n, 2)];
     }
 
     private function verifyBody(string $requires, string $ensures, string $body, string $parameters = 'int $n'): VerificationResult

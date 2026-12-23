@@ -27,13 +27,13 @@ class WhileHandler extends AbstractLoopHandler
     /** @inheritDoc */
     protected function iterate(Stmt $statement, LoopIteration $iteration, ExecutionContextInterface $context): array
     {
-        $statement instanceof Stmt\While_ || throw new \LogicException('Expected a while loop.');
-        $branch = $this->condition([$statement->cond], $iteration->head(), $context);
+        $loop = self::loop($statement);
+        $branch = $this->condition([$loop->cond], $iteration->head(), $context);
         if ($branch === null) {
             return [];
         }
 
-        $body = $this->body($statement->stmts, $branch->whenTrue, $context);
+        $body = $this->body($loop->stmts, $branch->whenTrue, $context);
         array_map($iteration->back(...), $body->continued);
 
         return [...($branch->whenFalse === null ? [] : [$branch->whenFalse]), ...$body->broken];
@@ -42,8 +42,19 @@ class WhileHandler extends AbstractLoopHandler
     /** @inheritDoc */
     protected function repeated(Stmt $statement): array
     {
-        $statement instanceof Stmt\While_ || throw new \LogicException('Expected a while loop.');
+        $loop = self::loop($statement);
 
-        return [$statement->cond, ...$statement->stmts];
+        return [$loop->cond, ...$loop->stmts];
+    }
+
+    /**
+     * Narrows a statement accepted by supports().
+     *
+     * @param Stmt $statement Statement accepted by supports().
+     * @return Stmt\While_ The while loop.
+     */
+    private static function loop(Stmt $statement): Stmt\While_
+    {
+        return $statement instanceof Stmt\While_ ? $statement : throw new \LogicException('Expected a while loop.');
     }
 }

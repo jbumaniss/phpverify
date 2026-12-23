@@ -13,6 +13,8 @@ use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\Handler\AssignmentHandler;
+use PHPVerify\Analysis\Execution\Handler\DoWhileHandler;
+use PHPVerify\Analysis\Execution\Handler\ForHandler;
 use PHPVerify\Analysis\Execution\Handler\IfHandler;
 use PHPVerify\Analysis\Execution\Handler\JumpHandler;
 use PHPVerify\Analysis\Execution\Handler\NopHandler;
@@ -112,6 +114,8 @@ class ExecutionEngine
             new AssignmentHandler(),
             new IfHandler(),
             new WhileHandler(),
+            new ForHandler(),
+            new DoWhileHandler(),
             new JumpHandler(),
         ];
     }
