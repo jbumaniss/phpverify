@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-23
+
+Fourth experimental release: loops verified through invariants and termination measures, and declared variable effects of statement handlers. The verification engine is not yet independently validated and must not be relied on as the only evidence of correctness in production.
+
 ### Added
 
 - `while`, `for` and `do`-`while` loops, verified through invariants and termination measures declared in a doc comment before the loop (`@invariant`, `@variant`). The invariant must hold on entry and be preserved on every path back to the loop head, including `continue`; the measure must be non-negative at the head and strictly decrease on those paths, not on `break` or `return`. Variables the loop may assign, including in nested loops, get fresh values of the same type within the integer range; others keep their values. Each loop form follows PHP's evaluation order: `for` initializers before the invariant, the step after the body and after `continue`, the `do`-`while` body before its condition, and changes made by a condition kept on exit. See [Loops](README.md#loops).
@@ -118,7 +122,8 @@ First experimental release. The verification engine is not yet independently val
 - A verified result covers only the specified contracts, typed inputs and supported model.
 - Public API and extension contracts may still change in 0.x minor releases; changes are documented here with migration notes.
 
-[Unreleased]: https://github.com/jbumaniss/phpverify/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/jbumaniss/phpverify/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/jbumaniss/phpverify/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/jbumaniss/phpverify/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/jbumaniss/phpverify/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/jbumaniss/phpverify/releases/tag/v0.1.0
