@@ -8,6 +8,7 @@ use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Smt\PhpArraySmt;
 use PHPVerify\Analysis\Smt\SmtBuilder;
+use PHPVerify\Analysis\Type\ArrayKeyType;
 use PHPVerify\Analysis\Type\ArrayType;
 use PHPVerify\Analysis\Type\ByteStringType;
 use PHPVerify\Analysis\Type\NullableType;
@@ -17,7 +18,7 @@ use PHPVerify\Contract\Data\DeclaredTypeData;
 /**
  * Parses a restricted PHPDoc type language into declared types; override scalars() or generic() to extend it.
  *
- * Supported are int, bool, string, `?T`, `T|null`, `list<T>`, `non-empty-list<T>`, `array<T>`,
+ * Supported are int, bool, string, array-key as an element type, `?T`, `T|null`, `list<T>`, `non-empty-list<T>`, `array<T>`,
  * `array<K, T>` and `non-empty-array<K, T>` with K one of int, string, array-key or int|string. Refinements of
  * element types, as in `list<list<int>>`, are not assumed; refinements of the outer type are.
  */
@@ -60,7 +61,7 @@ class PhpDocTypeParser
      */
     protected function generic(string $name, array $arguments, string $source): DeclaredTypeData
     {
-        $value = end($arguments);
+        $value = end($arguments) === 'array-key' ? new DeclaredTypeData(new ArrayKeyType()) : end($arguments);
         if (!$value instanceof DeclaredTypeData) {
             throw self::unsupported($source);
         }

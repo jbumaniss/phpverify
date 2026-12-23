@@ -79,6 +79,22 @@ final class ForeachTest extends TestCase
             '$hits = 0; /** @invariant $hits === 0 */ foreach (["7" => 1] as $k => $v) { if ($k === "7") { $hits++; } } return $hits;',
             '$result === 0',
         ), $verified];
+        yield 'keys can be stored in arrays' => [self::fn(
+            '/** @var list<array-key> $keys */ $keys = []; /** @invariant \\PHPVerify\\position() === 0 && $keys === [] && \\PHPVerify\\nextKey($keys) === 0 */ foreach (["5" => 2, "a" => 1] as $k => $v) { $keys[] = $k; break; } $m = [5 => 9]; return $m[$keys[0]];',
+            '$result === 9',
+        ), $verified];
+        yield 'strings are not stored as keys' => [self::fn(
+            '/** @var list<array-key> $keys */ $keys = []; /** @invariant true */ foreach (["a" => 1] as $k => $v) { $keys[] = "x"; } return 1;',
+            'true',
+        ), $unknown, 'Unsupported element of type String in array<array-key>.'];
+        yield 'a key variable can be reassigned in the body' => [self::fn(
+            '/** @invariant true */ foreach (["a" => 1] as $k => $v) { $k = "5"; } return 1;',
+            '$result === 1',
+        ), $verified];
+        yield 'a key variable cannot take a string across iterations' => [self::fn(
+            '/** @invariant true */ foreach (["a" => 1] as $k => $v) { $i = 0; /** @invariant $i >= 0 && $i <= 1 @variant 1 - $i */ while ($i < 1) { $k = "5"; $i++; } } return 1;',
+            'true',
+        ), $unknown, 'changes from array-key to String'];
         yield 'keys read their own elements' => [self::doc('@param array<string, int> $a', '$s = 0; /** @invariant $s >= 0 */ foreach ($a as $k => $v) { if ($a[$k] === $v) { $s = 1; } } return $s;', '$result >= 0'), $verified];
         yield 'arithmetic on keys is unknown' => [self::doc($list, '$s = 0; /** @invariant true */ foreach ($a as $k => $v) { $s = $k + 1; } return 1;', 'true'), $unknown, 'Expected Int, got array-key.'];
         yield 'the loop iterates a copy' => [self::fn('$a = [1, 2]; $n = 0; /** @invariant ' . $counted . ' */ foreach ($a as $v) { $a = []; $n++; } return $n;', '$result === 2'), $verified];

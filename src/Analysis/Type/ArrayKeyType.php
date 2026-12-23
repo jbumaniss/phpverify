@@ -16,7 +16,7 @@ use PHPVerify\Analysis\Smt\SmtBuilder;
  * Keys are compared by identity with ints and strings, used as offsets and converted to strings; arithmetic on
  * them requires an `int` and gives unknown.
  */
-final readonly class ArrayKeyType implements TypeInterface
+final readonly class ArrayKeyType implements TypeInterface, IdentityComparableInterface
 {
     /** @inheritDoc */
     public function name(): string
@@ -88,18 +88,30 @@ final readonly class ArrayKeyType implements TypeInterface
     }
 
     /**
-     * Accepts keys, ints and strings that are keys as they are; `$key === "5"` is then false, as in PHP, because
-     * the key "5" is stored as the int 5.
+     * Accepts keys and ints, which are keys as they are; strings are not accepted, since a string such as "5" is
+     * not the key it converts to.
      *
      * @inheritDoc
      */
     public function accept(ExpressionData $value): ExpressionData
     {
+        return $value->sort === SortEnum::Int
+            ? new ExpressionData($this, PhpArraySmt::intKey($value->term), $value->safe)
+            : $value->requireSort($this);
+    }
+
+    /**
+     * Compares a key with an int or a string by identity: `$key === "5"` is false, as in PHP, because the key
+     * "5" is stored as the int 5.
+     *
+     * @inheritDoc
+     */
+    public function identicalTo(string $term, ExpressionData $other): ?string
+    {
         return match (true) {
-            $value->sort->equals($this) => $value,
-            $value->sort === SortEnum::Int => new ExpressionData($this, PhpArraySmt::intKey($value->term), $value->safe),
-            $value->sort instanceof ByteStringType => new ExpressionData($this, "(skey {$value->term})", $value->safe),
-            default => $value->requireSort($this),
+            $other->sort === SortEnum::Int => SmtBuilder::apply('=', $term, PhpArraySmt::intKey($other->term)),
+            $other->sort instanceof ByteStringType => SmtBuilder::apply('=', $term, "(skey {$other->term})"),
+            default => null,
         };
     }
 
