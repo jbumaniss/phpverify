@@ -6,6 +6,7 @@ namespace PHPVerify\Analysis\Execution\Loop;
 
 use PhpParser\Node\Stmt;
 use PHPVerify\Analysis\Data\ExpressionData;
+use PHPVerify\Analysis\Data\HeapData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Enum\InitializationEnum;
 use PHPVerify\Analysis\Enum\ObligationEnum;
@@ -32,6 +33,7 @@ final class LoopIteration
      * @param array<string, true> $modified Modified variables that have a value at the head.
      * @param ExpressionData|null $measure Termination measure at the head; null when none is declared or it cannot be compiled.
      * @param (\Closure(SymbolicStateData): ExpressionData)|null $intrinsic Measure of a loop that terminates by construction, used when none is declared.
+     * @param HeapData|null $entryHeap Object state where the loop is entered, or null where none is modelled.
      */
     private function __construct(
         private readonly Stmt $loop,
@@ -40,6 +42,7 @@ final class LoopIteration
         private readonly array $modified,
         private readonly ?ExpressionData $measure,
         private readonly ?\Closure $intrinsic,
+        private readonly ?HeapData $entryHeap = null,
     ) {}
 
     /**
@@ -60,7 +63,8 @@ final class LoopIteration
             return null;
         }
 
-        $head = $entry;
+        [$heap, $iterationFacts] = $entry->heap === null ? [null, SmtBuilder::true()] : $context->heaps()->abstractLoop($loop, $entry->heap);
+        $head = $heap === null ? $entry : $entry->withHeap($heap)->assuming($iterationFacts);
         $havocked = [];
         foreach ($modified as $name) {
             $value = $entry->variables[$name] ?? null;
@@ -73,7 +77,7 @@ final class LoopIteration
             $havocked[$name] = true;
             $head = $head
                 ->assuming($value->sort->domain($symbol, $loops->integers()))
-                ->assuming($entry->heap === null ? SmtBuilder::true() : $context->heaps()->objectFacts(new ExpressionData($value->sort, $symbol), $entry->heap))
+                ->assuming($heap === null ? SmtBuilder::true() : $context->heaps()->objectFacts(new ExpressionData($value->sort, $symbol), $heap))
                 ->withVariable($name, new ExpressionData($value->sort, $symbol));
         }
 
@@ -90,7 +94,7 @@ final class LoopIteration
             default => null,
         };
 
-        return new self($loop, $context, $head, $havocked, $measure, $declared ? null : $intrinsic);
+        return new self($loop, $context, $head, $havocked, $measure, $declared ? null : $intrinsic, $entry->heap);
     }
 
     /**
@@ -161,16 +165,42 @@ final class LoopIteration
     }
 
     /**
-     * Requires the object state returning to the head to be the head's, since iterations do not abstract object state.
+     * Requires an iteration of a loop whose head keeps the entry's object state to leave object state unchanged.
+     *
+     * A head with abstracted storage admits every state the frame allows, so only an iteration the effect analysis
+     * judged free of object effects is checked here.
      *
      * @param SymbolicStateData $state State about to re-enter the loop head.
-     * @throws UnsupportedException When an iteration changes object state.
+     * @throws UnsupportedException When such an iteration changes object state.
      */
     private function requireHeapFramed(SymbolicStateData $state): void
     {
         $atHead = $this->head->heap;
+        if ($atHead !== null && $state->heap !== null && $this->entryHeap !== null && !$atHead->sameAs($this->entryHeap)) {
+            $this->requireAbstracted($atHead, $state->heap);
+
+            return;
+        }
         if ($atHead !== $state->heap && ($atHead === null || $state->heap === null || !$atHead->sameAs($state->heap))) {
             throw new UnsupportedException('Unsupported loop: object state changes in an iteration.');
+        }
+    }
+
+    /**
+     * Requires an iteration to change only storage the head abstracts: allocation only where the counter is fresh,
+     * and only properties whose storage is fresh.
+     *
+     * @param HeapData $atHead Object state at the head.
+     * @param HeapData $returning Object state returning to the head.
+     * @throws UnsupportedException When the iteration changes state the head keeps.
+     */
+    private function requireAbstracted(HeapData $atHead, HeapData $returning): void
+    {
+        $entry = $this->entryHeap ?? throw new \LogicException('No entry heap.');
+        $allocation = $returning->next === $atHead->next || $atHead->next !== $entry->next;
+        $storage = array_diff_key($returning->values, $atHead->values) === [] && array_diff_key($returning->initialized, $atHead->initialized) === [];
+        if (!$allocation || !$storage) {
+            throw new UnsupportedException('Unsupported loop: object state changes in an iteration that the loop head does not abstract.');
         }
     }
 

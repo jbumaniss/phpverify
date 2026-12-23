@@ -148,6 +148,16 @@ class ClassRegistry implements ClassModelsInterface
     }
 
     /**
+     * Lists the models of every class whose objects can be modelled.
+     *
+     * @return list<ClassModelData> Supported classes in declaration order.
+     */
+    public function supportedModels(): array
+    {
+        return array_values(array_filter(array_map($this->supportedModel(...), array_keys($this->declarations))));
+    }
+
+    /**
      * Returns the class declaring a method.
      *
      * @param Stmt\ClassMethod $method Method declaration.

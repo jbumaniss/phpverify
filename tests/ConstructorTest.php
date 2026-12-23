@@ -421,7 +421,7 @@ final class ConstructorTest extends TestCase
             function write(): int { $b = new Box(); $b->v = 4; return $b->v; }
             PHP, 'write', $verified];
 
-        yield 'objects created in loops are not supported yet' => [<<<'PHP'
+        yield 'objects created in loops' => [<<<'PHP'
             #[\PHPVerify\Requires('$n >= 0')]
             #[\PHPVerify\Ensures('true')]
             function many(int $n): int
@@ -430,7 +430,7 @@ final class ConstructorTest extends TestCase
                 for ($i = 0; $i < $n; $i++) { $m = new Money(1); }
                 return 1;
             }
-            PHP, 'many', $unknown, 'object state changes in an iteration'];
+            PHP, 'many', $verified];
 
         yield 'creating an object of an unsupported class' => [<<<'PHP'
             class Open {}

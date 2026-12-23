@@ -30,6 +30,17 @@ class PropertyWriteScanner
     }
 
     /**
+     * Tells whether any of the given nodes may write a property.
+     *
+     * @param list<Node> $nodes Statements or expressions to inspect, including their descendants.
+     * @return bool True when some node may write a property.
+     */
+    public function writesIn(array $nodes): bool
+    {
+        return (new NodeFinder())->findFirst($nodes, $this->isWrite(...)) !== null;
+    }
+
+    /**
      * Tells whether one node may change a property.
      *
      * Override to recognise further writing constructs.

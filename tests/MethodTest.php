@@ -296,7 +296,7 @@ final class MethodTest extends TestCase
             }
             PHP, 'count', $verified];
 
-        yield 'loop calling a method with effects' => [<<<'PHP'
+        yield 'loop calling a method with effects needs an invariant about them' => [<<<'PHP'
             #[\PHPVerify\Requires('$n >= 0')]
             #[\PHPVerify\Modifies('$a')]
             #[\PHPVerify\Ensures('true')]
@@ -307,7 +307,7 @@ final class MethodTest extends TestCase
                 while ($i < $n) { $a->deposit(1); $i++; }
                 return $i;
             }
-            PHP, 'many', $unknown, 'object state changes in an iteration'];
+            PHP, 'many', $unknown, 'Cannot establish callee precondition.'];
 
         yield 'undeclared method' => [<<<'PHP'
             #[\PHPVerify\Ensures('true')]

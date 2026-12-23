@@ -443,7 +443,7 @@ readonly class FunctionVerifier
         $class = $function instanceof Stmt\ClassMethod ? $scope?->declarations()->classOf($function) : null;
         $trust = $scope === null ? null : $this->classTrust($scope);
         foreach ($this->heapScopes() as $heaps) {
-            $heaps->begin($base, $class, $trust);
+            $heaps->begin($base, $class, $trust, $scope?->classes()->supportedModels() ?? []);
         }
 
         return $this->engine->heaps()->entry();

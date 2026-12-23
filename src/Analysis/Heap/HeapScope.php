@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PHPVerify\Analysis\Heap;
 
+use PhpParser\Node\Stmt;
 use PHPVerify\Analysis\Data\ClassModelData;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\FrameData;
@@ -53,15 +54,25 @@ final class HeapScope
 
     private bool $observed = false;
 
+    /** @var list<ClassModelData> */
+    private array $classes = [];
+
+    /**
+     * @param LoopHeapEffects $loopEffects Decides which loops may change object state.
+     */
+    public function __construct(private readonly LoopHeapEffects $loopEffects = new LoopHeapEffects()) {}
+
     /**
      * Starts a new analysis, forgetting the classes, constants and facts of the previous one.
      *
      * @param string|null $base Name prefix of the heap's solver constants; null models no object state.
      * @param string|null $classKey Lower-case fully qualified name of the class whose code is analysed, deciding which properties it may access; null outside classes.
      * @param ClassTrustInterface|null $trust Classes whose objects are well-formed; null trusts none.
+     * @param list<ClassModelData> $classes Every class whose objects the analysed code may change, for abstracting loops.
      */
-    public function begin(?string $base, ?string $classKey = null, ?ClassTrustInterface $trust = null): void
+    public function begin(?string $base, ?string $classKey = null, ?ClassTrustInterface $trust = null, array $classes = []): void
     {
+        $this->classes = $classes;
         $this->heap = null;
         $this->path = SmtBuilder::true();
         $this->base = $base;
@@ -191,6 +202,70 @@ final class HeapScope
     public function path(): string
     {
         return $this->path;
+    }
+
+    /**
+     * Builds the object state at the head of an arbitrary iteration of a loop.
+     *
+     * A loop that may change object state gets fresh storage for every property of every class: objects the function
+     * may not change keep their values and initialization exactly, since every change is checked against the frame;
+     * the others may hold any value, keep initialized readonly values and never become uninitialized. A loop that may
+     * create objects also gets a fresh allocation counter. Object identities are never assumed stable across
+     * iterations, so no single object keeps its state unless the frame excludes it or the invariant says so.
+     *
+     * @param Stmt $loop Loop statement.
+     * @param HeapData $atEntry Heap where the loop is entered.
+     * @return array{HeapData, string} Heap at the head, and what every iteration's head state satisfies.
+     */
+    public function abstractLoop(Stmt $loop, HeapData $atEntry): array
+    {
+        if (!$this->loopEffects->changes($loop)) {
+            return [$atEntry, SmtBuilder::true()];
+        }
+
+        $head = $atEntry;
+        $facts = [];
+        if ($this->loopEffects->allocates($loop)) {
+            $head = $head->withNext($this->fresh('loop.next', 'Int'));
+            $facts[] = SmtBuilder::apply('>=', $head->next, $atEntry->next);
+        }
+        foreach ($this->classes as $class) {
+            $this->touch($class);
+            foreach ($class->properties as $property) {
+                $values = $this->fresh('loop.' . $property->slot(), '(Array Int ' . $property->type->smtSort() . ')');
+                $flags = $this->fresh('loop.i.' . $property->slot(), '(Array Int Bool)');
+                $head = $head->withSlot($property, $values, $flags);
+                $facts[] = $this->iterationFrame($property, $atEntry, $values, $flags);
+            }
+        }
+
+        return [$head, SmtBuilder::and(...$facts)];
+    }
+
+    /**
+     * Relates one property's storage at a loop head to its storage where the loop is entered.
+     *
+     * @param PropertyModelData $property Property.
+     * @param HeapData $atEntry Heap where the loop is entered.
+     * @param string $values Storage of the values at the head.
+     * @param string $flags Storage of the initialization at the head.
+     * @return string Boolean SMT term quantified over references.
+     */
+    private function iterationFrame(PropertyModelData $property, HeapData $atEntry, string $values, string $flags): string
+    {
+        $reference = SmtBuilder::unusedName('r!', [$values, $flags, $atEntry->values($property), $atEntry->initialization($property)]);
+        $value = SmtBuilder::apply('select', $values, $reference);
+        $initialized = SmtBuilder::apply('select', $flags, $reference);
+        $before = $atEntry->read($property, $reference);
+        $wasInitialized = $atEntry->isInitialized($property, $reference);
+        $kept = SmtBuilder::or(
+            $this->allows($reference, $property),
+            SmtBuilder::and(SmtBuilder::apply('=', $value, $before), SmtBuilder::apply('=', $initialized, $wasInitialized)),
+        );
+        $grows = SmtBuilder::or(SmtBuilder::not($wasInitialized), $initialized);
+        $fixed = $property->readonly ? SmtBuilder::or(SmtBuilder::not($wasInitialized), SmtBuilder::apply('=', $value, $before)) : SmtBuilder::true();
+
+        return "(forall (({$reference} Int)) (! " . SmtBuilder::and($kept, $grows, $fixed) . " :pattern ({$value}) :pattern ({$initialized})))";
     }
 
     /**
