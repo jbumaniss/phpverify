@@ -168,6 +168,19 @@ final class InterfaceTest extends TestCase
             function shrink(Square $s): int { return $s->scale(0); }
             PHP, 'shrink', $verified];
 
+        yield 'narrowed parameter type' => [<<<'PHP'
+            interface Sized
+            {
+                #[\PHPVerify\Ensures('true')]
+                public function size(?int $n): int;
+            }
+            final class Box implements Sized
+            {
+                #[\PHPVerify\Ensures('true')]
+                public function size(int $n): int { return 1; }
+            }
+            PHP, 'size', $unknown, 'types must match'];
+
         yield 'parameter types must match' => [<<<'PHP'
             final class Square implements Shape
             {

@@ -227,7 +227,7 @@ A final class may implement interfaces declared in the source, including through
 - it may change only what the interface `#[Modifies]` allows;
 - at every return reached under the interface preconditions it must establish the interface postconditions — it may ensure more, never less.
 
-Parameter and return types must be the interface's. An incompatible implementation gives **unknown** (`Cannot establish contract compatibility …` or `Cannot establish contract compatibility.`). Interface methods are not verified on their own. Since calls through an interface type could reach implementations outside the analysed source, interface types themselves remain unsupported and no closed world is assumed: calls are verified only through the final class.
+Parameter types must be exactly the interface's; the return type may be narrower, as `int` for `?int`. An incompatible implementation gives **unknown** (`Cannot establish contract compatibility …` or `Cannot establish contract compatibility.`). Interface methods are not verified on their own and are reported as **unknown**. Since calls through an interface type could reach implementations outside the analysed source, interface types themselves remain unsupported and no closed world is assumed: calls are verified only through the final class.
 
 Not supported (always **unknown**): non-final or abstract classes, inheritance, traits, property hooks, magic methods other than `__construct`, interface types, `parent::`, `static::` and dynamic calls, `clone`, `instanceof`, element writes to properties (`$this->items[] = ...`), explicit `return;` in constructors, freshness in contracts (identity such as `$a !== $b` is supported), invariants over nested objects, and objects in loops that need per-object reasoning.
 

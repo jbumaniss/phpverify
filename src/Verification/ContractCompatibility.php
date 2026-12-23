@@ -122,7 +122,8 @@ class ContractCompatibility
     }
 
     /**
-     * Binds the interface method's parameters, by position, to the implementation's values of the interface types.
+     * Binds the interface method's parameters, by position, to the implementation's values, which must have the
+     * interface parameter types.
      *
      * @param Stmt\ClassMethod $abstract Interface method.
      * @param SignatureData $implementation Implementation signature, including `this`.
@@ -139,14 +140,39 @@ class ContractCompatibility
 
         $scope = [];
         foreach (array_keys($signature->parameters) as $index => $name) {
-            $scope[$name] = $this->converted($values[$index], $signature->parameters[$name]->sort, $abstract);
+            $scope[$name] = $this->sameType($values[$index], $signature->parameters[$name]->sort, $abstract);
         }
 
         return [isset($implementation->parameters['this']) ? [...$scope, 'this' => $implementation->parameters['this']] : $scope, $signature];
     }
 
     /**
-     * Converts an implementation value to the interface's type.
+     * Requires an implementation parameter to have exactly the interface parameter's type.
+     *
+     * @param ExpressionData $value Implementation parameter value.
+     * @param TypeInterface $type Interface parameter type.
+     * @param Stmt\ClassMethod $abstract Interface method for messages.
+     * @return ExpressionData The value, unchanged.
+     * @throws UnsupportedException When the types differ.
+     */
+    private function sameType(ExpressionData $value, TypeInterface $type, Stmt\ClassMethod $abstract): ExpressionData
+    {
+        return $value->sort->equals($type) ? $value : throw $this->typeMismatch($abstract);
+    }
+
+    /**
+     * Builds the failure of an implementation whose types do not match the interface method's.
+     *
+     * @param Stmt\ClassMethod $abstract Interface method.
+     * @return UnsupportedException Failure naming the method.
+     */
+    private function typeMismatch(Stmt\ClassMethod $abstract): UnsupportedException
+    {
+        return new UnsupportedException("Unsupported implementation of {$abstract->name->toString()}(): its parameter and return types must match the interface method's.");
+    }
+
+    /**
+     * Converts an implementation return value to the interface's return type, which may be wider.
      *
      * @param ExpressionData $value Implementation value.
      * @param TypeInterface $type Interface type.
@@ -159,7 +185,7 @@ class ContractCompatibility
         try {
             return $value->convertTo($type);
         } catch (UnsupportedException) {
-            throw new UnsupportedException("Unsupported implementation of {$abstract->name->toString()}(): its parameter and return types must match the interface method's.");
+            throw $this->typeMismatch($abstract);
         }
     }
 }
