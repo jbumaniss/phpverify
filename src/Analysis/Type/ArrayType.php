@@ -165,14 +165,14 @@ final readonly class ArrayType implements TypeInterface, OffsetReadableInterface
      *
      * @param ExpressionData $offset Offset value.
      * @return string Key SMT term.
-     * @throws UnsupportedException For offsets other than ints, strings and keys.
+     * @throws UnsupportedException For offsets other than ints, strings and int|string values.
      */
     public static function key(ExpressionData $offset): string
     {
         return match (true) {
             $offset->sort->equals(SortEnum::Int) => PhpArraySmt::intKey($offset->term),
             $offset->sort->equals(new ByteStringType()) => PhpArraySmt::stringKey($offset->term),
-            $offset->sort->equals(new ArrayKeyType()) => $offset->term,
+            $offset->sort instanceof AbstractIntStringType => $offset->sort->arrayKey($offset->term),
             default => throw new UnsupportedException("Unsupported array key of type {$offset->sort->name()}."),
         };
     }

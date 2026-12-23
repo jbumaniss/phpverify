@@ -373,7 +373,7 @@ final class SideEffectEvaluator
         return match (true) {
             $value !== null && !$value->sort instanceof NullType => $value,
             $value !== null, $state->initialization($name) === InitializationEnum::Uninitialized => new ExpressionData(ArrayType::empty(), PhpArraySmt::empty(ArrayType::empty()->value->smtSort())),
-            default => throw new UnsupportedException("Cannot establish whether \${$name} is initialized."),
+            default => throw UnsupportedException::potentiallyInitialized($name),
         };
     }
 

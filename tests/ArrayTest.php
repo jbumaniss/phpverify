@@ -53,7 +53,10 @@ final class ArrayTest extends TestCase
         yield 'appending to the empty array infers the element type' => [self::fn('int $x', 'bool', '$a = []; $a[] = 1; return $a === [1];'), $verified];
         yield 'element write on each branch path' => [self::fn('int $x', 'int', 'if ($x > 0) { $a = [1]; } $a[] = 2; return count($a);', '$result >= 1'), $verified];
         yield 'element write to a potentially initialized variable is unknown' => [self::fn('int $x', 'int', self::POTENTIAL . '$a[] = 2; return 1;', 'true'), $unknown, 'Cannot establish whether $a is initialized.'];
-        yield 'unset of an element of a potentially initialized variable' => [self::fn('int $x', 'int', self::POTENTIAL . 'unset($a[0]); return 1;', '$result === 1'), $verified];
+        yield 'unset of an element of a potentially initialized variable is unknown' => [self::fn('int $x', 'int', self::POTENTIAL . 'unset($a[0]); return 1;', '$result === 1'), $unknown, 'Cannot establish whether $a is initialized.'];
+        yield 'unset requires a safe offset of an absent variable' => [self::fn('int $x', 'int', 'unset($b[intdiv(1, 0)]); return 1;', 'true'), $unknown, $safety];
+        yield 'unset requires a safe offset of null' => [self::fn('int $x', 'int', '$b = null; unset($b[intdiv(1, 0)]); return 1;', 'true'), $unknown, $safety];
+        yield 'unset with an unsafe offset on an unreachable path' => [self::fn('int $x', 'int', 'if ($x > 0 && $x < 0) { unset($b[intdiv(1, 0)]); } return 1;', '$result === 1'), $verified];
         yield 'unset with an unsafe offset is unknown' => [self::fn('int $x', 'int', '$a = [1]; unset($a[$x + 1]); return 1;', 'true'), $unknown, $safety];
         yield 'duplicate keys replace in place' => [self::fn('int $x', 'bool', '$a = ["a" => 1, "b" => 2, "a" => 3]; return $a === ["a" => 3, "b" => 2];'), $verified];
         yield 'identity depends on order' => [self::fn('int $x', 'bool', 'return [1, 2] !== [1 => 2, 0 => 1] && [1, 2] === [0 => 1, 1 => 2];'), $verified];
@@ -86,7 +89,9 @@ final class ArrayTest extends TestCase
         yield 'empty of elements' => [self::fn('int $x', 'bool', '$a = [0, 1]; return empty($a[0]) && !empty($a[1]) && empty($a[2]);'), $verified];
         yield 'unset of an element' => [self::fn('int $x', 'bool', '$a = [1, 2, 3]; unset($a[1]); return count($a) === 2 && !isset($a[1]) && $a[2] === 3 && !array_is_list($a);'), $verified];
         yield 'unset keeps the order of the others' => [self::fn('int $x', 'bool', '$a = ["x" => 1, "y" => 2, "z" => 3]; unset($a["y"]); $a["y"] = 4; return $a === ["x" => 1, "z" => 3, "y" => 4];'), $verified];
-        yield 'unset of a missing key or variable' => [self::fn('int $x', 'int', '$a = [1, 2]; unset($a[7], $b[1]); return count($a);', '$result === 2'), $verified];
+        yield 'unset of a missing key or variable' => [self::fn('int $x', 'int', '$a = [1, 2]; unset($a[7], $b); return count($a);', '$result === 2'), $verified];
+        yield 'unset of an element of an undefined variable warns' => [self::fn('int $x', 'int', 'unset($b[1]); return 1;', '$result === 1'), $unknown, 'Cannot establish variable initialization.'];
+        yield 'unset of an element of null' => [self::fn('int $x', 'int', '$b = null; unset($b[1]); return 1;', '$result === 1'), $verified];
         yield 'unset of a string offset is unknown' => [self::fn('string $s', 'string', 'unset($s[0]); return $s;', 'true'), $unknown, 'Unsupported unset of an offset of String.'];
         yield 'nested unset is unknown' => [self::fn('int $x', 'int', '$a = [[1]]; unset($a[0][0]); return 1;', 'true'), $unknown, 'Unsupported statement'];
         yield 'mixed element types are unknown' => [self::fn('int $x', 'int', '$a = [1, "x"]; return 1;', 'true'), $unknown, 'Unsupported array literal: its values have no common type.'];
@@ -198,6 +203,84 @@ final class ArrayTest extends TestCase
         yield 'unset' => ['unset($a[0], $a["a"]); return $a;', $inputs];
         yield 'rebuilding from literals' => ['$b = [-2 => count($a)]; $b[] = 1; $b["1"] = 2; unset($b[-1]); $b[] = 3; return $b;', $inputs];
         yield 'coalescing elements' => ['return [($a[0] ?? -1), ($a["a"] ?? -1), ($a[7] ?? -1)];', $inputs];
+    }
+
+    #[DataProvider('intStringCases')]
+    public function testIntStringValues(string $source, VerificationStatus $expected, ?string $message = null): void
+    {
+        $result = $this->verify($source);
+
+        self::assertSame($expected, $result->status, $result->message);
+        if ($message !== null) {
+            self::assertStringContainsString($message, $result->message);
+        }
+    }
+
+    /**
+     * @return iterable<string, array{string, VerificationStatus, 2?: string}>
+     */
+    public static function intStringCases(): iterable
+    {
+        $verified = VerificationStatus::Verified;
+        $disproved = VerificationStatus::Disproved;
+        $unknown = VerificationStatus::Unknown;
+        $list = static fn (string $element, string $body, string $ensures, ?string $requires = null): string => self::doc("@param list<{$element}> \$a", 'array $a', 'int', $body, $ensures, $requires);
+        $first = 'if (count($a) === 0) { return -1; } ';
+        $stored = static fn (string $body, string $ensures, string $requires): string => self::doc('@param list<int> $unused', 'string $s', 'int', '/** @var list<int|string> $a */ $a = []; $a[] = $s; ' . $body, $ensures, $requires);
+
+        yield 'an int|string element may be a numeric string' => [$list('int|string', $first . 'if ($a[0] === "5") { return 1; } return 0;', '$result !== 1'), $disproved];
+        yield 'an array-key element may be a numeric string' => [$list('array-key', $first . 'if ($a[0] === "5") { return 1; } return 0;', '$result !== 1'), $disproved];
+        yield 'an int|string element may be the string "0"' => [$list('int|string', $first . 'if ($a[0] === "0") { return 1; } return 0;', '$result !== 1'), $disproved];
+        yield 'a numeric string element is not its int' => [$list('int|string', $first . 'if ($a[0] === "5" && $a[0] === 5) { return 1; } return 0;', '$result !== 1'), $verified];
+        yield 'a numeric string element converts to an int key' => [$stored('$m = [5 => 1]; return $m[$a[0]];', '$result === 1', '$s === "5"'), $verified];
+        yield 'a leading-zero string element stays a string key' => [$stored('$m = [5 => 1]; return $m[$a[0]] ?? 0;', '$result === 0', '$s === "05"'), $verified];
+        yield 'a non-numeric string element stays a string key' => [$stored('$m = ["a" => 2]; return $m[$a[0]] ?? 0;', '$result === 2', '$s === "a"'), $verified];
+        yield 'the string "0" element is empty' => [$stored('if (empty($a[0])) { return 1; } return 0;', '$result === 1', '$s === "0"'), $verified];
+        yield 'empty elements are 0, "" and "0"' => [$list('int|string', $first . 'if (empty($a[0])) { return 1; } return 0;', '$result === -1 || $result === 0 || $a[0] === 0 || $a[0] === "" || $a[0] === "0"'), $verified];
+        yield 'the string "0" element is not non-empty' => [$stored('if (empty($a[0])) { return 1; } return 0;', '$result === 0', '$s === "0"'), $disproved];
+        yield 'an int|string element converts to its string' => [$stored('return strlen("k" . $a[0]);', '$result === 3', '$s === "05"'), $verified];
+        yield 'an int element converts to its decimal string' => [self::doc('@param list<int|string> $a', 'int $i', 'int', '/** @var list<int|string> $a */ $a = []; $a[] = $i; return strlen("k" . $a[0]);', '$result === 3', '$i === 10'), $verified];
+        yield 'a string literal list is not converted to int|string elements' => [self::doc('@return list<int|string>', '', 'array', '$a = ["5"]; return $a;', '$result[0] === "5"'), $unknown, 'Expected array<int|string>, got array<String>.'];
+        yield 'foreach keys compare with int|string elements by identity' => [$list('int|string', '$r = 0; /** @invariant $r === 0 || (\\count($a) > 0 && $a[0] === 5) */ foreach (["5" => 1] as $k => $v) { if (count($a) > 0 && $k === $a[0]) { $r = 1; } } return $r;', '$result === 0 || (\count($a) > 0 && $a[0] === 5)'), $verified];
+        yield 'foreach keys may be appended to an int|string list' => [self::doc('@return list<int|string>', '', 'array', '/** @var list<int|string> $keys */ $keys = []; /** @invariant \\PHPVerify\\nextKey($keys) === \\PHPVerify\\position() && \\count($keys) === \\PHPVerify\\position() && \\array_is_list($keys) */ foreach (["5" => 1, "a" => 2] as $k => $v) { $keys[] = $k; } return $keys;', '\count($result) === 2'), $verified];
+        yield 'an int|string variable declared with @var' => [self::doc('@param list<int> $a', 'string $s', 'int', '/** @var int|string $v */ $v = $s; if ($v === "5") { return 1; } return 0;', '$result === 1', '$s === "5"'), $verified];
+    }
+
+    /**
+     * Compares int|string element values with PHP: identity, truthiness, string conversion and key conversion.
+     */
+    #[DataProvider('intStringPhpCases')]
+    public function testIntStringValuesAgreeWithPhp(string $body): void
+    {
+        // Fixed test bodies, mirroring PhpExecutionComparisonTest: PHP executes the same function the model verifies.
+        $function = eval("return static function (array \$a): int { {$body} };");
+        $inputs = [[], ['5'], [5], ['0'], [''], ['05'], ['a', 3], [0]];
+        $describe = static fn (array $input): string => implode(' && ', ['\\count($a) === ' . count($input), ...array_map(
+            static fn (int $index, int|string $value): string => "\$a[{$index}] === " . (is_int($value) ? (string) $value : "\"{$value}\""),
+            array_keys($input),
+            $input,
+        )]);
+        $ensures = implode(' || ', array_map(static fn (array $input): string => '(' . $describe($input) . ' && $result === ' . $function($input) . ')', $inputs));
+        $requires = implode(' || ', array_map(static fn (array $input): string => '(' . $describe($input) . ')', $inputs));
+        $source = self::doc('@param list<int|string> $a', 'array $a', 'int', $body, $ensures, $requires);
+
+        $result = $this->verify($source);
+        self::assertSame(VerificationStatus::Verified, $result->status, $result->message . "\n" . $source);
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function intStringPhpCases(): iterable
+    {
+        $first = 'if (count($a) === 0) { return -1; } $v = $a[0]; $r = 0; ';
+
+        yield 'identity' => [$first . 'if ($v === "5") { $r = $r + 1; } if ($v === 5) { $r = $r + 2; } if ($v === "0") { $r = $r + 4; } return $r;'];
+        yield 'emptiness' => [$first . 'if (empty($v)) { $r = $r + 1; } if (isset($v)) { $r = $r + 2; } return $r;'];
+        yield 'string conversion' => [$first . 'if (("x" . $v) === "x05") { return 100; } return strlen("x" . $v);'];
+        yield 'conversion to an int key' => [$first . '$m = [5 => 1]; if (isset($m[$v])) { $r = 1; } return $r;'];
+        yield 'conversion to a string key' => [$first . '$m = ["05" => 1]; if (isset($m[$v])) { $r = 1; } return $r;'];
+        yield 'element writes keep values' => [$first . '$b = [$v]; $b[] = $v; if ($b[1] === "5") { $r = 1; } return $r + count($b);'];
     }
 
     /**

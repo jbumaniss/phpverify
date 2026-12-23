@@ -7,7 +7,6 @@ namespace PHPVerify\Analysis\Compiler\Rule;
 use PhpParser\Node\Expr;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Data\ExpressionData;
-use PHPVerify\Analysis\Data\PresenceData;
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 
@@ -28,7 +27,8 @@ class IssetRule extends AbstractPresenceRule
     }
 
     /**
-     * Conjoins the presence of every variable or element; their offsets are always evaluated.
+     * Conjoins the presence of every variable or element; PHP stops at the first one that is not set, so each
+     * one's offsets need to be safe only where the earlier ones are set.
      *
      * @param Expr $node isset() node.
      * @param array<string, ExpressionData> $variables Variable scope of the compilation.
@@ -37,12 +37,14 @@ class IssetRule extends AbstractPresenceRule
      */
     public function compile(Expr $node, array $variables, ExpressionCompiler $compiler): ExpressionData
     {
-        $tested = array_map(fn (Expr $var): PresenceData => $this->presence($var, $variables, $compiler), $node->vars);
+        $set = SmtBuilder::true();
+        $safe = SmtBuilder::true();
+        foreach ($node->vars as $var) {
+            $tested = $this->presence($var, $variables, $compiler);
+            $safe = SmtBuilder::and($safe, SmtBuilder::implies($set, $tested->safe));
+            $set = SmtBuilder::and($set, $tested->isSet());
+        }
 
-        return new ExpressionData(
-            SortEnum::Bool,
-            SmtBuilder::and(...array_map(static fn (PresenceData $presence): string => $presence->isSet(), $tested)),
-            SmtBuilder::and(...array_map(static fn (PresenceData $presence): string => $presence->safe(), $tested)),
-        );
+        return new ExpressionData(SortEnum::Bool, $set, $safe);
     }
 }

@@ -137,7 +137,9 @@ final class SmtBuilder
      */
     public static function byteString(string $term): string
     {
-        return self::apply('str.in_re', $term, '(re.* (re.range "\\u{0}" "\\u{ff}"))');
+        $index = self::unusedName('c!', [$term]);
+
+        return "(forall (({$index} Int)) (=> (and (<= 0 {$index}) (< {$index} (str.len {$term}))) (<= (str.to_code (str.at {$term} {$index})) 255)))";
     }
 
     /**

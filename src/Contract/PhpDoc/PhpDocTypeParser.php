@@ -8,9 +8,9 @@ use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Smt\PhpArraySmt;
 use PHPVerify\Analysis\Smt\SmtBuilder;
-use PHPVerify\Analysis\Type\ArrayKeyType;
 use PHPVerify\Analysis\Type\ArrayType;
 use PHPVerify\Analysis\Type\ByteStringType;
+use PHPVerify\Analysis\Type\IntStringType;
 use PHPVerify\Analysis\Type\NullableType;
 use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Contract\Data\DeclaredTypeData;
@@ -18,9 +18,10 @@ use PHPVerify\Contract\Data\DeclaredTypeData;
 /**
  * Parses a restricted PHPDoc type language into declared types; override scalars() or generic() to extend it.
  *
- * Supported are int, bool, string, array-key as an element type, `?T`, `T|null`, `list<T>`, `non-empty-list<T>`, `array<T>`,
- * `array<K, T>` and `non-empty-array<K, T>` with K one of int, string, array-key or int|string. Refinements of
- * element types, as in `list<list<int>>`, are not assumed; refinements of the outer type are.
+ * Supported are int, bool, string, `int|string` and its synonym array-key, `?T`, `T|null`, `list<T>`,
+ * `non-empty-list<T>`, `array<T>`, `array<K, T>` and `non-empty-array<K, T>` with K one of int, string, array-key or
+ * int|string. `int|string` declares any int or string, "5" included, not a stored key. Refinements of element types,
+ * as in `list<list<int>>`, are not assumed; refinements of the outer type are.
  */
 class PhpDocTypeParser
 {
@@ -54,14 +55,14 @@ class PhpDocTypeParser
      * Builds a generic array type from its name and parsed arguments.
      *
      * @param string $name Lower-case generic name.
-     * @param list<DeclaredTypeData|string> $arguments Type arguments; keywords such as array-key as strings.
+     * @param list<DeclaredTypeData|string> $arguments Type arguments; the keyword null as a string.
      * @param string $source Whole type, for messages.
      * @return DeclaredTypeData Declared array type.
      * @throws UnsupportedException For an unsupported generic or key type.
      */
     protected function generic(string $name, array $arguments, string $source): DeclaredTypeData
     {
-        $value = end($arguments) === 'array-key' ? new DeclaredTypeData(new ArrayKeyType()) : end($arguments);
+        $value = end($arguments);
         if (!$value instanceof DeclaredTypeData) {
             throw self::unsupported($source);
         }
@@ -82,7 +83,7 @@ class PhpDocTypeParser
     /**
      * Interprets a key type argument.
      *
-     * @param DeclaredTypeData|string $key Parsed key type, or the key keyword.
+     * @param DeclaredTypeData|string $key Parsed key type, or a keyword.
      * @param string $source Whole type, for messages.
      * @return bool|null True for int keys, false for string keys, null for both.
      * @throws UnsupportedException For other key types.
@@ -90,8 +91,8 @@ class PhpDocTypeParser
     private function keys(DeclaredTypeData|string $key, string $source): ?bool
     {
         return match (true) {
-            $key === 'array-key' => null,
             !$key instanceof DeclaredTypeData => throw self::unsupported($source),
+            $key->type->equals(new IntStringType()) => null,
             $key->type->equals(SortEnum::Int) => true,
             $key->type->equals(new ByteStringType()) => false,
             default => throw self::unsupported($source),
@@ -104,7 +105,7 @@ class PhpDocTypeParser
      * @param list<string> $tokens Tokens.
      * @param int $position Current token, advanced past the union.
      * @param string $source Whole type, for messages.
-     * @return DeclaredTypeData|string Declared type, or a keyword: null, or array-key for int|string.
+     * @return DeclaredTypeData|string Declared type, or the keyword null.
      * @throws UnsupportedException For other unions.
      */
     private function union(array $tokens, int &$position, string $source): DeclaredTypeData|string
@@ -119,7 +120,7 @@ class PhpDocTypeParser
 
         return match (true) {
             count($members) === 1 => $members[0],
-            count($members) === 2 && self::isKeyUnion($members) => 'array-key',
+            count($members) === 2 && self::isIntStringUnion($members) => new DeclaredTypeData(new IntStringType()),
             count($members) === 2 && count($others) === 1 && $others[0] instanceof DeclaredTypeData => self::nullable($others[0]),
             default => throw self::unsupported($source),
         };
@@ -131,7 +132,7 @@ class PhpDocTypeParser
      * @param list<string> $tokens Tokens.
      * @param int $position Current token, advanced past the type.
      * @param string $source Whole type, for messages.
-     * @return DeclaredTypeData|string Declared type, or the keyword null or array-key.
+     * @return DeclaredTypeData|string Declared type, or the keyword null.
      * @throws UnsupportedException For unsupported names.
      */
     private function atom(array $tokens, int &$position, string $source): DeclaredTypeData|string
@@ -148,7 +149,8 @@ class PhpDocTypeParser
         }
 
         return match (true) {
-            in_array($token, ['null', 'array-key'], true) => $token,
+            $token === 'null' => $token,
+            $token === 'array-key' => new DeclaredTypeData(new IntStringType()),
             isset($this->scalars()[$token]) => new DeclaredTypeData($this->scalars()[$token]),
             default => throw self::unsupported($source),
         };
@@ -180,7 +182,7 @@ class PhpDocTypeParser
      * @param list<DeclaredTypeData|string> $members Union members.
      * @return bool True for int|string.
      */
-    private static function isKeyUnion(array $members): bool
+    private static function isIntStringUnion(array $members): bool
     {
         $types = array_map(static fn (DeclaredTypeData|string $member): ?string => $member instanceof DeclaredTypeData ? $member->type->name() : null, $members);
         sort($types);

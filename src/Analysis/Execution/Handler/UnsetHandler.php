@@ -6,12 +6,16 @@ namespace PHPVerify\Analysis\Execution\Handler;
 
 use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
+use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
+use PHPVerify\Analysis\Enum\InitializationEnum;
+use PHPVerify\Analysis\Enum\ObligationEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\ExecutionContextInterface;
 use PHPVerify\Analysis\Execution\StatementHandlerInterface;
 use PHPVerify\Analysis\Execution\VariableEffectsInterface;
 use PHPVerify\Analysis\Policy\VariablePolicy;
+use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\NullType;
 use PHPVerify\Analysis\Type\OffsetWritableInterface;
 
@@ -37,12 +41,12 @@ class UnsetHandler implements StatementHandlerInterface, VariableEffectsInterfac
     }
 
     /**
-     * Removes the targets in order; unsetting a variable or element that does not exist has no effect in PHP.
+     * Removes the targets in order; unsetting a variable, or a missing element of an array or null, has no effect in PHP.
      *
      * @param Stmt $statement Statement accepted by supports().
      * @param SymbolicStateData $state State before the statement.
      * @param ExecutionContextInterface $context Context evaluating offsets and collecting their safety obligations.
-     * @return list<SymbolicStateData> State after the removals; empty when an offset reads an undefined variable.
+     * @return list<SymbolicStateData> State after the removals; empty when an undefined variable is read.
      * @throws UnsupportedException For a container without offset removal.
      */
     public function execute(Stmt $statement, SymbolicStateData $state, ExecutionContextInterface $context): array
@@ -72,25 +76,68 @@ class UnsetHandler implements StatementHandlerInterface, VariableEffectsInterfac
     /**
      * Removes an element of a local variable.
      *
-     * A variable without a binding, uninitialized or potentially initialized, keeps its state: where it exists,
-     * nothing is known about its elements anyway.
+     * PHP evaluates the offset first, so its safety is required whatever the container. Removing from null has no
+     * effect; an uninitialized variable makes PHP warn, as a read does; a potentially initialized variable may hold
+     * a value whose offsets cannot be unset, which gives unknown.
      *
      * @param Expr\ArrayDimFetch $target Element target with an offset.
      * @param SymbolicStateData $state State before the removal.
-     * @param ExecutionContextInterface $context Context evaluating the offset.
-     * @return SymbolicStateData|null State after the removal; null when the offset reads an undefined variable.
-     * @throws UnsupportedException For a container without offset removal.
+     * @param ExecutionContextInterface $context Context evaluating the offset and collecting obligations.
+     * @return SymbolicStateData|null State after the removal; null when an undefined variable is read.
+     * @throws UnsupportedException For a potentially initialized variable or a container without offset removal.
      */
     private function removeElement(Expr\ArrayDimFetch $target, SymbolicStateData $state, ExecutionContextInterface $context): ?SymbolicStateData
     {
         $name = $this->targets(new Stmt\Unset_([$target]))[0];
-        $container = $state->variables[$name] ?? null;
         $offset = $target->dim === null ? null : $context->evaluate($target->dim, $state);
-        $type = $container?->sort;
-        if ($container === null || $type instanceof NullType || $offset === null) {
-            return $offset === null && $target->dim !== null ? null : $state;
+        if ($offset === null) {
+            return null;
         }
 
+        $container = $state->variables[$name] ?? null;
+        $evaluated = $state->withPath($context->obligations()->assumeSafe($state->path, $offset));
+
+        return match (true) {
+            $container === null => $this->withoutElementOfUnbound($name, $evaluated, $context),
+            $container->sort instanceof NullType => $evaluated,
+            default => $this->withoutElement($name, $container, $offset->withoutSafety(), $evaluated, $context),
+        };
+    }
+
+    /**
+     * Handles a variable without a binding, which PHP reads as an undefined variable where it is uninitialized.
+     *
+     * @param string $name Variable name.
+     * @param SymbolicStateData $state State after evaluating the offset.
+     * @param ExecutionContextInterface $context Context collecting the initialization obligation.
+     * @return null The path ends where the variable is read undefined.
+     * @throws UnsupportedException For a potentially initialized variable.
+     */
+    private function withoutElementOfUnbound(string $name, SymbolicStateData $state, ExecutionContextInterface $context): null
+    {
+        if ($state->initialization($name) !== InitializationEnum::Uninitialized) {
+            throw UnsupportedException::potentiallyInitialized($name);
+        }
+
+        $context->obligations()->assumeEstablished(ObligationEnum::VariableInitialization, $state->path, SmtBuilder::false());
+
+        return null;
+    }
+
+    /**
+     * Removes an element of a bound container through its type's offset semantics.
+     *
+     * @param string $name Variable name.
+     * @param ExpressionData $container Container value.
+     * @param ExpressionData $offset Offset value whose safety the state already assumes.
+     * @param SymbolicStateData $state State after evaluating the offset.
+     * @param ExecutionContextInterface $context Context collecting the removal's safety obligation.
+     * @return SymbolicStateData State after the removal.
+     * @throws UnsupportedException For a container without offset removal.
+     */
+    private function withoutElement(string $name, ExpressionData $container, ExpressionData $offset, SymbolicStateData $state, ExecutionContextInterface $context): SymbolicStateData
+    {
+        $type = $container->sort;
         $removed = $type instanceof OffsetWritableInterface
             ? $type->unsetOffset($container, $offset)
             : throw new UnsupportedException("Unsupported unset of an offset of {$type->name()}.");

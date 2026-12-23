@@ -63,7 +63,7 @@ class CoalesceRule extends AbstractPresenceRule implements EvaluationOrderInterf
         $value = $left->value;
         $present = $value?->sort->withoutNull($value);
 
-        return $value === null || $present === null ? $right->withSafety($left->safe()) : $this->select($left, $value, $present, $right);
+        return $value === null || $present === null ? $right->withSafety($left->safe) : $this->select($left, $value, $present, $right);
     }
 
     /**
@@ -86,7 +86,7 @@ class CoalesceRule extends AbstractPresenceRule implements EvaluationOrderInterf
         return new ExpressionData(
             $type,
             SmtBuilder::apply('ite', $null, $fallback->term, $chosen->term),
-            SmtBuilder::and($left->safe, SmtBuilder::implies($null, $right->safe)),
+            SmtBuilder::and($tested->safe, SmtBuilder::implies($null, $right->safe)),
         );
     }
 

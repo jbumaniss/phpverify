@@ -37,7 +37,7 @@ abstract class AbstractPresenceRule implements ExpressionRuleInterface
      * @param Expr $node Tested expression.
      * @param array<string, ExpressionData> $variables Variable scope of the compilation.
      * @param ExpressionCompiler $compiler Compiler providing what the state establishes and compiling offsets.
-     * @return PresenceData Existence condition and value.
+     * @return PresenceData Existence condition, value and evaluation safety.
      * @throws UnsupportedException For other expressions, non-local and potentially initialized variables, and containers without offsets.
      */
     protected function presence(Expr $node, array $variables, ExpressionCompiler $compiler): PresenceData
@@ -61,12 +61,14 @@ abstract class AbstractPresenceRule implements ExpressionRuleInterface
         return match ($compiler->initialization($name, $variables)) {
             InitializationEnum::Initialized => PresenceData::present($variables[$name]),
             InitializationEnum::Uninitialized => PresenceData::absent(),
-            InitializationEnum::Potential => throw new UnsupportedException("Cannot establish whether \${$name} is initialized."),
+            InitializationEnum::Potential => throw UnsupportedException::potentiallyInitialized($name),
         };
     }
 
     /**
      * Describes an element of a container through the container type's offset semantics.
+     *
+     * The offset is evaluated whether or not the container exists, so its safety is required either way.
      *
      * @param PresenceData $container Container presence.
      * @param ExpressionData $offset Offset value.
@@ -76,14 +78,20 @@ abstract class AbstractPresenceRule implements ExpressionRuleInterface
     private function elementPresence(PresenceData $container, ExpressionData $offset): PresenceData
     {
         $value = $container->value;
-        $type = $value?->sort;
         if ($value === null) {
-            return PresenceData::absent();
+            return PresenceData::absent(SmtBuilder::and($container->safe, $offset->safe));
         }
 
-        return $type instanceof OffsetReadableInterface
-            ? new PresenceData(SmtBuilder::and($container->exists, $type->offsetExists($value, $offset)), $type->offsetValue($value, $offset))
+        $type = $value->sort;
+        $element = $type instanceof OffsetReadableInterface
+            ? $type->offsetValue($value, $offset)
             : throw new UnsupportedException("Unsupported offset test of {$type->name()}.");
+
+        return new PresenceData(
+            SmtBuilder::and($container->exists, $type->offsetExists($value, $offset)),
+            $element->withoutSafety(),
+            SmtBuilder::and($container->safe, $element->safe),
+        );
     }
 
     /**

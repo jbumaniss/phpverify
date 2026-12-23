@@ -42,7 +42,7 @@ class EmptyRule extends AbstractPresenceRule
         return new ExpressionData(
             SortEnum::Bool,
             $value === null ? SmtBuilder::true() : SmtBuilder::or(SmtBuilder::not($tested->exists), $value->sort->falsy($value->term)),
-            $tested->safe(),
+            $tested->safe,
         );
     }
 }
