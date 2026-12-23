@@ -6,6 +6,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `while`, `for` and `do`-`while` loops, verified through invariants and termination measures declared in a doc comment before the loop (`@invariant`, `@variant`). The invariant must hold on entry and be preserved on every path back to the loop head, including `continue`; the measure must be non-negative at the head and strictly decrease on those paths, not on `break` or `return`. Variables the loop may assign, including in nested loops, get fresh values of the same type within the integer range; others keep their values. Each loop form follows PHP's evaluation order: `for` initializers before the invariant, the step after the body and after `continue`, the `do`-`while` body before its condition, and changes made by a condition kept on exit. See [Loops](README.md#loops).
+- `break` and `continue`, with literal levels validated against the enclosing loops.
+- New obligations `ObligationEnum::LoopInvariantInitialization`, `LoopInvariantPreservation` and `LoopTermination`, reported as `Cannot establish loop invariant initialization.`, `Cannot establish loop invariant preservation.` and `Cannot establish termination.`.
+- `LoopContractResolverInterface`; `ExecutionEngine::analyse()` and `ControlFlowExecutor` take an optional loop resolver as their last argument. `LoopContractReader`, `LoopContractsData` and `ContractLoopResolver`, with the overridable `FunctionVerifier::loopResolver()`.
+- `AbstractLoopHandler`, `WhileHandler`, `ForHandler`, `DoWhileHandler` and `JumpHandler` in the default handlers; `LoopContext` and `LoopIteration`; `ExecutionContextInterface::loops()`.
+- `VariableEffectsInterface`, through which statement handlers declare the variables a statement may assign, remove or retype, and `ExecutionContextInterface::modifiedBy()`, which resolves the declarations of nested statements through the registered handlers and the updates of expressions through `SideEffectEvaluator::modifiedVariables()`. Loops havoc exactly the declared variables, and every edge back to the head checks that each other variable keeps its exact value and each head variable its type, so a missing or wrong declaration gives unknown. All default handlers implement it. `AbstractLoopHandler::initial()` lists expressions evaluated once before the head, such as `for` initializers.
+- `SymbolNamingPolicy::loopSymbol()`, `ProofObligationCollector::initialized()` and the public `UpdateValueRule::targetName()`.
+- Tests for each loop form, jumps, nesting, measures, type changes, limits and annotation parsing, loops compared with PHP execution, and effects skipped by custom rules.
+
+### Changed
+
+- Expressions with effects other than updates and calls (`print`, `include`/`require`, `eval`, `exit`, `throw`, `yield`, `yield from`, shell execution, `clone`) are rejected wherever an expression is scanned, with `Unsupported side-effecting expression: …`. Previously a custom rule that skipped an operand, such as one folding `0 * …`, could discard them and verify the expression. Override `ExpressionCompiler::isUnsupportedEffect()` to change the set.
+- `ExecutionContextInterface` has the new methods `loops()` and `modifiedBy()`. Migration: a custom implementation must return a `LoopContext`, for example `new LoopContext($compiler->integers())`, which makes loops give unknown, and may implement `modifiedBy()` by throwing `UnsupportedException` when it does not support loops.
+- A custom statement handler whose statements occur inside a loop must implement `VariableEffectsInterface`; otherwise the loop gives `Unsupported loop: the handler of … does not declare which variables it changes.` Handlers used only outside loops need no change. Migration: implement `modifiedVariables()`, returning `[]` for a handler that changes no variable and `$context->modifiedBy([...])` for its nested statements and expressions.
+- `ObligationEnum` has three new cases, checked after `CalleePrecondition` and before `ReturnCoverage`; an exhaustive `match` over the enum must handle them.
+- Loops that previously gave unknown as unsupported statements are now analysed: with an invariant and measure they can be verified, and without a measure they give `Cannot establish termination.`. A custom handler list without the loop handlers keeps loops unsupported; a handler appended after the defaults no longer receives loops, `break` or `continue`. Migration: prepend it.
+- A postcondition that does not follow while a loop is abstracted gives unknown with `Postconditions do not follow from the loop invariants.` (or `… from the callee contracts and the loop invariants.`), never disproved.
+
+### Known limitations
+
+- Invariants and measures are not inferred, and only one integer measure per loop is supported. Facts about assigned variables that the invariant does not state are lost after the loop.
+- A variable first assigned inside a loop has no value at the loop head; after the loop it has a value only on exits that assign it (a `break`, a condition that assigns it, or a `do`-`while` body). Removing a variable that has a value at the head, or changing its type, gives unknown.
+- A statement whose handler does not implement `VariableEffectsInterface` makes the enclosing loops unknown.
+- `foreach`, `switch`, `goto` and non-literal `break`/`continue` levels give unknown.
+
 ## [0.3.0] - 2026-12-23
 
 Third experimental release: modular verification of function calls through contracts and integer built-in functions. The verification engine is not yet independently validated and must not be relied on as the only evidence of correctness in production.

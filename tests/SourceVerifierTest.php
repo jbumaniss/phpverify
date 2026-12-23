@@ -818,13 +818,13 @@ final class SourceVerifierTest extends TestCase
             'Unsupported call to magnitude()',
         ];
 
-        yield 'unsupported loop' => [
+        yield 'loop without a termination measure' => [
             <<<'PHP'
             #[\PHPVerify\Ensures('$result === 0')]
             function loop(int $x): int { $y = 0; while ($y < 0) { $y = $y + 1; } return $y; }
             PHP,
             VerificationStatus::Unknown,
-            'Stmt_While',
+            'Cannot establish termination.',
         ];
 
         yield 'exploration limit with assignments' => [

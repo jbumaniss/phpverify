@@ -13,9 +13,14 @@ use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\Handler\AssignmentHandler;
+use PHPVerify\Analysis\Execution\Handler\DoWhileHandler;
+use PHPVerify\Analysis\Execution\Handler\ForHandler;
 use PHPVerify\Analysis\Execution\Handler\IfHandler;
+use PHPVerify\Analysis\Execution\Handler\JumpHandler;
 use PHPVerify\Analysis\Execution\Handler\NopHandler;
 use PHPVerify\Analysis\Execution\Handler\ReturnHandler;
+use PHPVerify\Analysis\Execution\Handler\WhileHandler;
+use PHPVerify\Analysis\Loop\LoopContractResolverInterface;
 use PHPVerify\Analysis\Policy\AnalysisLimitsPolicy;
 use PHPVerify\Analysis\Policy\FunctionCallPolicy;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
@@ -86,12 +91,13 @@ class ExecutionEngine
      * @param array<string, ExpressionData> $parameters Initial symbolic value of each parameter.
      * @param SortEnum $returnSort Required sort of returned values.
      * @param CallResolverInterface|null $calls Contracts of callees; null makes calls of functions and static methods unsupported.
+     * @param LoopContractResolverInterface|null $loops Loop invariants and measures; null makes loops unsupported.
      * @return ExecutionResultData Returns and obligations of the body.
      * @throws UnsupportedException When the body leaves the supported subset or limits.
      */
-    public function analyse(array $statements, array $parameters, SortEnum $returnSort, ?CallResolverInterface $calls = null): ExecutionResultData
+    public function analyse(array $statements, array $parameters, SortEnum $returnSort, ?CallResolverInterface $calls = null, ?LoopContractResolverInterface $loops = null): ExecutionResultData
     {
-        return (new ControlFlowExecutor($this->compiler, $this->handlers, $this->limits(), $parameters, $returnSort, $calls))
+        return (new ControlFlowExecutor($this->compiler, $this->handlers, $this->limits(), $parameters, $returnSort, $calls, $loops))
             ->analyse($statements);
     }
 
@@ -107,6 +113,10 @@ class ExecutionEngine
             new ReturnHandler(),
             new AssignmentHandler(),
             new IfHandler(),
+            new WhileHandler(),
+            new ForHandler(),
+            new DoWhileHandler(),
+            new JumpHandler(),
         ];
     }
 }

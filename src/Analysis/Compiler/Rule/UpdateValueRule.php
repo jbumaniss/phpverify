@@ -40,6 +40,19 @@ class UpdateValueRule implements ExpressionRuleInterface
     }
 
     /**
+     * Returns the statically named variable an update changes.
+     *
+     * @param Expr $update Update node.
+     * @return string|null Variable name, or null for other targets.
+     */
+    public static function targetName(Expr $update): ?string
+    {
+        $var = $update->var ?? null;
+
+        return $var instanceof Expr\Variable && is_string($var->name) ? $var->name : null;
+    }
+
+    /**
      * Returns the scope name under which the result of one update node is bound.
      *
      * @param Expr $update Update node.

@@ -44,6 +44,20 @@ class SymbolNamingPolicy
     }
 
     /**
+     * Returns the solver constant for the value of a variable at the head of an arbitrary loop iteration.
+     *
+     * The name contains a character parameter names cannot, so it never collides with symbolFor() or callResultSymbol().
+     *
+     * @param int $number One-based number of the constant among the loop constants of the verified function.
+     * @param string $variable Variable name without the dollar sign.
+     * @return string Solver constant name.
+     */
+    public function loopSymbol(int $number, string $variable): string
+    {
+        return $this->prefix() . 'loop.' . $number . '.' . $variable;
+    }
+
+    /**
      * Returns the contract variable that denotes the return value.
      *
      * @return string Variable name without the dollar sign.

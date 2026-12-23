@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PHPVerify\Analysis\Execution;
 
+use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
 use PHPVerify\Analysis\Data\EvaluationData;
@@ -12,6 +13,7 @@ use PHPVerify\Analysis\Data\ReturnPointData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
+use PHPVerify\Analysis\Execution\Loop\LoopContext;
 use PHPVerify\Analysis\Policy\AnalysisLimitsPolicy;
 
 /**
@@ -53,6 +55,15 @@ interface ExecutionContextInterface
     public function evaluateWithEffects(Expr $expression, SymbolicStateData $state): ?EvaluationData;
 
     /**
+     * Lists the variables that executing statements or evaluating expressions may change, as declared by the registered handlers and found by the side-effect evaluator.
+     *
+     * @param list<Node> $nodes Statements and expressions.
+     * @return list<string> Variable names without the dollar sign.
+     * @throws UnsupportedException When a statement has no handler, its handler declares no variable effects (VariableEffectsInterface), or an expression exceeds an analysis limit.
+     */
+    public function modifiedBy(array $nodes): array;
+
+    /**
      * Returns the obligations collected for this body.
      *
      * @return ProofObligationCollector Shared obligation collector.
@@ -72,6 +83,13 @@ interface ExecutionContextInterface
      * @return SortEnum Required sort of returned values.
      */
     public function returnSort(): SortEnum;
+
+    /**
+     * Returns the loop services of this body: loop contracts and the enclosing loops receiving break and continue.
+     *
+     * @return LoopContext Shared loop context.
+     */
+    public function loops(): LoopContext;
 
     /**
      * Returns the exploration limits in force.

@@ -6,6 +6,7 @@ namespace PHPVerify\Analysis\Execution;
 
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Enum\ObligationEnum;
+use PHPVerify\Analysis\Exception\UndefinedVariableException;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 
 /**
@@ -68,6 +69,24 @@ final class ProofObligationCollector
         }
 
         return SmtBuilder::and($path, $condition);
+    }
+
+    /**
+     * Runs a compilation, turning a read of an undefined variable into an initialization obligation on the path.
+     *
+     * @param string $path SMT path condition reaching the compiled expression.
+     * @param \Closure(): ExpressionData $compilation Compilation to run.
+     * @return ExpressionData|null Compiled expression, or null when an undefined variable is read.
+     */
+    public function initialized(string $path, \Closure $compilation): ?ExpressionData
+    {
+        try {
+            return $compilation();
+        } catch (UndefinedVariableException) {
+            $this->add(ObligationEnum::VariableInitialization, $path);
+
+            return null;
+        }
     }
 
     /**

@@ -8,11 +8,12 @@ use PhpParser\Node\Stmt;
 use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Execution\ExecutionContextInterface;
 use PHPVerify\Analysis\Execution\StatementHandlerInterface;
+use PHPVerify\Analysis\Execution\VariableEffectsInterface;
 
 /**
  * Executes empty statements.
  */
-class NopHandler implements StatementHandlerInterface
+class NopHandler implements StatementHandlerInterface, VariableEffectsInterface
 {
     /**
      * Accepts empty statements.
@@ -36,5 +37,17 @@ class NopHandler implements StatementHandlerInterface
     public function execute(Stmt $statement, SymbolicStateData $state, ExecutionContextInterface $context): array
     {
         return [$state];
+    }
+
+    /**
+     * Declares that an empty statement changes no variable.
+     *
+     * @param Stmt $statement Statement accepted by supports().
+     * @param ExecutionContextInterface $context Unused context.
+     * @return list<string> Always empty.
+     */
+    public function modifiedVariables(Stmt $statement, ExecutionContextInterface $context): array
+    {
+        return [];
     }
 }

@@ -12,6 +12,9 @@ enum ObligationEnum
     case VariableInitialization;
     case IntegerSafety;
     case CalleePrecondition;
+    case LoopInvariantInitialization;
+    case LoopInvariantPreservation;
+    case LoopTermination;
     case ReturnCoverage;
     case ContractDefinedness;
 
@@ -26,6 +29,9 @@ enum ObligationEnum
             self::VariableInitialization => 'variable initialization',
             self::IntegerSafety => 'integer safety',
             self::CalleePrecondition => 'callee precondition',
+            self::LoopInvariantInitialization => 'loop invariant initialization',
+            self::LoopInvariantPreservation => 'loop invariant preservation',
+            self::LoopTermination => 'termination',
             self::ReturnCoverage => 'complete return coverage',
             self::ContractDefinedness => 'contract well-definedness',
         };

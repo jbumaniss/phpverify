@@ -9,11 +9,12 @@ use PHPVerify\Analysis\Data\ReturnPointData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Execution\ExecutionContextInterface;
 use PHPVerify\Analysis\Execution\StatementHandlerInterface;
+use PHPVerify\Analysis\Execution\VariableEffectsInterface;
 
 /**
  * Executes return statements that return a value.
  */
-class ReturnHandler implements StatementHandlerInterface
+class ReturnHandler implements StatementHandlerInterface, VariableEffectsInterface
 {
     /**
      * Accepts return statements with an expression.
@@ -42,6 +43,18 @@ class ReturnHandler implements StatementHandlerInterface
             $context->addReturn(new ReturnPointData($context->obligations()->assumeSafe($evaluation->state->path, $value), $value->withoutSafety()));
         }
 
+        return [];
+    }
+
+    /**
+     * Declares that no path continues after a return, so no change reaches a later statement.
+     *
+     * @param Stmt $statement Statement accepted by supports().
+     * @param ExecutionContextInterface $context Unused context.
+     * @return list<string> Always empty.
+     */
+    public function modifiedVariables(Stmt $statement, ExecutionContextInterface $context): array
+    {
         return [];
     }
 }
