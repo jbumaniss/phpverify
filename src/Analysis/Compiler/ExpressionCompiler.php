@@ -124,7 +124,7 @@ class ExpressionCompiler
      *
      * @param Expr $expression Whole expression to scan.
      * @return UpdateScanData Effect counts, variable occurrences and effects (updates and calls) with their targets.
-     * @throws UnsupportedException When the node limit is exceeded.
+     * @throws UnsupportedException When the node limit is exceeded or the expression contains an effect other than an update or a call.
      */
     public function scan(Expr $expression): UpdateScanData
     {
@@ -208,6 +208,27 @@ class ExpressionCompiler
     }
 
     /**
+     * Tells whether a node has an effect other than an update or a call, which no rule may compile or skip.
+     *
+     * Such a node is rejected wherever it occurs, even inside an operand a rule does not compile, so it can never be discarded.
+     *
+     * @param Expr $node PHP expression node.
+     * @return bool True for output, inclusion, evaluation, termination, exceptions, generators, shell execution and cloning.
+     */
+    protected function isUnsupportedEffect(Expr $node): bool
+    {
+        return $node instanceof Expr\Print_
+            || $node instanceof Expr\Include_
+            || $node instanceof Expr\Eval_
+            || $node instanceof Expr\Exit_
+            || $node instanceof Expr\Throw_
+            || $node instanceof Expr\Yield_
+            || $node instanceof Expr\YieldFrom
+            || $node instanceof Expr\ShellExec
+            || $node instanceof Expr\Clone_;
+    }
+
+    /**
      * Suggests the fully qualified form of a call written with the unqualified name of a built-in function.
      *
      * @param Expr $call Call rejected as needing a call resolver.
@@ -257,12 +278,16 @@ class ExpressionCompiler
      * @param array<string, int> $occurrences Occurrences per variable name.
      * @param list<array{Expr, string|null, int}> $updates Each effect, the statically named variable it updates (null for calls) and that variable's occurrences in its assigned expression.
      * @return int Number of effects in the node's subtree.
-     * @throws UnsupportedException When the node limit is exceeded.
+     * @throws UnsupportedException When the node limit is exceeded or the node has an unsupported effect.
      */
     private function visit(Node $node, int &$nodes, array &$updatesBelow, array &$occurrences, array &$updates): int
     {
         if (++$nodes > $this->limits->maxExpressionNodes()) {
             throw new UnsupportedException('Symbolic expression node limit exceeded.');
+        }
+
+        if ($node instanceof Expr && $this->isUnsupportedEffect($node)) {
+            throw new UnsupportedException('Unsupported side-effecting expression: ' . $node->getType());
         }
 
         if ($node instanceof Expr\Variable && is_string($node->name)) {

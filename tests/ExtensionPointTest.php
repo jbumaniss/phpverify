@@ -733,6 +733,68 @@ final class ExtensionPointTest extends TestCase
         self::assertStringContainsString("Unsupported call in an expression evaluated without side effects: {$type}", $result->message);
     }
 
+    #[DataProvider('skippedEffects')]
+    public function testProgramRejectsEffectsSkippedByRules(string $effect, string $type): void
+    {
+        $source = "<?php\n#[\\PHPVerify\\Ensures('\$result === 0')]\nfunction zero(int \$x): int { return 0 * ({$effect}); }";
+
+        $result = $this->verifyWith($source, new ExecutionEngine(new ZeroProductCompiler()));
+
+        self::assertSame(VerificationStatus::Unknown, $result->status);
+        self::assertStringContainsString("Unsupported side-effecting expression: {$type}", $result->message);
+    }
+
+    #[DataProvider('skippedEffects')]
+    public function testSideEffectFreeEvaluationRejectsEffectsSkippedByRules(string $effect, string $type): void
+    {
+        $source = "<?php\n#[\\PHPVerify\\Ensures('\$result === \$x')]\nfunction traced(int \$x): int { echo 0 * ({$effect}); return \$x; }";
+
+        $result = $this->verifyWith($source, $this->echoEngine(new ZeroProductCompiler()));
+
+        self::assertSame(VerificationStatus::Unknown, $result->status);
+        self::assertStringContainsString("Unsupported side-effecting expression: {$type}", $result->message);
+    }
+
+    #[DataProvider('skippedEffects')]
+    public function testContractsRejectEffectsSkippedByRules(string $effect, string $type): void
+    {
+        $source = "<?php\n#[\\PHPVerify\\Ensures('0 * ({$effect}) === 0')]\nfunction same(int \$x): int { return \$x; }";
+
+        $result = $this->verifyWith($source, contractCompiler: new ZeroProductCompiler(new MathematicalIntegerSemantics()));
+
+        self::assertSame(VerificationStatus::Unknown, $result->status);
+        self::assertStringContainsString("Unsupported side-effecting expression: {$type}", $result->message);
+    }
+
+    #[DataProvider('skippedEffects')]
+    public function testLoopConditionsRejectEffectsSkippedByRules(string $effect, string $type): void
+    {
+        $source = "<?php\n#[\\PHPVerify\\Ensures('\$result === 0')]\nfunction zero(int \$x): int { \$i = 0;\n/** @invariant \$i === 0 @variant 1 - \$i */\nwhile (0 * ({$effect}) > \$i) { \$i++; }\nreturn \$i; }";
+
+        $result = $this->verifyWith($source, new ExecutionEngine(new ZeroProductCompiler()));
+
+        self::assertSame(VerificationStatus::Unknown, $result->status);
+        self::assertStringContainsString("Unsupported side-effecting expression: {$type}", $result->message);
+    }
+
+    /**
+     * Expressions with effects other than updates and calls, which a rule skipping its operand must not discard.
+     *
+     * @return iterable<string, array{string, string}>
+     */
+    public static function skippedEffects(): iterable
+    {
+        yield 'print' => ['print $x', 'Expr_Print'];
+        yield 'include' => ['include $x', 'Expr_Include'];
+        yield 'eval' => ['eval($x)', 'Expr_Eval'];
+        yield 'exit' => ['exit($x)', 'Expr_Exit'];
+        yield 'throw' => ['throw new \Exception()', 'Expr_Throw'];
+        yield 'yield' => ['yield $x', 'Expr_Yield'];
+        yield 'yield from' => ['yield from $x', 'Expr_YieldFrom'];
+        yield 'shell execution' => ['`ls`', 'Expr_ShellExec'];
+        yield 'clone' => ['clone $x', 'Expr_Clone'];
+    }
+
     public function testSideEffectFreeEvaluationRejectsCallsWithoutCallResultRule(): void
     {
         $source = <<<'PHP'
