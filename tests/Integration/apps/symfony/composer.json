@@ -1,0 +1,25 @@
+{
+    "name": "phpverify/symfony-app",
+    "description": "Minimal Symfony application used to test the console command.",
+    "type": "project",
+    "license": "MIT",
+    "require": {
+        "php": "^8.3",
+        "symfony/console": "^6.4 || ^7.4 || ^8.0",
+        "symfony/framework-bundle": "^6.4 || ^7.4 || ^8.0",
+        "symfony/validator": "^6.4 || ^7.4 || ^8.0"
+    },
+    "require-dev": {
+        "jbumaniss/phpverify": "@dev"
+    },
+    "autoload": {
+        "psr-4": {
+            "App\\": "src/"
+        },
+        "classmap": ["domain/"]
+    },
+    "scripts": {
+        "post-install-cmd": ["@php bin/console cache:clear"],
+        "post-update-cmd": ["@php bin/console cache:clear"]
+    }
+}
