@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-26
+
+Seventh experimental release: exceptions with `#[Throws]` contracts, `try`/`catch`/`finally` and `void` functions, for functions, methods and constructors. See [Exceptions](README.md#exceptions). It contains breaking changes for extensions; each entry under Changed states its migration. The verification engine is not yet independently validated and must not be relied on as the only evidence of correctness in production.
+
 ### Added
 
 - `throw` statements and `#[Throws(X::class, ensures: '...')]` (`Throws`, `ContractKindEnum::Throws`, `ContractsData::$throws`, `ThrowsClauseData`, `ExceptionalContract`): permitted exceptions and the conditions under which they leave a function. Every declaration matching an exception applies. New obligation `ObligationEnum::ExceptionCoverage` (`Cannot establish exception coverage.`). Frames, class invariants of `$this` and interface contracts are checked on exceptional exits. See [Exceptions](README.md#exceptions).
@@ -23,6 +27,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `SideEffectEvaluator`'s constructor takes the `CompletionStack` before the call resolver, and `LoopContext`'s an optional one last. Migration: direct construction passes the stack of the analysed body.
 - `ExecutionResultData` requires `$throws` and `CallInstanceData` requires `$exceptions` as its fourth argument, before `$heap`, so an extension that rebuilds one cannot drop exceptions unnoticed. Migration: pass on the exceptions of the original, or `[]` for a call that cannot throw.
 - A handler's `VariableEffectsInterface::modifiedVariables()` must include changes on paths ending in a completion, since an enclosing `try` may resume them. Migration: a custom handler that returns or throws lists the variables its expressions change; an omission inside a loop gives unknown.
+
+### Known limitations
+
+- Only the class of an exception is modelled. Exceptions that declare members or implement interfaces, `getMessage()` and other reads, `instanceof`, and exceptions stored in arrays or properties or used as parameters or return values give unknown.
+- Runtime errors, such as a division by zero or an unmet precondition, are never treated as caught: they give unknown even inside a `try` that would catch PHP's error.
+- `finally` blocks and calls that may throw multiply paths, so such functions reach the step limit sooner. Many paths with long contracts can exceed PHP's `memory_limit`, which ends the command without a result.
+- `throw` inside a larger expression, `switch`, `match`, `goto` and non-literal `break`/`continue` levels give unknown.
 
 ## [0.6.1] - 2026-12-26
 
@@ -242,7 +253,8 @@ First experimental release. The verification engine is not yet independently val
 - A verified result covers only the specified contracts, typed inputs and supported model.
 - Public API and extension contracts may still change in 0.x minor releases; changes are documented here with migration notes.
 
-[Unreleased]: https://github.com/jbumaniss/phpverify/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/jbumaniss/phpverify/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/jbumaniss/phpverify/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/jbumaniss/phpverify/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/jbumaniss/phpverify/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/jbumaniss/phpverify/compare/v0.4.0...v0.5.0

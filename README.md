@@ -4,7 +4,7 @@ Experimental, framework-independent verification of PHP functions against explic
 
 ## Release status
 
-The current release line is **0.6**, an experimental release of the symbolic verification engine with final classes, instance methods, modification frames, class invariants and interface contracts. It verifies the [supported subset](#supported-subset) only and has not been independently validated; do not use it as the only evidence of correctness in production. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+The current release line is **0.7**, an experimental release of the symbolic verification engine that adds exceptions, `try`/`catch`/`finally` and `void` functions to the verification of functions and final classes. It verifies the [supported subset](#supported-subset) only and has not been independently validated; do not use it as the only evidence of correctness in production. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Requirements
 
@@ -24,10 +24,10 @@ The package is not yet published on Packagist. Install a tagged release from Git
 
 ```sh
 composer config repositories.phpverify vcs https://github.com/jbumaniss/phpverify
-composer require --dev jbumaniss/phpverify:^0.6
+composer require --dev jbumaniss/phpverify:^0.7
 ```
 
-Before 1.0, `^0.6` accepts patch releases of 0.6 only; a new minor release must be required explicitly.
+Before 1.0, `^0.7` accepts patch releases of 0.7 only; a new minor release must be required explicitly.
 
 ## Contracts
 
@@ -283,7 +283,7 @@ Not supported (always **unknown**): non-final or abstract classes, inheritance, 
 
 ## Limits
 
-Exploration is bounded to 2048 steps across all paths, where each statement execution, each assignment, compound assignment or increment, and each call spends one step, as does each exception a call may throw and each empty `catch` body it reaches (a `finally` block is explored once per path entering it; a loop body is explored once per path reaching the loop, so nested loops multiply; finding the variables a loop changes visits each statement once per analysis and scans each expression within the node limit); to 4096 syntax nodes per statement or contract expression; and to 64 KiB per compiled expression (its term plus its safety condition, checked for every sub-expression of program code and contracts). Deeply branching, self-amplifying, very long or long-chained expressions therefore produce **unknown**; so do long sequences of writes to large nested arrays, whose terms grow with each write. A loop that changes object state adds one quantified condition per property of every supported class, so its cost grows with the number of classes and properties. Queries about arrays involve quantifiers over positions, so the solver may answer unknown for satisfiable ones, notably for string values of `int|string` array parameters. No analysis of loops other than those described under [Loops](#loops), calls other than those described under [Function calls](#function-calls), arrays other than those described under [Arrays](#arrays), objects other than those described under [Objects](#objects), references, database state, side effects, dynamic typing, floats or framework internals. A verified result applies only to the specified properties, typed inputs and supported model; it does not establish requirements correctness or compiler/runtime correctness. This initial implementation requires independent validation before production use.
+Exploration is bounded to 2048 steps across all paths, where each statement execution, each assignment, compound assignment or increment, and each call spends one step, as does each exception a call may throw and each empty `catch` body it reaches (a `finally` block is explored once per path entering it; a loop body is explored once per path reaching the loop, so nested loops multiply; finding the variables a loop changes visits each statement once per analysis and scans each expression within the node limit); to 4096 syntax nodes per statement or contract expression; and to 64 KiB per compiled expression (its term plus its safety condition, checked for every sub-expression of program code and contracts). Deeply branching, self-amplifying, very long or long-chained expressions therefore produce **unknown**; so do long sequences of writes to large nested arrays, whose terms grow with each write. The conditions of all paths together have no size limit: a function with many paths and long contracts can exceed PHP's `memory_limit`, which ends the command with an error and no result. A loop that changes object state adds one quantified condition per property of every supported class, so its cost grows with the number of classes and properties. Queries about arrays involve quantifiers over positions, so the solver may answer unknown for satisfiable ones, notably for string values of `int|string` array parameters. No analysis of loops other than those described under [Loops](#loops), calls other than those described under [Function calls](#function-calls), arrays other than those described under [Arrays](#arrays), objects other than those described under [Objects](#objects), references, database state, side effects, dynamic typing, floats or framework internals. A verified result applies only to the specified properties, typed inputs and supported model; it does not establish requirements correctness or compiler/runtime correctness. This initial implementation requires independent validation before production use.
 
 ## Development
 
@@ -384,8 +384,8 @@ Provisional milestones, not release commitments. Actual versions follow the chan
 | 0.3.0 | Function calls and contract composition |
 | 0.4.0 | Loops, invariants and termination |
 | 0.5.0 | Arrays, strings and collections |
-| 0.6.0 | Objects and instance methods (current) |
-| 0.7.0 | Exceptions, `try`/`catch`/`finally` and `void` functions |
+| 0.6.0 | Objects and instance methods |
+| 0.7.0 | Exceptions, `try`/`catch`/`finally` and `void` functions (current) |
 | 0.8.0 | Advanced control flow: `switch`, `match` and `throw` expressions |
 | 0.9.0 | Laravel and Symfony integrations |
 | 0.10.0 | Automated test generation |
