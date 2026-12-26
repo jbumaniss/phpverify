@@ -10,6 +10,7 @@ use PhpParser\Node\Stmt;
 use PHPVerify\Analysis\Data\EvaluationData;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
+use PHPVerify\Analysis\Type\ThrowableClassesInterface;
 use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\Completion\CompletionStack;
@@ -79,6 +80,14 @@ interface ExecutionContextInterface
      * @return CompletionStack Shared completion stack.
      */
     public function completions(): CompletionStack;
+
+    /**
+     * Returns the exception classes of the analysed source, the single authority for what a catch clause matches.
+     *
+     * @return ThrowableClassesInterface Exception classes.
+     * @throws UnsupportedException When the analysis was given none.
+     */
+    public function throwables(): ThrowableClassesInterface;
 
     /**
      * Returns the declared return sort of the function.

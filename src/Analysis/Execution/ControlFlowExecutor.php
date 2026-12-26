@@ -16,6 +16,7 @@ use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\HeapData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Enum\ObligationEnum;
+use PHPVerify\Analysis\Type\ThrowableClassesInterface;
 use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Analysis\Type\VoidType;
 use PHPVerify\Analysis\Exception\UnsupportedException;
@@ -55,6 +56,7 @@ final class ControlFlowExecutor implements ExecutionContextInterface
      * @param CallResolverInterface|null $calls Contracts of callees; null makes calls that need one unsupported.
      * @param LoopContractResolverInterface|null $loops Loop invariants and measures; null makes loops unsupported.
      * @param HeapData|null $heap Object state at entry; null where no object state is modelled.
+     * @param ThrowableClassesInterface|null $throwables Exception classes of the source; null makes catch clauses unsupported.
      */
     public function __construct(
         private readonly ExpressionCompiler $compiler,
@@ -65,6 +67,7 @@ final class ControlFlowExecutor implements ExecutionContextInterface
         ?CallResolverInterface $calls = null,
         ?LoopContractResolverInterface $loops = null,
         private readonly ?HeapData $heap = null,
+        private readonly ?ThrowableClassesInterface $throwables = null,
     ) {
         $this->function = new FunctionFrame();
         $this->completions = new CompletionStack($this->function);
@@ -147,6 +150,12 @@ final class ControlFlowExecutor implements ExecutionContextInterface
     public function completions(): CompletionStack
     {
         return $this->completions;
+    }
+
+    /** @inheritDoc */
+    public function throwables(): ThrowableClassesInterface
+    {
+        return $this->throwables ?? throw new UnsupportedException('Unsupported catch: no exception classes are available.');
     }
 
     /** @inheritDoc */

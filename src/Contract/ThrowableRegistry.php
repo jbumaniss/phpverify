@@ -72,13 +72,7 @@ class ThrowableRegistry implements ThrowableClassesInterface
         return in_array(self::ROOT, $this->ancestors($name->toLowerString()), true);
     }
 
-    /**
-     * Returns the key of a class or interface that `catch` and Throws may name.
-     *
-     * @param Name $name Resolved class name.
-     * @return string Lower-case fully qualified name.
-     * @throws UnsupportedException When the class is not a supported exception, so what it matches is not established.
-     */
+    /** @inheritDoc */
     public function matchable(Name $name): string
     {
         $ancestors = $this->ancestors($name->toLowerString());

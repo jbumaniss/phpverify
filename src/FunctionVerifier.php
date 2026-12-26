@@ -34,6 +34,7 @@ use PHPVerify\Contract\Data\ContractsData;
 use PHPVerify\Contract\Data\SignatureData;
 use PHPVerify\Contract\PhpDoc\PhpDocVariableTypes;
 use PHPVerify\Contract\SignatureReader;
+use PHPVerify\Contract\ThrowableRegistry;
 use PHPVerify\Solver\Solver;
 use PHPVerify\Solver\SolverResult;
 use PHPVerify\Solver\SolverStatus;
@@ -169,7 +170,7 @@ readonly class FunctionVerifier
         $calls = $scope === null ? null : $this->callResolver($scope, $function, $signatures);
         $loops = $this->loopResolver();
         $variables = $construction === null ? $signature->parameters : [...$signature->parameters, 'this' => $construction->object];
-        $execution = $this->engine->analyse($this->body($function), $variables, $signature->returnSort, $calls, $loops, $construction?->heap ?? $entry);
+        $execution = $this->engine->analyse($this->body($function), $variables, $signature->returnSort, $calls, $loops, $construction?->heap ?? $entry, $this->throwables($scope));
         $ensured = $this->ensured($signature, $contracts, $execution, $construction?->object);
         $this->recordContractDefinedness($execution, $ensured);
         $exceptional = $this->exceptionalContract($contracts, $scope);
@@ -368,7 +369,18 @@ readonly class FunctionVerifier
      */
     private function exceptionalContract(ContractsData $contracts, ?VerificationScope $scope): ExceptionalContract
     {
-        return new ExceptionalContract($contracts->throws, ($scope?->classes() ?? $this->classes([]))->throwables(), $this->clauses(...), $this->contractCompiler->heaps());
+        return new ExceptionalContract($contracts->throws, $this->throwables($scope), $this->clauses(...), $this->contractCompiler->heaps());
+    }
+
+    /**
+     * Returns the exception classes a function may name.
+     *
+     * @param VerificationScope|null $scope Source declarations, or null, where only PHP's exceptions are known.
+     * @return ThrowableRegistry Exception classes.
+     */
+    private function throwables(?VerificationScope $scope): ThrowableRegistry
+    {
+        return ($scope?->classes() ?? $this->classes([]))->throwables();
     }
 
     /**
