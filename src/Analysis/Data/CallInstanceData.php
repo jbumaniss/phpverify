@@ -16,6 +16,7 @@ final readonly class CallInstanceData
      * @param HeapData|null $heap Object state after the call; null when the call leaves it unchanged.
      * @param string $framed Boolean SMT condition that the caller may change everything the call may change.
      * @param string $invariants Boolean SMT condition that the objects the call receives satisfy their class invariants.
+     * @param list<CallExceptionData> $exceptions Ways the call may throw instead of returning the result.
      */
     public function __construct(
         public string $precondition,
@@ -24,5 +25,6 @@ final readonly class CallInstanceData
         public ?HeapData $heap = null,
         public string $framed = 'true',
         public string $invariants = 'true',
+        public array $exceptions = [],
     ) {}
 }

@@ -70,7 +70,7 @@ final class ControlFlowExecutor implements ExecutionContextInterface
         $this->completions = new CompletionStack($this->function);
         $this->obligations = new ProofObligationCollector();
         $this->budget = new ExplorationBudget($limits->maxSteps());
-        $this->effects = new SideEffectEvaluator($compiler, $this->budget, $calls);
+        $this->effects = new SideEffectEvaluator($compiler, $this->budget, $this->completions, $calls);
         $this->loops = new LoopContext($compiler->integers(), $loops, $this->completions);
     }
 

@@ -15,6 +15,8 @@ use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Compiler\Rule\CallResultRule;
 use PHPVerify\Analysis\Compiler\Rule\PropertyFetchRule;
 use PHPVerify\Analysis\Compiler\Rule\UpdateValueRule;
+use PHPVerify\Analysis\Data\CallInstanceData;
+use PHPVerify\Analysis\Data\CompletionData;
 use PHPVerify\Analysis\Data\EvaluationData;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\PropertyModelData;
@@ -23,6 +25,7 @@ use PHPVerify\Analysis\Data\UpdateScanData;
 use PHPVerify\Analysis\Enum\InitializationEnum;
 use PHPVerify\Analysis\Enum\ObligationEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
+use PHPVerify\Analysis\Execution\Completion\CompletionStack;
 use PHPVerify\Analysis\Smt\PhpArraySmt;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\ArrayType;
@@ -46,11 +49,13 @@ final class SideEffectEvaluator
     /**
      * @param ExpressionCompiler $compiler Program compiler: scans and compiles expressions, its rules declare evaluation order and its policies bound targets.
      * @param ExplorationBudget $budget Step budget each applied update and call spends.
+     * @param CompletionStack $completions Enclosing constructs receiving the exceptions calls throw.
      * @param CallResolverInterface|null $calls Contracts of callees; null makes every resolver call unsupported.
      */
     public function __construct(
         private readonly ExpressionCompiler $compiler,
         private readonly ExplorationBudget $budget,
+        private readonly CompletionStack $completions,
         private readonly ?CallResolverInterface $calls = null,
     ) {}
 
@@ -263,7 +268,8 @@ final class SideEffectEvaluator
     }
 
     /**
-     * Applies a call: requires the callee's precondition, then binds a result satisfying its contract.
+     * Applies a call: requires the callee's precondition, completes the paths on which it throws, then binds a result
+     * satisfying its contract.
      *
      * @param Expr $call Call whose arguments have been evaluated.
      * @param SymbolicStateData $state State, advanced past the call.
@@ -297,6 +303,7 @@ final class SideEffectEvaluator
         $obligations->add(ObligationEnum::FrameCondition, SmtBuilder::and($state->path, $instance->precondition, SmtBuilder::not($instance->framed)));
         $obligations->add(ObligationEnum::ClassInvariant, SmtBuilder::and($state->path, SmtBuilder::not($instance->invariants)));
         $path = $obligations->assumeEstablished(ObligationEnum::CalleePrecondition, $state->path, $instance->precondition);
+        $this->throwFrom($instance, $state->withPath($path)->withoutVariables($results));
         $results[] = UpdateValueRule::resultName($call);
         $state = $state
             ->withPath(SmtBuilder::and($path, $instance->assumption))
@@ -304,6 +311,23 @@ final class SideEffectEvaluator
         $state = $instance->heap === null ? $state : $state->withHeap($instance->heap);
 
         return true;
+    }
+
+    /**
+     * Completes one path per exception a call may throw: the updates evaluated before the call and the callee's
+     * changes to objects remain, and the rest of the expression is not evaluated.
+     *
+     * @param CallInstanceData $instance Instantiated call.
+     * @param SymbolicStateData $state State at the call, once its precondition holds, without partial results.
+     * @throws UnsupportedException When the step limit is exceeded.
+     */
+    private function throwFrom(CallInstanceData $instance, SymbolicStateData $state): void
+    {
+        foreach ($instance->exceptions as $outcome) {
+            $this->budget->spend();
+            $thrown = $state->withPath(SmtBuilder::and($state->path, $outcome->assumption));
+            $this->completions->complete(CompletionData::throw($outcome->heap === null ? $thrown : $thrown->withHeap($outcome->heap), $outcome->exception));
+        }
     }
 
     /**

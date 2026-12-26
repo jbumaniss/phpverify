@@ -9,6 +9,7 @@ use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
 use PHPVerify\Analysis\Call\ObjectCallResolverInterface;
 use PHPVerify\Analysis\Compiler\Rule\PropertyFetchRule;
+use PHPVerify\Analysis\Data\CallExceptionData;
 use PHPVerify\Analysis\Data\CallInstanceData;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\FrameData;
@@ -32,7 +33,9 @@ use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Analysis\Type\VoidType;
 use PHPVerify\Contract\ContractReader;
 use PHPVerify\Contract\Data\SignatureData;
+use PHPVerify\Contract\Data\ThrowsClauseData;
 use PHPVerify\Contract\SignatureReader;
+use PHPVerify\Verification\Data\ExceptionalOutcomeData;
 use PHPVerify\VerificationStatus;
 
 /**
@@ -132,7 +135,46 @@ final class ContractCallResolver implements ObjectCallResolverInterface
             $after->withEntry($state->heap),
             SmtBuilder::and(...array_map(fn (FrameEntryData $entry): string => $this->permits($entry), $frame->entries)),
             $this->invariantsOf($passed, $before, $state->path),
+            $this->exceptions($contracts->throws, $bound, $frame, $before, $state),
         );
+    }
+
+    /**
+     * Lists the ways a call on object state may throw: each may have changed the declared targets, and the objects
+     * the call received satisfy their class invariants. An object whose constructor throws is not among them.
+     *
+     * @param list<ThrowsClauseData> $throws Throws declarations of the callee.
+     * @param array<string, ExpressionData> $scope Callee parameters, and `this` for instance methods.
+     * @param FrameData $frame Callee frame resolved at the call.
+     * @param HeapData $before Heap at the call, as the callee's entry state.
+     * @param SymbolicStateData $state Caller state before the call.
+     * @return list<CallExceptionData> Outcomes covering every permitted exception.
+     * @throws UnsupportedException When a condition is unsupported.
+     */
+    private function exceptions(array $throws, array $scope, FrameData $frame, HeapData $before, SymbolicStateData $state): array
+    {
+        return array_map(function (ExceptionalOutcomeData $outcome) use ($scope, $frame, $before, $state): CallExceptionData {
+            [$after, $changed] = $frame->entries === [] ? [$before, SmtBuilder::true()] : $this->effects($frame, $before);
+            $ensures = $this->heaps->within($after, fn (): ExpressionData => ($this->clauses)($outcome->ensures, $scope), $state->path);
+
+            return new CallExceptionData(
+                $outcome->exception,
+                SmtBuilder::and($changed, $ensures->safe, $ensures->term, $this->invariantsOf(array_values($scope), $after, $state->path)),
+                $after->withEntry($state->heap ?? throw new \LogicException('No heap.')),
+            );
+        }, $this->outcomes($throws));
+    }
+
+    /**
+     * Lists the exceptions a callee's Throws declarations permit.
+     *
+     * @param list<ThrowsClauseData> $throws Throws declarations of the callee.
+     * @return list<ExceptionalOutcomeData> Exceptions with the conditions they imply.
+     * @throws UnsupportedException When a declared class is not a supported exception.
+     */
+    private function outcomes(array $throws): array
+    {
+        return $throws === [] ? [] : (new ExceptionalContract($throws, $this->scope->classes()->throwables(), $this->clauses, $this->heaps))->outcomes();
     }
 
     /**
@@ -232,6 +274,11 @@ final class ContractCallResolver implements ObjectCallResolverInterface
             SmtBuilder::and($signature->refinement($scope), $requires->safe, $requires->term),
             $result,
             SmtBuilder::and($signature->returnSort->domain($result->term, $this->integers), $signature->returnRefinement($result->term), $ensures->safe, $ensures->term),
+            exceptions: array_map(function (ExceptionalOutcomeData $outcome) use ($scope): CallExceptionData {
+                $condition = ($this->clauses)($outcome->ensures, $scope);
+
+                return new CallExceptionData($outcome->exception, SmtBuilder::and($condition->safe, $condition->term));
+            }, $this->outcomes($contracts->throws)),
         );
     }
 
@@ -353,6 +400,7 @@ final class ContractCallResolver implements ObjectCallResolverInterface
             $after->withEntry($heap),
             SmtBuilder::and(...array_map(fn (FrameEntryData $entry): string => $this->permits($entry), $frame->entries)),
             $this->invariantsOf(array_values($scope), $before, $state->path),
+            $this->exceptions($contracts->throws, $scope, $frame, $before, $state),
         );
     }
 
@@ -507,7 +555,6 @@ final class ContractCallResolver implements ObjectCallResolverInterface
             !$this->contracts->hasContract($callee) => throw new UnsupportedException("Call to {$name}() cannot be verified: {$name} has no contract."),
             $result === null => throw new UnsupportedException("Call to {$name}() cannot be verified: {$name} is recursive or not yet verified."),
             $result->status !== VerificationStatus::Verified => throw new UnsupportedException("Call to {$name}() relies on a contract that is not verified: {$name} is {$result->status->value}."),
-            $this->contracts->read($callee)->throws !== [] => throw new UnsupportedException("Unsupported call to {$name}(): calls that may throw are not supported yet."),
             default => $this->depend($callee),
         };
     }

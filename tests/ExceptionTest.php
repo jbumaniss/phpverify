@@ -162,6 +162,94 @@ final class ExceptionTest extends TestCase
         yield 'discarded object in the condition' => ["#[\\PHPVerify\\Throws(Low::class, ensures: '\$this->n > 0')]", $guard, VerificationStatus::Unknown, '$this'];
     }
 
+    #[DataProvider('calls')]
+    public function testCallsThatMayThrow(string $source, string $function, VerificationStatus $expected, ?string $message = null): void
+    {
+        $this->assertResult($source, $function, $expected, $message);
+    }
+
+    /**
+     * @return iterable<string, array{string, string, VerificationStatus, 3?: string}>
+     */
+    public static function calls(): iterable
+    {
+        $verified = VerificationStatus::Verified;
+        $unknown = VerificationStatus::Unknown;
+        $positive = self::LOW . <<<'PHP'
+            #[\PHPVerify\Ensures('$result === $x && $x > 0')]
+            #[\PHPVerify\Throws(Low::class, ensures: '$x <= 0')]
+            function positive(int $x): int { if ($x <= 0) { throw new Low(); } return $x; }
+
+            PHP;
+        $caller = static fn (string $attributes, string $body, string $ensures = 'true'): string => $positive . "{$attributes} #[\\PHPVerify\\Ensures('{$ensures}')] function caller(int \$x): int { {$body} }";
+        $throws = static fn (string $class, string $ensures = 'true'): string => "#[\\PHPVerify\\Throws({$class}::class, ensures: '{$ensures}')]";
+
+        yield 'declared by the caller' => [$caller($throws('Low', '$x <= 0'), 'return positive($x);', '$result > 0'), 'caller', $verified];
+        yield 'declared by the caller as a parent' => [$caller($throws('\Exception', '$x < 1'), 'return positive($x);'), 'caller', $verified];
+        yield 'undeclared by the caller' => [$caller('', 'return positive($x);'), 'caller', $unknown, 'Cannot establish exception coverage.'];
+        yield 'excluded by the contract' => [$caller('', 'return positive(3);', '$result === 3'), 'caller', $verified];
+        yield 'certain to throw' => [$caller($throws('Low'), 'return positive(-3);', 'false'), 'caller', $verified];
+        yield 'condition not implied by the callee' => [$caller($throws('Low', '$x < 0'), 'return positive($x);'), 'caller', $unknown, 'callee contracts'];
+        yield 'argument effects precede the exception' => [$caller("#[\\PHPVerify\\Requires('\$x < 9')]" . $throws('Low', '$x <= -1'), '$y = $x; $z = positive(++$y); return $z;', '$result === $x + 1'), 'caller', $verified];
+        yield 'second call throws' => [$caller($throws('Low', '$x <= 1'), 'return positive($x) + positive($x - 1);') , 'caller', $unknown, 'Cannot establish operation safety.'];
+        yield 'second call of bounded operands' => [$caller("#[\\PHPVerify\\Requires('\$x < 9 && \$x > -9')]" . $throws('Low', '$x <= 1'), 'return positive($x) + positive($x - 1);'), 'caller', $verified];
+        yield 'call in a loop' => [$caller($throws('Low', '$x <= 0'), '/** @invariant 0 <= $i && $i <= 3 @variant 3 - $i */ for ($i = 0; $i < 3; $i++) { $y = positive($x); } return $i;', '$result === 3'), 'caller', $verified];
+        yield 'undeclared call in a loop' => [$caller('', '/** @invariant 0 <= $i && $i <= 3 @variant 3 - $i */ for ($i = 0; $i < 3; $i++) { $y = positive($x); } return $i;'), 'caller', $unknown, 'Cannot establish exception coverage.'];
+
+        $overlapping = self::LOW . $throws('\RuntimeException', '$x < 0') . $throws('Base', '$x < -1') . $throws('Derived', '$x < -2') . <<<'PHP'
+            #[\PHPVerify\Ensures('$x >= 0')]
+            function raise(int $x): void
+            {
+                if ($x < -2) { throw new Derived(); }
+                if ($x < -1) { throw new Base(); }
+                if ($x < 0) { throw new \OverflowException(); }
+            }
+
+            PHP;
+        yield 'overlapping declarations of the callee' => [$overlapping . $throws('\RuntimeException', '$x < 0') . $throws('Base', '$x < -1') . $throws('Derived', '$x < -2') . "#[\\PHPVerify\\Ensures('true')] function caller(int \$x): void { raise(\$x); }", 'caller', $verified];
+        yield 'overlapping declarations weaken for a parent' => [$overlapping . $throws('\RuntimeException', '$x < -1') . "#[\\PHPVerify\\Ensures('true')] function caller(int \$x): void { raise(\$x); }", 'caller', $unknown];
+
+        yield 'exception through a method' => [self::extended("#[\\PHPVerify\\Throws(Low::class, ensures: '\$amount > \\PHPVerify\\old(\$this->balance)')]", '$this->withdraw($amount);'), 'subject', $verified];
+        yield 'earlier mutation is kept' => [self::extended('#[\PHPVerify\Throws(Low::class)]', '$this->withdraw($amount); $this->withdraw($amount);'), 'subject', $verified];
+        yield 'earlier mutation is not rolled back' => [self::extended("#[\\PHPVerify\\Throws(Low::class, ensures: '\$this->balance === \\PHPVerify\\old(\$this->balance)')]", '$this->withdraw($amount); $this->withdraw($amount);'), 'subject', $unknown, 'Postconditions do not follow'];
+        yield 'invariant broken before a throwing call' => [self::extended('#[\PHPVerify\Throws(Low::class)]', '$this->balance = -1; $this->withdraw($amount);'), 'subject', $unknown, 'Cannot establish class invariant.'];
+        yield 'frame of a throwing call' => [str_replace("#[\\PHPVerify\\Modifies('\$this->balance')] /* subject */", '', self::extended('#[\PHPVerify\Throws(Low::class)]', '$this->withdraw($amount);')), 'subject', $unknown, 'Cannot establish frame condition.'];
+
+        $positiveObject = self::LOW . <<<'PHP'
+            final class Log
+            {
+                public int $entries = 0;
+            }
+
+            final class Positive
+            {
+                #[\PHPVerify\Modifies('$log->entries')]
+                #[\PHPVerify\Ensures('$this->n === $n && $n > 0 && $log->entries === 1')]
+                #[\PHPVerify\Throws(Low::class, ensures: '$n <= 0 && $log->entries === 1')]
+                public function __construct(public readonly int $n, Log $log) { $log->entries = 1; if ($n <= 0) { throw new Low(); } }
+            }
+
+            PHP;
+        yield 'constructor throwing' => [$positiveObject . $throws('Low', '$x <= 0') . "#[\\PHPVerify\\Ensures('\$result === \$x')] function caller(int \$x): int { \$log = new Log(); \$p = new Positive(\$x, \$log); return \$p->n; }", 'caller', $verified];
+        yield 'constructor throwing undeclared' => [$positiveObject . "#[\\PHPVerify\\Ensures('\$result === \$x')] function caller(int \$x): int { \$log = new Log(); \$p = new Positive(\$x, \$log); return \$p->n; }", 'caller', $unknown, 'Cannot establish exception coverage.'];
+        yield 'constructor effects on existing objects are kept' => [$positiveObject . "#[\\PHPVerify\\Modifies('\$log->entries')]" . $throws('Low', '$log->entries === 1') . "#[\\PHPVerify\\Ensures('true')] function caller(int \$x, Log \$log): void { \$p = new Positive(\$x, \$log); }", 'caller', $verified];
+        yield 'constructor effects on existing objects are not undone' => [$positiveObject . "#[\\PHPVerify\\Modifies('\$log->entries')]" . $throws('Low', '$log->entries === \PHPVerify\old($log->entries)') . "#[\\PHPVerify\\Ensures('true')] function caller(int \$x, Log \$log): void { \$p = new Positive(\$x, \$log); }", 'caller', $unknown];
+        yield 'constructor effects outside the frame' => [$positiveObject . $throws('Low') . "#[\\PHPVerify\\Ensures('true')] function caller(int \$x, Log \$log): void { \$p = new Positive(\$x, \$log); }", 'caller', $unknown, 'Cannot establish frame condition.'];
+    }
+
+    /**
+     * Adds a method `subject(int $amount)` to the account.
+     *
+     * @param string $attributes Exceptional contract.
+     * @param string $body Method body.
+     * @return string Source of the exceptions and the class.
+     */
+    private static function extended(string $attributes, string $body): string
+    {
+        return substr(self::ACCOUNT, 0, (int) strrpos(self::ACCOUNT, '}'))
+            . "#[\\PHPVerify\\Requires('\$amount > 0')] #[\\PHPVerify\\Modifies('\$this->balance')] /* subject */ #[\\PHPVerify\\Ensures('true')] {$attributes} public function subject(int \$amount): void { {$body} } }";
+    }
+
     #[DataProvider('interfaces')]
     public function testInterfaceContracts(string $permitted, VerificationStatus $expected): void
     {
