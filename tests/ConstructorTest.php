@@ -606,6 +606,11 @@ final class ConstructorTest extends TestCase
         yield 'destructuring into a property' => ['[$this->a] = [1];', true];
         yield 'property passed to a call' => ['sort($this->items);', true];
         yield 'closure' => ['$f = fn () => 1;', true];
+        yield 'eval' => ['eval(\'$this->a = 1;\');', true];
+        yield 'include' => ['include \'state.php\';', true];
+        yield 'require' => ['require_once \'state.php\';', true];
+        yield 'property referenced in an array' => ['$r = [&$this->a]; $r[0] = 1;', true];
+        yield 'variable referenced in an array' => ['$x = 1; $r = [&$x];', false];
     }
 
     private function resultOf(string $source, string $function): VerificationResult

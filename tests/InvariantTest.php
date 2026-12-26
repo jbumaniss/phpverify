@@ -256,6 +256,55 @@ final class InvariantTest extends TestCase
     }
 
     /**
+     * A method without a contract that changes properties out of the scanner's syntactic sight leaves the class
+     * untrusted, so its invariant is not assumed of supplied objects.
+     */
+    #[DataProvider('hiddenWriters')]
+    public function testHiddenWritersLeaveTheClassUntrusted(string $writer): void
+    {
+        $source = str_replace('public function check(): int { return 1; }', "public function check(): int { return 1; } public function corrupt(): int { {$writer} return 1; }", self::RANGE)
+            . "\n#[\\PHPVerify\\Ensures('\$r->low <= \$r->high')]\nfunction ordered(Range \$r): int { return 1; }";
+        $result = $this->resultOf($source, 'ordered');
+
+        self::assertSame(VerificationStatus::Unknown, $result->status, $result->message);
+    }
+
+    /**
+     * Runs the hidden writers in PHP and checks that they break the invariant.
+     */
+    #[DataProvider('runnableHiddenWriters')]
+    public function testHiddenWritersBreakTheInvariantInPhp(string $writer): void
+    {
+        $namespace = 'PHPVerifyHiddenRun' . bin2hex(random_bytes(4));
+        $class = str_replace('public function check(): int { return 1; }', "public function check(): int { return 1; } public function corrupt(): int { {$writer} return 1; }", preg_replace('/#\[[^\n]*\]\n/', '', self::RANGE) ?? self::fail('No class.'));
+        // The class body is fixed test data; a fresh namespace keeps each run's class distinct.
+        eval("namespace {$namespace}; {$class}");
+        $range = new ("\\{$namespace}\\Range")(0, 1);
+        $range->corrupt();
+
+        self::assertFalse((fn (): bool => $this->low <= $this->high)->call($range));
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function hiddenWriters(): iterable
+    {
+        yield from self::runnableHiddenWriters();
+        yield 'include' => ['include \'corrupt.php\';'];
+        yield 'require' => ['require \'corrupt.php\';'];
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function runnableHiddenWriters(): iterable
+    {
+        yield 'eval' => ['eval(\'$this->low = 5;\');'];
+        yield 'property referenced in an array' => ['$r = [&$this->low]; $r[0] = 5;'];
+    }
+
+    /**
      * Runs the range in PHP and checks that its invariant holds after every public operation.
      */
     public function testRangeAgreesWithPhp(): void
