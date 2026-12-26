@@ -42,7 +42,10 @@ use PHPVerify\Verification\ContractCallResolver;
 use PHPVerify\Verification\ContractCompatibility;
 use PHPVerify\Verification\ContractLoopResolver;
 use PHPVerify\Verification\Data\ConstructionData;
+use PHPVerify\Verification\Data\ExplorationData;
 use PHPVerify\Verification\Data\ObligationViolationData;
+use PHPVerify\Verification\Data\ReturnPathData;
+use PHPVerify\Verification\Data\ThrowPathData;
 use PHPVerify\Verification\DeclarationRegistry;
 use PHPVerify\Verification\ExceptionalContract;
 use PHPVerify\Verification\InvariantChecker;
@@ -158,6 +161,46 @@ readonly class FunctionVerifier
      */
     protected function verifySupported(Stmt\Function_|Stmt\ClassMethod $function, ?VerificationScope $scope = null): VerificationResult
     {
+        $exploration = $this->explored($function, $scope, false);
+        $violation = $this->obligations->firstViolation($exploration->symbols, $exploration->precondition, $exploration->obligations);
+
+        if ($violation !== null) {
+            return $this->violationResult($function, $violation);
+        }
+
+        $postconditions = SmtBuilder::or($this->violations($exploration->returns), $this->violations($exploration->throws));
+        $outcome = $this->outcome($function, $this->solver->check($exploration->symbols, SmtBuilder::and($exploration->precondition, $postconditions)), $exploration->abstractions);
+        $scope?->rely($function, array_merge(...array_map(static fn (HeapScope $heaps): array => $heaps->relied(), $this->heapScopes())));
+
+        return $outcome;
+    }
+
+    /**
+     * Explores the symbolic paths of a function without deciding whether its contract holds on them.
+     *
+     * Conclusions about executions may be drawn from the paths only for a declaration the scope records as verified.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Annotated function declaration.
+     * @param VerificationScope|null $scope Source declarations and verified callees, or null.
+     * @return ExplorationData Paths with the results the contract admits on them.
+     * @throws UnsupportedException When any stage leaves the supported subset.
+     */
+    public function explore(Stmt\Function_|Stmt\ClassMethod $function, ?VerificationScope $scope = null): ExplorationData
+    {
+        return $this->explored($function, $scope, true);
+    }
+
+    /**
+     * Explores a function and compiles its contracts on every path.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Annotated function declaration.
+     * @param VerificationScope|null $scope Source declarations and verified callees, or null.
+     * @param bool $admission Whether to compile which results the contract admits besides the returned ones.
+     * @return ExplorationData Explored paths.
+     * @throws UnsupportedException When any stage leaves the supported subset.
+     */
+    private function explored(Stmt\Function_|Stmt\ClassMethod $function, ?VerificationScope $scope, bool $admission): ExplorationData
+    {
         $this->engine->size()->begin();
         $signatures = $scope === null ? $this->signatures : $this->signatures->withEnums($scope->classes()->enums())->withClasses($scope->classes());
         $self = $function instanceof Stmt\ClassMethod ? $scope?->declarations()->classOf($function) : null;
@@ -190,16 +233,13 @@ readonly class FunctionVerifier
             $this->recordConstruction($execution, $construction);
             $precondition = SmtBuilder::and($precondition, $construction->fact);
         }
+        $result = $admission && !$signature->returnSort instanceof VoidType && $construction === null
+            ? new ExpressionData($signature->returnSort, $this->signatures->naming()->symbolFor($this->signatures->naming()->resultVariable()))
+            : null;
+        $admitted = $result === null ? [] : $this->admitted($signature, $contracts, $execution, $result);
         $callResults = $calls?->symbols() ?? [];
-        $symbols = [...$signature->symbols, ...$this->heapSymbols(), ...$callResults, ...$loops->symbols()];
+        $symbols = [...$signature->symbols, ...$this->heapSymbols(), ...$callResults, ...$loops->symbols(), ...($result === null ? [] : [$result->term => $result->sort->smtSort()])];
         $precondition = SmtBuilder::and($precondition, $this->heapFacts());
-        $violation = $this->obligations->firstViolation($symbols, $precondition, $execution->obligations);
-
-        if ($violation !== null) {
-            return $this->violationResult($function, $violation);
-        }
-
-        $postconditions = SmtBuilder::or($this->violations($execution->returns, $ensured), $this->violations($execution->throws, $thrown));
 
         $abstractions = array_keys(array_filter([
             'the callee contracts' => $calls?->hasAbstracted() === true,
@@ -207,10 +247,17 @@ readonly class FunctionVerifier
             'the state of supplied objects' => $this->readsSuppliedObjects($signature),
         ]));
 
-        $outcome = $this->outcome($function, $this->solver->check($symbols, SmtBuilder::and($precondition, $postconditions)), $abstractions);
-        $scope?->rely($function, array_merge(...array_map(static fn (HeapScope $heaps): array => $heaps->relied(), $this->heapScopes())));
-
-        return $outcome;
+        return new ExplorationData(
+            $signature,
+            $symbols,
+            $precondition,
+            array_map(static fn (ReturnPointData $point, ExpressionData $condition, ?string $admits): ReturnPathData => new ReturnPathData($point, $condition, $admits), $execution->returns, $ensured, $admitted === [] ? array_fill(0, count($ensured), null) : $admitted),
+            array_map(static fn (ThrowPointData $point, ExpressionData $condition): ThrowPathData => new ThrowPathData($point, $condition, $exceptional->declared($point->exception)), $execution->throws, $thrown),
+            $execution->obligations,
+            $entry,
+            $abstractions,
+            $result,
+        );
     }
 
     /**
@@ -840,6 +887,24 @@ readonly class FunctionVerifier
     }
 
     /**
+     * Builds, for each return, the condition that the contract admits a result in the object state of that return.
+     *
+     * @param SignatureData $signature Symbolic signature.
+     * @param ContractsData $contracts Function contracts.
+     * @param ExecutionResultData $execution Explored body.
+     * @param ExpressionData $result Any value of the return type.
+     * @return list<string> Boolean SMT terms in the order of $execution->returns.
+     */
+    private function admitted(SignatureData $signature, ContractsData $contracts, ExecutionResultData $execution, ExpressionData $result): array
+    {
+        $returns = array_map(static fn (ReturnPointData $return): ReturnPointData => new ReturnPointData($return->path, $result, $return->heap), $execution->returns);
+        $conditions = $this->ensured($signature, $contracts, new ExecutionResultData($returns, $execution->obligations, []));
+        $domain = $result->sort->domain($result->term, $this->engine->integers());
+
+        return array_map(static fn (ExpressionData $condition): string => SmtBuilder::and($domain, $condition->safe, $condition->term), $conditions);
+    }
+
+    /**
      * Records each return path on which a postcondition may be undefined.
      *
      * @param ExecutionResultData $execution Explored body whose obligations receive the conditions.
@@ -855,19 +920,15 @@ readonly class FunctionVerifier
     /**
      * Builds the condition that some exit of the function violates the conditions imposed there.
      *
-     * @param list<ReturnPointData>|list<ThrowPointData> $exits Returns, or exceptions leaving the function.
-     * @param list<ExpressionData> $ensured Conditions per exit.
+     * @param list<ReturnPathData>|list<ThrowPathData> $exits Returns, or exceptions leaving the function.
      * @return string SMT disjunction of violating paths.
      */
-    private function violations(array $exits, array $ensured): string
+    private function violations(array $exits): string
     {
-        $violations = array_map(
-            static fn (ReturnPointData|ThrowPointData $exit, ExpressionData $condition): string => SmtBuilder::and($exit->path, SmtBuilder::not($condition->term)),
+        return SmtBuilder::or(...array_map(
+            static fn (ReturnPathData|ThrowPathData $exit): string => SmtBuilder::and($exit->point->path, SmtBuilder::not($exit->ensured->term)),
             $exits,
-            $ensured,
-        );
-
-        return SmtBuilder::or(...$violations);
+        ));
     }
 
     /**
