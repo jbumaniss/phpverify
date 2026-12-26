@@ -44,15 +44,19 @@ class ClassRegistry implements ClassModelsInterface
 
     private readonly TypeMapper $types;
 
+    private readonly EnumRegistry $enums;
+
     /**
      * @param list<Node> $nodes Name-resolved top-level nodes of the source.
      * @param TypeMapper $types Maps declared property types; object types resolve against this registry.
      * @param PhpDocReader $documentation Reads `@var` types refining array properties.
      * @param ContractReader|null $contracts Reads class invariants; null reads none, so none is assumed or enforced.
+     * @param EnumRegistry|null $enums Enums of the source; null indexes $nodes.
      */
-    public function __construct(array $nodes, TypeMapper $types = new TypeMapper(), private readonly PhpDocReader $documentation = new PhpDocReader(), private readonly ?ContractReader $contracts = null)
+    public function __construct(array $nodes, TypeMapper $types = new TypeMapper(), private readonly PhpDocReader $documentation = new PhpDocReader(), private readonly ?ContractReader $contracts = null, ?EnumRegistry $enums = null)
     {
-        $this->types = $types->withClasses($this);
+        $this->enums = $enums ?? new EnumRegistry($nodes);
+        $this->types = $types->withEnums($this->enums)->withClasses($this);
         foreach ($nodes as $node) {
             $this->index($node);
         }
@@ -66,6 +70,16 @@ class ClassRegistry implements ClassModelsInterface
     public function hasClasses(): bool
     {
         return $this->declarations !== [];
+    }
+
+    /**
+     * Returns the enums of the source.
+     *
+     * @return EnumRegistry Enums, which property types may name.
+     */
+    public function enums(): EnumRegistry
+    {
+        return $this->enums;
     }
 
     /**

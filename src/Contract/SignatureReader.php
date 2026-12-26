@@ -14,6 +14,7 @@ use PHPVerify\Analysis\Type\NullType;
 use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Analysis\Type\VoidType;
 use PHPVerify\Analysis\Type\ClassModelsInterface;
+use PHPVerify\Analysis\Type\EnumModelsInterface;
 use PHPVerify\Contract\Data\DeclaredTypeData;
 use PHPVerify\Contract\Data\SignatureData;
 use PHPVerify\Contract\PhpDoc\PhpDocReader;
@@ -54,6 +55,20 @@ class SignatureReader
     {
         $copy = clone $this;
         $copy->types = $this->types->withClasses($classes);
+
+        return $copy;
+    }
+
+    /**
+     * Returns a copy that maps enum names to the types of the given enums.
+     *
+     * @param EnumModelsInterface $enums Enums of the analysed source.
+     * @return static Reader resolving enum types.
+     */
+    public function withEnums(EnumModelsInterface $enums): static
+    {
+        $copy = clone $this;
+        $copy->types = $this->types->withEnums($enums);
 
         return $copy;
     }

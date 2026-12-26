@@ -88,6 +88,7 @@ readonly class FunctionVerifier
             functions: $this->engine->functions(),
             builtins: $this->engine->builtins(),
             heaps: $this->engine->heaps(),
+            enums: $this->engine->enums(),
         );
         $this->obligations = $obligations ?? new ObligationChecker($solver);
     }
@@ -158,7 +159,9 @@ readonly class FunctionVerifier
     protected function verifySupported(Stmt\Function_|Stmt\ClassMethod $function, ?VerificationScope $scope = null): VerificationResult
     {
         $this->engine->size()->begin();
-        $signatures = $scope === null ? $this->signatures : $this->signatures->withClasses($scope->classes());
+        $signatures = $scope === null ? $this->signatures : $this->signatures->withEnums($scope->classes()->enums())->withClasses($scope->classes());
+        $this->engine->enums()->begin($scope?->classes()->enums());
+        $this->contractCompiler->enums()->begin($scope?->classes()->enums());
         $entry = $this->beginHeap($function, $scope);
         $signature = $this->withReceiver($signatures->read($function, $this->engine->integers()), $function, $scope);
         foreach ($signature->defaults as $name => $default) {

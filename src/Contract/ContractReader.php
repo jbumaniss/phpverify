@@ -7,6 +7,7 @@ namespace PHPVerify\Contract;
 use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
+use PhpParser\NodeFinder;
 use PhpParser\Parser;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Contract\Data\ContractsData;
@@ -136,9 +137,14 @@ class ContractReader
         $nodes = $this->parser->parse('<?php return ' . $expression . ';') ?? [];
         $return = count($nodes) === 1 ? $nodes[0] : null;
 
-        return $return instanceof Stmt\Return_ && $return->expr !== null
+        $parsed = $return instanceof Stmt\Return_ && $return->expr !== null
             ? $return->expr
             : throw new UnsupportedException('Contract must contain exactly one expression.');
+        $relative = (new NodeFinder())->findFirst($parsed, static fn (Node $node): bool => $node instanceof Node\Name && $node->isSpecialClassName());
+
+        return $relative instanceof Node\Name
+            ? throw new UnsupportedException("Unsupported relative class name {$relative->toString()} in a contract, which callers evaluate too: write the fully qualified name.")
+            : $parsed;
     }
 
     /**

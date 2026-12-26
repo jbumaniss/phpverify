@@ -16,6 +16,7 @@ use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\ArrayType;
 use PHPVerify\Analysis\Type\ByteStringType;
+use PHPVerify\Analysis\Type\EnumType;
 use PHPVerify\Analysis\Type\NullableType;
 use PHPVerify\Analysis\Type\NullType;
 use PHPVerify\Analysis\Type\ObjectType;
@@ -25,7 +26,7 @@ use PHPVerify\Analysis\Type\TypeInterface;
  * Compiles == and != for the operand types whose comparison PHP defines without converting numbers and strings.
  *
  * Integers compare by value; a comparison with a Boolean, and one of null with an integer, null, array or object, by truth;
- * null equals only the empty string among strings. Two strings compare numerically when both are numeric, so they
+ * null equals only the empty string among strings. An enum case equals only itself. Two strings compare numerically when both are numeric, so they
  * are supported only when one is a literal that is not numeric, which makes the comparison identity. Everything
  * else, such as integers with strings, arrays or objects with each other, gives unknown.
  */
@@ -90,6 +91,7 @@ class LooseEqualityRule implements ExpressionRuleInterface, EvaluationOrderInter
         return match (true) {
             $left->sort instanceof NullableType => $this->nullable($left->sort, $left, $right, $nonNumeric),
             $right->sort instanceof NullableType => $this->nullable($right->sort, $right, $left, $nonNumeric),
+            $left->sort instanceof EnumType, $right->sort instanceof EnumType => $this->equalCase($left, $right),
             $left->sort->equals(SortEnum::Bool), $right->sort->equals(SortEnum::Bool) => SmtBuilder::apply('=', $left->truth(), $right->truth()),
             $left->sort instanceof NullType && $right->sort->equals($string) => $string->identical($right->term, SmtBuilder::string('')),
             $right->sort instanceof NullType && $left->sort->equals($string) => $string->identical($left->term, SmtBuilder::string('')),
@@ -98,6 +100,26 @@ class LooseEqualityRule implements ExpressionRuleInterface, EvaluationOrderInter
             $left->sort->equals(SortEnum::Int) && $right->sort->equals(SortEnum::Int),
             $nonNumeric && $left->sort->equals($string) && $right->sort->equals($string) => $left->sort->identical($left->term, $right->term),
             default => throw new UnsupportedException("Unsupported loose comparison of {$left->sort->name()} and {$right->sort->name()}."),
+        };
+    }
+
+    /**
+     * Compares an enum case with another value, which it equals only if both are the same case.
+     *
+     * PHP compiles a comparison with the literal `true` or `false` as a truth test, but gives false when the same
+     * Boolean comes from a variable, so comparisons with Booleans are not supported.
+     *
+     * @param ExpressionData $left Left value.
+     * @param ExpressionData $right Right value, one of the two being a case.
+     * @return string Boolean SMT term.
+     * @throws UnsupportedException For comparisons with Booleans.
+     */
+    private function equalCase(ExpressionData $left, ExpressionData $right): string
+    {
+        return match (true) {
+            $left->sort->equals(SortEnum::Bool), $right->sort->equals(SortEnum::Bool) => throw new UnsupportedException("Unsupported loose comparison of {$left->sort->name()} and {$right->sort->name()}."),
+            $left->sort->equals($right->sort) => $left->sort->identical($left->term, $right->term),
+            default => SmtBuilder::false(),
         };
     }
 
