@@ -22,6 +22,7 @@ use PHPVerify\Analysis\Execution\Handler\IfHandler;
 use PHPVerify\Analysis\Execution\Handler\JumpHandler;
 use PHPVerify\Analysis\Execution\Handler\NopHandler;
 use PHPVerify\Analysis\Execution\Handler\ReturnHandler;
+use PHPVerify\Analysis\Execution\Handler\SwitchHandler;
 use PHPVerify\Analysis\Execution\Handler\ThrowHandler;
 use PHPVerify\Analysis\Execution\Handler\TryHandler;
 use PHPVerify\Analysis\Execution\Handler\UnsetHandler;
@@ -42,6 +43,8 @@ class ExecutionEngine
     /** @var list<StatementHandlerInterface> */
     private readonly array $handlers;
 
+    private readonly SymbolicSizeBudget $size;
+
     /**
      * @param ExpressionCompiler $compiler Compiles program expressions and owns the integer semantics and limits.
      * @param list<StatementHandlerInterface>|null $handlers Handlers in priority order; null uses defaultHandlers().
@@ -53,6 +56,7 @@ class ExecutionEngine
         private readonly VariableTypesInterface $variableTypes = new UndeclaredVariableTypes(),
     ) {
         $this->handlers = $handlers ?? $this->defaultHandlers();
+        $this->size = new SymbolicSizeBudget($this->limits());
     }
 
     /**
@@ -110,8 +114,20 @@ class ExecutionEngine
      */
     public function analyse(array $statements, array $parameters, TypeInterface $returnSort, ?CallResolverInterface $calls = null, ?LoopContractResolverInterface $loops = null, ?HeapData $heap = null, ?ThrowableClassesInterface $throwables = null): ExecutionResultData
     {
-        return (new ControlFlowExecutor($this->compiler, $this->handlers, $this->limits(), $parameters, $returnSort, $calls, $loops, $heap, $throwables))
+        $this->size->begin();
+
+        return (new ControlFlowExecutor($this->compiler, $this->handlers, $this->limits(), $parameters, $returnSort, $calls, $loops, $heap, $throwables, $this->size))
             ->analyse($statements);
+    }
+
+    /**
+     * Returns the size budget shared by the exploration of a body and the contracts instantiated for it.
+     *
+     * @return SymbolicSizeBudget Budget of the function being verified.
+     */
+    public function size(): SymbolicSizeBudget
+    {
+        return $this->size;
     }
 
     /**
@@ -138,6 +154,7 @@ class ExecutionEngine
             new AssignmentHandler($this->variableTypes),
             new UnsetHandler($this->compiler->variables()),
             new IfHandler(),
+            new SwitchHandler(),
             new TryHandler($this->compiler->variables()),
             new WhileHandler(),
             new ForHandler(),

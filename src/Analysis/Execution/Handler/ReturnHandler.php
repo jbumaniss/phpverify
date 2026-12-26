@@ -43,8 +43,7 @@ class ReturnHandler implements StatementHandlerInterface, VariableEffectsInterfa
     public function execute(Stmt $statement, SymbolicStateData $state, ExecutionContextInterface $context): array
     {
         $expression = $statement instanceof Stmt\Return_ ? $statement->expr : null;
-        $evaluation = $expression === null ? $this->withoutValue($state, $context) : $context->evaluateWithEffects($expression, $state);
-        if ($evaluation !== null) {
+        foreach ($expression === null ? [$this->withoutValue($state, $context)] : $context->evaluations($expression, $state) as $evaluation) {
             $value = $expression === null ? $evaluation->value : $evaluation->value->convertTo($context->returnSort());
             $path = $context->obligations()->assumeSafe($evaluation->state->path, $value);
             $context->completions()->complete(CompletionData::return($evaluation->state->withPath($path), $value->withoutSafety()));

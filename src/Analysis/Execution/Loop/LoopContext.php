@@ -71,19 +71,19 @@ final class LoopContext
     }
 
     /**
-     * Sends a state to the loop a break or continue statement leaves.
+     * Sends a state to the loop or switch a break or continue statement ends at.
      *
      * @param JumpEnum $jump Kind of jump.
-     * @param int $levels Number of enclosing loops the jump leaves, at least one.
+     * @param int $levels Number of enclosing loops and switches the jump leaves, at least one.
      * @param SymbolicStateData $state State at the jump.
-     * @throws UnsupportedException When fewer loops enclose the jump.
+     * @throws UnsupportedException When fewer of them enclose the jump.
      */
     public function jump(JumpEnum $jump, int $levels, SymbolicStateData $state): void
     {
-        $loops = $this->completions->loops();
-        if ($levels < 1 || $levels > $loops) {
+        $targets = $this->completions->jumpTargets();
+        if ($levels < 1 || $levels > $targets) {
             $name = strtolower($jump->name);
-            throw new UnsupportedException("Unsupported {$name} {$levels}: only {$loops} enclosing loop" . ($loops === 1 ? '.' : 's.'));
+            throw new UnsupportedException("Unsupported {$name} {$levels}: only {$targets} enclosing loops or switches.");
         }
 
         $this->completions->complete(CompletionData::jump($jump, $levels, $state));

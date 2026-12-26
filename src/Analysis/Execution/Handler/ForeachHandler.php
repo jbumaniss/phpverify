@@ -6,6 +6,7 @@ namespace PHPVerify\Analysis\Execution\Handler;
 
 use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
+use PHPVerify\Analysis\Data\EvaluationData;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Enum\SortEnum;
@@ -64,12 +65,25 @@ class ForeachHandler extends AbstractLoopHandler
      */
     public function execute(Stmt $statement, SymbolicStateData $state, ExecutionContextInterface $context): array
     {
-        $loop = self::loop($statement);
-        $evaluation = $context->evaluateWithEffects($loop->expr, $state);
-        if ($evaluation === null) {
-            return [];
+        $exits = [];
+        foreach ($context->evaluations(self::loop($statement)->expr, $state) as $evaluation) {
+            $exits = [...$exits, ...$this->over($evaluation, $statement, $context)];
         }
 
+        return $exits;
+    }
+
+    /**
+     * Executes the loop over one evaluated array.
+     *
+     * @param EvaluationData $evaluation State before the first iteration and the array.
+     * @param Stmt $statement Foreach loop.
+     * @param ExecutionContextInterface $context Context for evaluation, nesting and obligations.
+     * @return list<SymbolicStateData> States after the loop.
+     * @throws UnsupportedException When the value is not an array, or the loop is unsupported.
+     */
+    private function over(EvaluationData $evaluation, Stmt $statement, ExecutionContextInterface $context): array
+    {
         $array = $evaluation->value;
         $type = $array->sort instanceof ArrayType ? $array->sort : throw new UnsupportedException("Unsupported foreach over {$array->sort->name()}.");
         $before = $evaluation->state->withPath($context->obligations()->assumeSafe($evaluation->state->path, $array));

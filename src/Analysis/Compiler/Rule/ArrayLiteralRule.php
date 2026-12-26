@@ -13,9 +13,7 @@ use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Smt\PhpArraySmt;
 use PHPVerify\Analysis\Type\ArrayType;
-use PHPVerify\Analysis\Type\NullableType;
-use PHPVerify\Analysis\Type\NullType;
-use PHPVerify\Analysis\Type\TypeInterface;
+use PHPVerify\Analysis\Type\CommonType;
 
 /**
  * Compiles array literals by storing their items in order into the empty array, as PHP builds them.
@@ -70,7 +68,10 @@ class ArrayLiteralRule implements ExpressionRuleInterface, EvaluationOrderInterf
             $entries[] = [$item->key === null ? null : array_shift($compiled), array_shift($compiled)];
         }
 
-        $type = new ArrayType(self::commonType(array_map(static fn (array $entry): ExpressionData => $entry[1], $entries)));
+        $type = new ArrayType(
+            CommonType::of(array_map(static fn (array $entry): ExpressionData => $entry[1], $entries))
+                ?? throw new UnsupportedException('Unsupported array literal: its values have no common type.'),
+        );
         $array = $type->accept($array);
         foreach ($entries as [$key, $value]) {
             $array = $type->writeOffset($array, $key, $value);
@@ -112,32 +113,5 @@ class ArrayLiteralRule implements ExpressionRuleInterface, EvaluationOrderInterf
         }
 
         return $operands;
-    }
-
-    /**
-     * Returns the first candidate type every value converts to: a value's type, or its nullable form.
-     *
-     * @param non-empty-list<ExpressionData> $values Item values.
-     * @return TypeInterface Element type.
-     * @throws UnsupportedException When the values have no common type.
-     */
-    private static function commonType(array $values): TypeInterface
-    {
-        $candidates = [];
-        foreach ($values as $value) {
-            $type = $value->sort;
-            $candidates[] = $type;
-            if (!$type instanceof NullType && !$type instanceof NullableType) {
-                $candidates[] = new NullableType($type);
-            }
-        }
-
-        foreach ($candidates as $candidate) {
-            if (array_filter($values, static fn (ExpressionData $value): bool => !$value->convertsTo($candidate)) === []) {
-                return $candidate;
-            }
-        }
-
-        throw new UnsupportedException('Unsupported array literal: its values have no common type.');
     }
 }

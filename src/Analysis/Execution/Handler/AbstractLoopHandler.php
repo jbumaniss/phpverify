@@ -36,10 +36,13 @@ abstract class AbstractLoopHandler implements StatementHandlerInterface, Variabl
      */
     public function execute(Stmt $statement, SymbolicStateData $state, ExecutionContextInterface $context): array
     {
-        $entry = $this->enter($statement, $state, $context);
-        $iteration = $entry === null ? null : LoopIteration::begin($statement, $entry, $this->modified($statement, $context), $context);
+        $exits = [];
+        foreach ($this->enter($statement, $state, $context) as $entry) {
+            $iteration = LoopIteration::begin($statement, $entry, $this->modified($statement, $context), $context);
+            $exits = [...$exits, ...($iteration === null ? [] : $this->iterate($statement, $iteration, $context))];
+        }
 
-        return $iteration === null ? [] : $this->iterate($statement, $iteration, $context);
+        return $exits;
     }
 
     /**
@@ -60,9 +63,9 @@ abstract class AbstractLoopHandler implements StatementHandlerInterface, Variabl
      * @param Stmt $statement Loop statement.
      * @param SymbolicStateData $state State before the loop.
      * @param ExecutionContextInterface $context Context for evaluation.
-     * @return SymbolicStateData|null State at the first arrival at the head, or null when the path reads an undefined variable.
+     * @return list<SymbolicStateData> States at the first arrival at the head, one per path of the initial expressions.
      */
-    protected function enter(Stmt $statement, SymbolicStateData $state, ExecutionContextInterface $context): ?SymbolicStateData
+    protected function enter(Stmt $statement, SymbolicStateData $state, ExecutionContextInterface $context): array
     {
         return $this->effects($this->initial($statement), $state, $context);
     }
@@ -115,26 +118,27 @@ abstract class AbstractLoopHandler implements StatementHandlerInterface, Variabl
      * @param list<Expr> $conditions Condition expressions.
      * @param SymbolicStateData $state State before the condition.
      * @param ExecutionContextInterface $context Context for evaluation.
-     * @return ConditionBranchData|null States for each outcome with the condition's effects applied, or null when the path reads an undefined variable.
+     * @return list<ConditionBranchData> For each path through the condition, the states of both outcomes with its effects applied.
      * @throws UnsupportedException When the deciding expression is not Boolean or an effect is unsupported.
      */
-    protected function condition(array $conditions, SymbolicStateData $state, ExecutionContextInterface $context): ?ConditionBranchData
+    protected function condition(array $conditions, SymbolicStateData $state, ExecutionContextInterface $context): array
     {
         $deciding = array_pop($conditions);
-        $state = $this->effects($conditions, $state, $context);
-        if ($state === null || $deciding === null) {
-            return $state === null ? null : new ConditionBranchData($state, null);
+        $states = $this->effects($conditions, $state, $context);
+        if ($deciding === null) {
+            return array_map(static fn (SymbolicStateData $state): ConditionBranchData => new ConditionBranchData($state, null), $states);
         }
 
-        $evaluation = $context->evaluateWithEffects($deciding, $state);
-        if ($evaluation === null) {
-            return null;
+        $branches = [];
+        foreach ($states as $before) {
+            foreach ($context->evaluations($deciding, $before) as $evaluation) {
+                $condition = $evaluation->value->requireSort(SortEnum::Bool);
+                $evaluated = $evaluation->state->withPath($context->obligations()->assumeSafe($evaluation->state->path, $condition));
+                $branches[] = new ConditionBranchData($evaluated->assuming($condition->term), $evaluated->assuming(SmtBuilder::not($condition->term)));
+            }
         }
 
-        $condition = $evaluation->value->requireSort(SortEnum::Bool);
-        $evaluated = $evaluation->state->withPath($context->obligations()->assumeSafe($evaluation->state->path, $condition));
-
-        return new ConditionBranchData($evaluated->assuming($condition->term), $evaluated->assuming(SmtBuilder::not($condition->term)));
+        return $branches;
     }
 
     /**
@@ -143,20 +147,22 @@ abstract class AbstractLoopHandler implements StatementHandlerInterface, Variabl
      * @param list<Expr> $expressions Expressions such as initializers and steps.
      * @param SymbolicStateData $state State before the first expression.
      * @param ExecutionContextInterface $context Context for evaluation.
-     * @return SymbolicStateData|null State after the last expression, or null when the path reads an undefined variable.
+     * @return list<SymbolicStateData> States after the last expression, one per path completing normally.
      */
-    protected function effects(array $expressions, SymbolicStateData $state, ExecutionContextInterface $context): ?SymbolicStateData
+    protected function effects(array $expressions, SymbolicStateData $state, ExecutionContextInterface $context): array
     {
+        $states = [$state];
         foreach ($expressions as $expression) {
-            $evaluation = $context->evaluateWithEffects($expression, $state);
-            if ($evaluation === null) {
-                return null;
+            $after = [];
+            foreach ($states as $before) {
+                foreach ($context->evaluations($expression, $before) as $evaluation) {
+                    $after[] = $evaluation->state->withPath($context->obligations()->assumeSafe($evaluation->state->path, $evaluation->value));
+                }
             }
-
-            $state = $evaluation->state->withPath($context->obligations()->assumeSafe($evaluation->state->path, $evaluation->value));
+            $states = $after;
         }
 
-        return $state;
+        return $states;
     }
 
     /**

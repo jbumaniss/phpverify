@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PHPVerify\Analysis\Data;
 
+use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\TypeInterface;
@@ -79,6 +80,17 @@ final readonly class ExpressionData
         } catch (UnsupportedException) {
             return false;
         }
+    }
+
+    /**
+     * Returns the condition under which PHP treats the value as true.
+     *
+     * @return string Boolean SMT term.
+     * @throws UnsupportedException When the type has no supported truth value.
+     */
+    public function truth(): string
+    {
+        return $this->sort->equals(SortEnum::Bool) ? $this->term : SmtBuilder::not($this->sort->falsy($this->term));
     }
 
     /**

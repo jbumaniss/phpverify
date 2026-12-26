@@ -6,16 +6,14 @@ namespace PHPVerify\Analysis\Execution\Handler;
 
 use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
-use PHPVerify\Analysis\Data\CompletionData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\ExecutionContextInterface;
 use PHPVerify\Analysis\Execution\StatementHandlerInterface;
 use PHPVerify\Analysis\Execution\VariableEffectsInterface;
-use PHPVerify\Analysis\Type\ThrowableType;
 
 /**
- * Executes throw statements; `throw` inside a larger expression is not supported.
+ * Executes throw statements as the throw expressions they are, which PHP evaluates alike wherever they occur.
  */
 class ThrowHandler implements StatementHandlerInterface, VariableEffectsInterface
 {
@@ -42,16 +40,8 @@ class ThrowHandler implements StatementHandlerInterface, VariableEffectsInterfac
     public function execute(Stmt $statement, SymbolicStateData $state, ExecutionContextInterface $context): array
     {
         $expression = $this->thrown($statement) ?? throw new \LogicException('Expected a throw statement.');
-        $evaluation = $context->evaluateWithEffects($expression, $state);
-        if ($evaluation !== null) {
-            $exception = $evaluation->value->sort instanceof ThrowableType
-                ? $evaluation->value->sort
-                : throw new UnsupportedException("Unsupported throw of {$evaluation->value->sort->name()}: only supported exceptions can be thrown.");
-            $path = $context->obligations()->assumeSafe($evaluation->state->path, $evaluation->value);
-            $context->completions()->complete(CompletionData::throw($evaluation->state->withPath($path), $exception));
-        }
 
-        return [];
+        return $context->evaluations($expression, $state) === [] ? [] : throw new \LogicException('A throw statement completed normally.');
     }
 
     /**
@@ -69,13 +59,13 @@ class ThrowHandler implements StatementHandlerInterface, VariableEffectsInterfac
     }
 
     /**
-     * Returns the expression a statement throws.
+     * Returns the throw expression of a statement.
      *
      * @param Stmt $statement PHP statement node.
-     * @return Expr|null Thrown expression; null for other statements.
+     * @return Expr|null Throw expression; null for other statements.
      */
     private function thrown(Stmt $statement): ?Expr
     {
-        return $statement instanceof Stmt\Expression && $statement->expr instanceof Expr\Throw_ ? $statement->expr->expr : null;
+        return $statement instanceof Stmt\Expression && $statement->expr instanceof Expr\Throw_ ? $statement->expr : null;
     }
 }

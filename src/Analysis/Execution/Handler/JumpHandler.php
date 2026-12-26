@@ -15,7 +15,7 @@ use PHPVerify\Analysis\Execution\StatementHandlerInterface;
 use PHPVerify\Analysis\Execution\VariableEffectsInterface;
 
 /**
- * Executes break and continue, sending the state to the enclosing loop they leave.
+ * Executes break and continue, sending the state to the enclosing loop or switch they end at.
  */
 class JumpHandler implements StatementHandlerInterface, VariableEffectsInterface
 {

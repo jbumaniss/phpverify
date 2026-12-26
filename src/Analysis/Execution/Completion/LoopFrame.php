@@ -11,7 +11,7 @@ use PHPVerify\Analysis\Enum\CompletionEnum;
 /**
  * Loop collecting the break and continue statements that target it.
  */
-final class LoopFrame implements CompletionFrameInterface
+final class LoopFrame implements JumpTargetInterface
 {
     /** @var list<SymbolicStateData> */
     private array $breaks = [];

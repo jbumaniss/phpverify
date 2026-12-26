@@ -97,7 +97,7 @@ final class ExceptionTest extends TestCase
 
         yield 'unsupported operation is no exception' => [$guard($throws('\Throwable'), 'echo $x;'), 'guard', $unknown, 'Unsupported statement'];
         yield 'division by zero is no permitted exception' => [self::LOW . $throws('\Throwable') . "#[\\PHPVerify\\Ensures('true')] function divide(int \$x): int { return \\intdiv(1, \$x); }", 'divide', $unknown, 'Cannot establish operation safety.'];
-        yield 'throw inside an expression' => [$guard($throws('Low'), '$y = $x ?? throw new Low();'), 'guard', $unknown, 'Expr_Throw'];
+        yield 'throw inside an expression' => [$guard($throws('Low', '$x <= 0'), '$y = $x > 0 ? $x : throw new Low();'), 'guard', $verified];
         yield 'throwing another value' => [$guard($throws('Low'), 'throw $x;'), 'guard', $unknown, 'Unsupported throw of Int'];
         yield 'integer message' => [$guard($throws('Low'), 'throw new Low(5);'), 'guard', $unknown, 'Expected String'];
         yield 'named exception argument' => [$guard($throws('Low'), 'throw new Low(code: 5);'), 'guard', $unknown, 'named and unpacked'];

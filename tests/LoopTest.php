@@ -408,8 +408,8 @@ final class LoopTest extends TestCase
             /** @invariant 0 <= $i && $i <= $n @variant $n - $i */
             while ($i < $n) { $i++; if ($i > 5) { break 2; } }
             return $i;
-            PHP, $unknown, 'Unsupported break 2: only 1 enclosing loop.'];
-        yield 'continue outside a loop' => ['$n >= 0', '$result === $n', 'continue; return $n;', $unknown, 'Unsupported continue 1: only 0 enclosing loops.'];
+            PHP, $unknown, 'Unsupported break 2: only 1 enclosing loops or switches.'];
+        yield 'continue outside a loop' => ['$n >= 0', '$result === $n', 'continue; return $n;', $unknown, 'Unsupported continue 1: only 0 enclosing loops or switches.'];
         yield 'break with a non-literal level' => ['$n >= 0', '$result === $n', <<<'PHP'
             $i = 0;
             /** @invariant 0 <= $i && $i <= $n @variant $n - $i */

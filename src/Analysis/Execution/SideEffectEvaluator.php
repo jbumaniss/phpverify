@@ -17,13 +17,16 @@ use PHPVerify\Analysis\Compiler\Rule\PropertyFetchRule;
 use PHPVerify\Analysis\Compiler\Rule\UpdateValueRule;
 use PHPVerify\Analysis\Data\CallInstanceData;
 use PHPVerify\Analysis\Data\CompletionData;
+use PHPVerify\Analysis\Data\DecisionData;
 use PHPVerify\Analysis\Data\EvaluationData;
 use PHPVerify\Analysis\Data\ExpressionData;
+use PHPVerify\Analysis\Data\OutcomeData;
 use PHPVerify\Analysis\Data\PropertyModelData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Data\UpdateScanData;
 use PHPVerify\Analysis\Enum\InitializationEnum;
 use PHPVerify\Analysis\Enum\ObligationEnum;
+use PHPVerify\Analysis\Enum\OutcomeEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\Completion\CompletionStack;
 use PHPVerify\Analysis\Smt\PhpArraySmt;
@@ -32,12 +35,13 @@ use PHPVerify\Analysis\Type\ArrayType;
 use PHPVerify\Analysis\Type\NullType;
 use PHPVerify\Analysis\Type\ObjectType;
 use PHPVerify\Analysis\Type\OffsetWritableInterface;
+use PHPVerify\Analysis\Type\ThrowableType;
 
 /**
- * Evaluates expressions containing assignments, compound assignments, increments and calls in PHP evaluation order.
+ * Evaluates expressions containing assignments, compound assignments, increments, calls and throws in PHP evaluation order.
  *
- * Effects are reached only through operands their rules declare as unconditionally evaluated
- * (EvaluationOrderInterface). Each update is applied as an assignment whose value the expression compiler
+ * Effects are reached only through operands their rules declare: as always evaluated (EvaluationOrderInterface) or
+ * by a decision (ConditionalEvaluationInterface), each of whose branches continues on its own path. Each update is applied as an assignment whose value the expression compiler
  * computes, so arithmetic and overflow have a single implementation, and its result is bound for
  * UpdateValueRule. Each call is applied through the call resolver: its precondition becomes an obligation,
  * and its result, bound for CallResultRule, is assumed to satisfy the callee's contract. Expressions whose
@@ -48,15 +52,17 @@ final class SideEffectEvaluator
 {
     /**
      * @param ExpressionCompiler $compiler Program compiler: scans and compiles expressions, its rules declare evaluation order and its policies bound targets.
-     * @param ExplorationBudget $budget Step budget each applied update and call spends.
-     * @param CompletionStack $completions Enclosing constructs receiving the exceptions calls throw.
+     * @param ExplorationBudget $budget Step budget each applied update, call and conditional branch spends.
+     * @param CompletionStack $completions Enclosing constructs receiving the exceptions calls and throw expressions raise.
      * @param CallResolverInterface|null $calls Contracts of callees; null makes every resolver call unsupported.
+     * @param SymbolicSizeBudget $size Budget charged for what updates and calls add to a state.
      */
     public function __construct(
         private readonly ExpressionCompiler $compiler,
         private readonly ExplorationBudget $budget,
         private readonly CompletionStack $completions,
         private readonly ?CallResolverInterface $calls = null,
+        private readonly SymbolicSizeBudget $size = new SymbolicSizeBudget(),
     ) {}
 
     /**
@@ -74,30 +80,76 @@ final class SideEffectEvaluator
     }
 
     /**
-     * Applies the expression's updates to the state and compiles its value.
+     * Applies the expression's effects to the state and compiles its value, on every path PHP may take through it.
+     *
+     * An exception thrown on the way completes its path through the completion stack and gives no evaluation.
      *
      * @param Expr $expression Expression to evaluate.
      * @param SymbolicStateData $state State before evaluation.
      * @param ProofObligationCollector $obligations Collector receiving safety and initialization obligations.
-     * @return EvaluationData|null State after the updates and the value, or null when the path reads an undefined variable.
+     * @return list<EvaluationData> State and value of each path that completes; empty when each throws or reads an undefined variable.
      * @throws UnsupportedException For an unsupported or order-dependent update, or when a limit is exceeded.
      */
-    public function evaluate(Expr $expression, SymbolicStateData $state, ProofObligationCollector $obligations): ?EvaluationData
+    public function evaluations(Expr $expression, SymbolicStateData $state, ProofObligationCollector $obligations): array
     {
         $scan = $this->compiler->scan($expression);
-        $this->assertOrderIndependent($scan);
+        OperandOrder::assertIndependent($expression, $scan);
         $this->assertPropertyWritesStandAlone($expression, $scan);
 
         $results = [];
-        if (!$this->walk($expression, $scan, $state, $results, $obligations)) {
-            return null;
+        $evaluations = [];
+        foreach ($this->walk($expression, $scan->withBranching($this->branching($expression, $scan, $state)), $state, $results, $obligations) as $evaluated) {
+            $value = UpdateValueRule::isUpdate($expression) || $this->compiler->isCall($expression)
+                ? $evaluated->variables[UpdateValueRule::resultName($expression)]
+                : $this->compileScanned($expression, $evaluated, $obligations);
+            $evaluations = $value === null ? $evaluations : [...$evaluations, new EvaluationData($evaluated->withoutVariables($results), $value)];
         }
 
-        $value = UpdateValueRule::isUpdate($expression) || $this->compiler->isCall($expression)
-            ? $state->variables[UpdateValueRule::resultName($expression)]
-            : $this->compileScanned($expression, $state, $obligations);
+        return $evaluations;
+    }
 
-        return $value === null ? null : new EvaluationData($state->withoutVariables($results), $value);
+    /**
+     * Finds the conditional expressions an unassigned variable makes necessary to follow path by path, although they
+     * have no effects: PHP reads the variable only where its operand is evaluated.
+     *
+     * @param Expr $expression Scanned expression.
+     * @param UpdateScanData $scan Its scan.
+     * @param SymbolicStateData $state State before evaluation.
+     * @return array<int, true> Object ids of these expressions and of the nodes containing them.
+     */
+    private function branching(Expr $expression, UpdateScanData $scan, SymbolicStateData $state): array
+    {
+        $unassigned = array_values(array_filter(
+            array_map(strval(...), array_keys($scan->occurrences)),
+            static fn (string $name): bool => !isset($state->variables[$name]),
+        ));
+        $ids = [];
+        if ($unassigned !== []) {
+            $this->markBranching($expression, $scan, $unassigned, $ids);
+        }
+
+        return $ids;
+    }
+
+    /**
+     * Marks a node containing or being a conditional expression with an unassigned variable in a part evaluated only on some paths.
+     *
+     * @param Node $node Node to inspect.
+     * @param UpdateScanData $scan Scan of the whole expression.
+     * @param list<string> $unassigned Names of unassigned variables.
+     * @param array<int, true> $ids Object ids marked so far.
+     */
+    private function markBranching(Node $node, UpdateScanData $scan, array $unassigned, array &$ids): void
+    {
+        $marked = count($ids);
+        foreach (ExpressionCompiler::children($node) as $child) {
+            $this->markBranching($child, $scan, $unassigned, $ids);
+        }
+
+        $conditional = $scan->decision($node)?->conditional() ?? [];
+        if (count($ids) > $marked || array_filter($conditional, static fn (Expr $part): bool => OperandOrder::mentions($part, $unassigned)) !== []) {
+            $ids[spl_object_id($node)] = true;
+        }
     }
 
     /**
@@ -143,64 +195,247 @@ final class SideEffectEvaluator
     }
 
     /**
-     * Rejects expressions whose value would depend on when PHP fetches an updated variable.
-     *
-     * An updated variable may appear only as the update's target or inside the update's own assigned expression.
-     * Updates of other targets are rejected when applied.
-     *
-     * @param UpdateScanData $scan Scanned expression.
-     * @throws UnsupportedException When the expression is order-dependent.
-     */
-    private function assertOrderIndependent(UpdateScanData $scan): void
-    {
-        foreach ($scan->updates as [, $target, $own]) {
-            if ($target !== null && $scan->occurrences[$target] !== 1 + $own) {
-                throw new UnsupportedException("Unsupported evaluation order: \${$target} is updated and used elsewhere in the same expression.");
-            }
-        }
-    }
-
-    /**
      * Applies the effects of a node in evaluation order, descending only into declared operands.
      *
      * @param Expr $node Node to evaluate.
      * @param UpdateScanData $scan Scanned expression.
-     * @param SymbolicStateData $state State, advanced past each applied update.
-     * @param list<string> $results Names of bound update results.
+     * @param SymbolicStateData $state State before the node.
+     * @param list<string> $results Names of bound results.
      * @param ProofObligationCollector $obligations Collector receiving safety and initialization obligations.
-     * @return bool False when the path reads an undefined variable.
+     * @return list<SymbolicStateData> States after the node, one per path completing normally.
      * @throws UnsupportedException When an effect lies outside the operands the node's rule declares, or a call is unsupported.
      */
-    private function walk(Expr $node, UpdateScanData $scan, SymbolicStateData &$state, array &$results, ProofObligationCollector $obligations): bool
+    private function walk(Expr $node, UpdateScanData $scan, SymbolicStateData $state, array &$results, ProofObligationCollector $obligations): array
     {
-        $updates = $scan->updatesIn($node);
-        if ($updates === 0) {
-            return true;
+        $decision = $scan->decision($node);
+
+        return match (true) {
+            !$scan->needsWalk($node), isset($state->variables[ExpressionCompiler::evaluatedName($node)]) => [$state],
+            $node instanceof Expr\Throw_ => $this->throw($node, $scan, $state, $results, $obligations),
+            UpdateValueRule::isUpdate($node) => $this->update($node, $scan, $state, $results, $obligations),
+            $decision !== null => $this->conditional($node, $decision, $scan, $state, $results, $obligations),
+            default => $this->operands($node, $scan, $state, $results, $obligations),
+        };
+    }
+
+    /**
+     * Continues every state with the next part of an evaluation.
+     *
+     * @param list<SymbolicStateData> $states States before the part.
+     * @param \Closure(SymbolicStateData): list<SymbolicStateData> $next Evaluates the part from one state.
+     * @return list<SymbolicStateData> States after it.
+     */
+    private static function forEach(array $states, \Closure $next): array
+    {
+        return array_merge(...array_map($next, $states));
+    }
+
+    /**
+     * Evaluates the operands of an update in PHP's order, then applies it.
+     *
+     * @param Expr $node Update.
+     * @param UpdateScanData $scan Scanned expression.
+     * @param SymbolicStateData $state State before the update.
+     * @param list<string> $results Names of bound results.
+     * @param ProofObligationCollector $obligations Collector receiving safety and initialization obligations.
+     * @return list<SymbolicStateData> States after the update.
+     * @throws UnsupportedException For an unsupported update.
+     */
+    private function update(Expr $node, UpdateScanData $scan, SymbolicStateData $state, array &$results, ProofObligationCollector $obligations): array
+    {
+        $assigns = $node instanceof Expr\Assign || $node instanceof Expr\AssignOp;
+        $offsets = $assigns && $scan->needsWalk($node->expr) ? self::offsetsOf($node->var) : [];
+        if (!$this->holdAll($offsets, $state, $results, $obligations)) {
+            return [];
         }
 
-        if (UpdateValueRule::isUpdate($node)) {
-            $assigns = $node instanceof Expr\Assign || $node instanceof Expr\AssignOp;
-            $offsets = $assigns && $scan->updatesIn($node->expr) > 0 ? self::offsetsOf($node->var) : [];
+        $states = $assigns ? $this->walk($node->expr, $scan, $state, $results, $obligations) : [$state];
 
-            return $this->holdAll($offsets, $state, $results, $obligations)
-                && (!$assigns || $this->walk($node->expr, $scan, $state, $results, $obligations))
-                && $this->apply($node, $state, $results, $obligations);
-        }
+        return self::forEach($states, function (SymbolicStateData $state) use ($node, &$results, $obligations): array {
+            return $this->apply($node, $state, $results, $obligations) ? [$state] : [];
+        });
+    }
 
+    /**
+     * Evaluates the operands a node always evaluates, then applies the node when it is a call.
+     *
+     * @param Expr $node Node other than an update, a throw or a conditional expression.
+     * @param UpdateScanData $scan Scanned expression.
+     * @param SymbolicStateData $state State before the node.
+     * @param list<string> $results Names of bound results.
+     * @param ProofObligationCollector $obligations Collector receiving safety and initialization obligations.
+     * @return list<SymbolicStateData> States after the node.
+     * @throws UnsupportedException When an effect lies outside the declared operands, or the call is unsupported.
+     */
+    private function operands(Expr $node, UpdateScanData $scan, SymbolicStateData $state, array &$results, ProofObligationCollector $obligations): array
+    {
         $call = $this->compiler->isCall($node);
         $operands = $this->evaluationOrder($node);
-        if (array_sum(array_map($scan->updatesIn(...), $operands)) + ($call ? 1 : 0) !== $updates) {
-            throw new UnsupportedException("Unsupported update or call in {$node->getType()}: its rule declares no unconditional evaluation of that operand.");
+        $this->assertCovered($node, $operands, $call ? 1 : 0, $scan);
+
+        $states = [$state];
+        foreach ($operands as $index => $operand) {
+            $held = array_filter(array_slice($operands, $index + 1), $scan->needsWalk(...)) !== [];
+            $states = self::forEach($states, function (SymbolicStateData $state) use ($operand, $held, $scan, &$results, $obligations): array {
+                return $held
+                    ? $this->settle($operand, $scan, $state, $results, $obligations)
+                    : $this->walk($operand, $scan, $state, $results, $obligations);
+            });
         }
 
-        foreach ($operands as $index => $operand) {
-            $later = array_sum(array_map($scan->updatesIn(...), array_slice($operands, $index + 1)));
-            if (!$this->walk($operand, $scan, $state, $results, $obligations) || ($later > 0 && !$this->hold($operand, $state, $results, $obligations))) {
-                return false;
+        return !$call ? $states : self::forEach($states, function (SymbolicStateData $state) use ($node, &$results, $obligations): array {
+            return $this->call($node, $state, $results, $obligations) ? [$state] : [];
+        });
+    }
+
+    /**
+     * Requires every effect below a node to lie in an operand that is evaluated, so that none is discarded.
+     *
+     * @param Expr $node Node.
+     * @param list<Expr> $operands Operands its rule declares.
+     * @param int $own Effects of the node itself.
+     * @param UpdateScanData $scan Scanned expression.
+     * @throws UnsupportedException When an effect lies elsewhere.
+     */
+    private function assertCovered(Expr $node, array $operands, int $own, UpdateScanData $scan): void
+    {
+        if (array_sum(array_map($scan->updatesIn(...), $operands)) + $own !== $scan->updatesIn($node)) {
+            throw new UnsupportedException("Unsupported update or call in {$node->getType()}: its rule declares no evaluation of that operand.");
+        }
+    }
+
+    /**
+     * Evaluates an operand and holds its value, which later effects and evaluations no longer change.
+     *
+     * @param Expr $operand Operand.
+     * @param UpdateScanData $scan Scanned expression.
+     * @param SymbolicStateData $state State before the operand.
+     * @param list<string> $results Names of bound results.
+     * @param ProofObligationCollector $obligations Collector receiving safety and initialization obligations.
+     * @return list<SymbolicStateData> States holding the value.
+     */
+    private function settle(Expr $operand, UpdateScanData $scan, SymbolicStateData $state, array &$results, ProofObligationCollector $obligations): array
+    {
+        return self::forEach($this->walk($operand, $scan, $state, $results, $obligations), function (SymbolicStateData $state) use ($operand, &$results, $obligations): array {
+            return $this->hold($operand, $state, $results, $obligations) ? [$state] : [];
+        });
+    }
+
+    /**
+     * Follows every branch of a conditional expression, binding its value on each path.
+     *
+     * @param Expr $node Conditional expression.
+     * @param DecisionData $decision How PHP evaluates it.
+     * @param UpdateScanData $scan Scanned expression.
+     * @param SymbolicStateData $state State before the expression.
+     * @param list<string> $results Names of bound results.
+     * @param ProofObligationCollector $obligations Collector receiving safety and initialization obligations.
+     * @return list<SymbolicStateData> States of the branches giving a value, bound under ExpressionCompiler::evaluatedName().
+     * @throws UnsupportedException When the decision omits an operand with effects, or a limit is exceeded.
+     */
+    private function conditional(Expr $node, DecisionData $decision, UpdateScanData $scan, SymbolicStateData $state, array &$results, ProofObligationCollector $obligations): array
+    {
+        $this->assertCovered($node, $decision->evaluations(), 0, $scan);
+        $name = ExpressionCompiler::evaluatedName($node);
+        $results[] = $name;
+
+        return $this->decide($decision, $name, $scan, $state, $results, $obligations);
+    }
+
+    /**
+     * Follows one step of a conditional expression: its operands, then each branch its test may choose.
+     *
+     * @param DecisionData $decision Step.
+     * @param string $name Name receiving the value of the whole expression.
+     * @param UpdateScanData $scan Scanned expression.
+     * @param SymbolicStateData $state State before the step.
+     * @param list<string> $results Names of bound results.
+     * @param ProofObligationCollector $obligations Collector receiving safety and initialization obligations.
+     * @return list<SymbolicStateData> States holding the value.
+     * @throws UnsupportedException When a limit is exceeded.
+     */
+    private function decide(DecisionData $decision, string $name, UpdateScanData $scan, SymbolicStateData $state, array &$results, ProofObligationCollector $obligations): array
+    {
+        $states = [$state];
+        foreach ($decision->evaluated as $operand) {
+            $states = self::forEach($states, function (SymbolicStateData $state) use ($operand, $scan, &$results, $obligations): array {
+                return $this->settle($operand, $scan, $state, $results, $obligations);
+            });
+        }
+
+        return self::forEach($states, function (SymbolicStateData $state) use ($decision, $name, $scan, &$results, $obligations): array {
+            $test = $this->compileScanned($decision->test, $state, $obligations);
+            if ($test === null) {
+                return [];
+            }
+
+            $tested = $state->withPath($obligations->assumeSafe($state->path, $test));
+            $after = [];
+            foreach ([[$test->truth(), $decision->whenTrue], [SmtBuilder::not($test->truth()), $decision->whenFalse]] as [$condition, $branch]) {
+                if ($condition !== SmtBuilder::false()) {
+                    $this->budget->spend();
+                    $this->size->reserve(...($after === [] ? [] : [$tested->path]));
+                    $chosen = $tested->assuming($condition);
+                    $after = [...$after, ...($branch instanceof DecisionData
+                        ? $this->decide($branch, $name, $scan, $chosen, $results, $obligations)
+                        : $this->outcome($branch, $name, $scan, $chosen, $results, $obligations))];
+                }
+            }
+
+            return $after;
+        });
+    }
+
+    /**
+     * Evaluates the outcome of a branch and binds the value it gives the conditional expression.
+     *
+     * @param OutcomeData $outcome Outcome.
+     * @param string $name Name receiving the value.
+     * @param UpdateScanData $scan Scanned expression.
+     * @param SymbolicStateData $state State on the branch.
+     * @param list<string> $results Names of bound results.
+     * @param ProofObligationCollector $obligations Collector receiving safety and initialization obligations.
+     * @return list<SymbolicStateData> States holding the value; none where the outcome throws or its type shows the branch is never taken.
+     */
+    private function outcome(OutcomeData $outcome, string $name, UpdateScanData $scan, SymbolicStateData $state, array &$results, ProofObligationCollector $obligations): array
+    {
+        $states = $outcome->kind === OutcomeEnum::Present ? [$state] : $this->walk($outcome->expression, $scan, $state, $results, $obligations);
+
+        return self::forEach($states, function (SymbolicStateData $state) use ($outcome, $name, $obligations): array {
+            $value = $this->compileScanned($outcome->expression, $state, $obligations);
+            $result = $value === null ? null : $outcome->result($value);
+
+            return $result === null ? [] : [$state->withPath($obligations->assumeSafe($state->path, $result))->withVariable($name, $result->withoutSafety())];
+        });
+    }
+
+    /**
+     * Completes each path with the exception a throw evaluates, keeping the effects of evaluating it.
+     *
+     * @param Expr\Throw_ $throw Throw expression.
+     * @param UpdateScanData $scan Scanned expression.
+     * @param SymbolicStateData $state State before the throw.
+     * @param list<string> $results Names of bound results.
+     * @param ProofObligationCollector $obligations Collector receiving safety and initialization obligations.
+     * @return list<SymbolicStateData> Always empty: a throw gives no value.
+     * @throws UnsupportedException When the thrown value is not a supported exception.
+     */
+    private function throw(Expr\Throw_ $throw, UpdateScanData $scan, SymbolicStateData $state, array &$results, ProofObligationCollector $obligations): array
+    {
+        foreach ($this->walk($throw->expr, $scan, $state, $results, $obligations) as $evaluated) {
+            $value = $this->compileScanned($throw->expr, $evaluated, $obligations);
+            if ($value !== null) {
+                $exception = $value->sort instanceof ThrowableType
+                    ? $value->sort
+                    : throw new UnsupportedException("Unsupported throw of {$value->sort->name()}: only supported exceptions can be thrown.");
+                $this->completions->complete(CompletionData::throw(
+                    $evaluated->withPath($obligations->assumeSafe($evaluated->path, $value))->withoutVariables($results),
+                    $exception,
+                ));
             }
         }
 
-        return !$call || $this->call($node, $state, $results, $obligations);
+        return [];
     }
 
     /**
@@ -300,6 +535,7 @@ final class SideEffectEvaluator
         $instance = $calls instanceof ObjectCallResolverInterface && $state->heap !== null
             ? $calls->instantiateIn($call, $arguments, $state)
             : $calls->instantiate($call, $arguments);
+        $this->size->reserve($state->path, $instance->precondition, $instance->framed, $instance->assumption);
         $obligations->add(ObligationEnum::FrameCondition, SmtBuilder::and($state->path, $instance->precondition, SmtBuilder::not($instance->framed)));
         $obligations->add(ObligationEnum::ClassInvariant, SmtBuilder::and($state->path, SmtBuilder::not($instance->invariants)));
         $path = $obligations->assumeEstablished(ObligationEnum::CalleePrecondition, $state->path, $instance->precondition);
@@ -325,6 +561,7 @@ final class SideEffectEvaluator
     {
         foreach ($instance->exceptions as $outcome) {
             $this->budget->spend();
+            $this->size->reserve($state->path, $outcome->assumption);
             $thrown = $state->withPath(SmtBuilder::and($state->path, $outcome->assumption));
             $this->completions->complete(CompletionData::throw($outcome->heap === null ? $thrown : $thrown->withHeap($outcome->heap), $outcome->exception));
         }
@@ -379,6 +616,7 @@ final class SideEffectEvaluator
         }
 
         [$previous, $value, $stored] = array_map($shared, [$previous, $value, $stored]);
+        $this->size->reserve($value->term, $stored->term);
 
         $results[] = UpdateValueRule::resultName($update);
         $state = $state
@@ -429,6 +667,7 @@ final class SideEffectEvaluator
 
         $writable = $property->readonly ? SmtBuilder::not($heap->isInitialized($property, $reference->term)) : SmtBuilder::true();
         $write = $stored->withSafety(SmtBuilder::and($reference->safe, $writable));
+        $this->size->reserve($heap->values($property), $heap->initialization($property), $reference->term, $stored->term);
         $results[] = UpdateValueRule::resultName($update);
         $state = $state
             ->withPath($obligations->assumeSafe($state->path, $write))
