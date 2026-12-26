@@ -40,7 +40,7 @@ use PHPVerify\Verification\Data\ExceptionalOutcomeData;
 use PHPVerify\VerificationStatus;
 
 /**
- * Abstracts each call of one function body by the contract of a callee verified in the same source.
+ * Abstracts each call of one function body by the contract of a callee verified in the same run.
  *
  * The callee's preconditions, instantiated with the arguments, must be established by the caller. The
  * result is a fresh solver constant within the callee's return type, assumed to satisfy its postconditions.
@@ -541,7 +541,7 @@ final class ContractCallResolver implements ObjectCallResolverInterface
     private function callee(Expr $call): Stmt\Function_|Stmt\ClassMethod
     {
         $callee = $this->scope->declarations()->resolve($call, $this->caller)
-            ?? throw new UnsupportedException('Unsupported call to ' . self::writtenName($call) . '(): the callee is not a function or static method certainly declared in the verified source.');
+            ?? throw new UnsupportedException('Unsupported call to ' . self::writtenName($call) . '(): the callee is not a function or static method certainly declared in the verified source.' . self::importHint($call));
         return $this->verified($callee, $callee->name->toString());
     }
 
@@ -576,6 +576,19 @@ final class ContractCallResolver implements ObjectCallResolverInterface
         $this->scope->depend($this->caller, $callee);
 
         return $callee;
+    }
+
+    /**
+     * Suggests how to make an unqualified call certain, which may fall back to a global function.
+     *
+     * @param Expr $call Function or static method call.
+     * @return string Hint preceded by a space, or an empty string.
+     */
+    private static function importHint(Expr $call): string
+    {
+        return $call instanceof Expr\FuncCall && $call->name instanceof Node\Name && $call->name->isUnqualified() && !$call->name->isFullyQualified()
+            ? ' Import it with use function or write its fully qualified name if another file declares it.'
+            : '';
     }
 
     /**

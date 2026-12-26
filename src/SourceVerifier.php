@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PHPVerify;
 
+use PhpParser\Error;
 use PhpParser\Node;
 use PhpParser\Node\Stmt;
 use PhpParser\NodeFinder;
@@ -11,11 +12,14 @@ use PhpParser\NodeTraverser;
 use PhpParser\NodeVisitor\NameResolver;
 use PhpParser\Parser;
 use PhpParser\ParserFactory;
+use PHPVerify\Project\Data\FileResultData;
+use PHPVerify\Project\Data\SourceFileData;
+use PHPVerify\Project\DeclarationIndex;
 use PHPVerify\Solver\Solver;
 use PHPVerify\Verification\VerificationScope;
 
 /**
- * Verifies every annotated function and static method in a PHP source string.
+ * Verifies every annotated function and method of one PHP source string, or of several files using each other.
  */
 readonly class SourceVerifier
 {
@@ -42,16 +46,81 @@ readonly class SourceVerifier
     public function verify(string $source): array
     {
         $nodes = $this->parse($source);
+
+        return $this->resultsOf($nodes, $this->verifyNodes($nodes));
+    }
+
+    /**
+     * Verifies all annotated declarations of several files, whose contracts may be used across files.
+     *
+     * Each file is parsed on its own. A file that cannot be parsed contributes no declarations, so whatever
+     * depends on it is unknown; the other files are still verified.
+     *
+     * @param iterable<SourceFileData> $files Files of the project.
+     * @return list<FileResultData> Results per file, in the given order.
+     */
+    public function verifyProject(iterable $files): array
+    {
+        $parsed = [];
+        $outcomes = [];
+        foreach ($files as $file) {
+            try {
+                $parsed[] = $this->parse($file->source);
+                $outcomes[] = [$file->path, array_key_last($parsed), null];
+            } catch (Error $error) {
+                $outcomes[] = [$file->path, null, $error->getMessage()];
+            }
+        }
+        $scope = $this->verifyNodes((new DeclarationIndex($parsed))->nodes());
+
+        return array_map(
+            fn (array $outcome): FileResultData => new FileResultData($outcome[0], $outcome[1] === null ? [] : $this->resultsOf($parsed[$outcome[1]], $scope), $outcome[2]),
+            $outcomes,
+        );
+    }
+
+    /**
+     * Verifies the annotated declarations among nodes that may use each other's contracts.
+     *
+     * @param list<Node> $nodes Name-resolved top-level nodes.
+     * @return VerificationScope Scope holding the settled results.
+     */
+    private function verifyNodes(array $nodes): VerificationScope
+    {
         $scope = $this->functions->scope($nodes);
-        $annotated = array_values(array_filter($this->declarations($nodes), $this->functions->hasContract(...)));
-        foreach ($this->calleesFirst($annotated, $scope) as $function) {
-            $scope->record($function, $this->functions->verify($function, $scope));
+        $annotated = $this->annotated($nodes);
+        $pending = $this->calleesFirst($annotated, $scope);
+        while ($pending !== []) {
+            foreach ($pending as $function) {
+                $scope->record($function, $scope->verifying($function, fn (): VerificationResult => $this->functions->verify($function, $scope)));
+            }
+            $pending = $scope->unblocked();
         }
         $this->functions->settle($scope, $annotated);
 
+        return $scope;
+    }
+
+    /**
+     * Lists the results of the annotated declarations among nodes, naming the class of each method.
+     *
+     * @param list<Node> $nodes Name-resolved top-level nodes.
+     * @param VerificationScope $scope Scope holding the results.
+     * @return list<VerificationResult> Results in source order.
+     */
+    private function resultsOf(array $nodes, VerificationScope $scope): array
+    {
+        $classes = [];
+        foreach ((new NodeFinder())->findInstanceOf($nodes, Stmt\ClassLike::class) as $class) {
+            foreach ($class->getMethods() as $method) {
+                $classes[spl_object_id($method)] = $class->namespacedName?->toString();
+            }
+        }
+
         return array_map(
-            static fn (Stmt\Function_|Stmt\ClassMethod $function): VerificationResult => $scope->result($function) ?? throw new \LogicException('Declaration was not verified.'),
-            $annotated,
+            static fn (Stmt\Function_|Stmt\ClassMethod $function): VerificationResult => ($scope->result($function) ?? throw new \LogicException('Declaration was not verified.'))
+                ->inClass($classes[spl_object_id($function)] ?? null),
+            $this->annotated($nodes),
         );
     }
 
@@ -68,8 +137,9 @@ readonly class SourceVerifier
     /**
      * Orders annotated declarations so that every annotated callee, and every constructor a declaration relies on, precedes its callers.
      *
-     * Declarations on a call cycle keep an order in which some callee is still unverified when its caller
-     * is verified, so recursive calls give unknown.
+     * The callees of a method call are approximated by name, so an order may place a caller too early; it is then
+     * verified again once its callee is. On a real call cycle no callee is ever verified first, so recursive
+     * calls give unknown.
      *
      * @param list<Stmt\Function_|Stmt\ClassMethod> $annotated Annotated declarations in source order.
      * @param VerificationScope $scope Scope resolving calls.
@@ -111,16 +181,18 @@ readonly class SourceVerifier
     }
 
     /**
-     * Lists the functions and methods of the source.
+     * Lists the functions and methods declaring contracts.
      *
      * @param list<Node> $nodes Name-resolved top-level nodes.
-     * @return list<Stmt\Function_|Stmt\ClassMethod> Declarations in source order.
+     * @return list<Stmt\Function_|Stmt\ClassMethod> Distinct declarations in source order.
      */
-    private function declarations(array $nodes): array
+    private function annotated(array $nodes): array
     {
-        return (new NodeFinder())->find(
+        $declarations = (new NodeFinder())->find(
             $nodes,
-            static fn (Node $node): bool => $node instanceof Stmt\Function_ || $node instanceof Stmt\ClassMethod,
+            fn (Node $node): bool => ($node instanceof Stmt\Function_ || $node instanceof Stmt\ClassMethod) && $this->functions->hasContract($node),
         );
+
+        return array_values(array_column(array_map(static fn (Node $node): array => [spl_object_id($node), $node], $declarations), 1, 0));
     }
 }

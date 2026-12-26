@@ -104,9 +104,9 @@ readonly class FunctionVerifier
     }
 
     /**
-     * Creates the scope in which the declarations of one source may call each other.
+     * Creates the scope in which declarations analysed together may call each other.
      *
-     * @param list<Node> $nodes Name-resolved top-level nodes of the source.
+     * @param list<Node> $nodes Name-resolved top-level nodes of the analysed source, of one file or several.
      * @return VerificationScope Scope without results, resolving calls with the engine's function call policy.
      */
     public function scope(array $nodes): VerificationScope
@@ -115,9 +115,9 @@ readonly class FunctionVerifier
     }
 
     /**
-     * Creates the registry of the classes one source declares; override to admit or reject class features.
+     * Creates the registry of the classes declared in the analysed source; override to admit or reject class features.
      *
-     * @param list<Node> $nodes Name-resolved top-level nodes of the source.
+     * @param list<Node> $nodes Name-resolved top-level nodes of the analysed source, of one file or several.
      * @return ClassRegistry Registry mapping property types with the signature reader's type mapper.
      */
     protected function classes(array $nodes): ClassRegistry
@@ -567,8 +567,9 @@ readonly class FunctionVerifier
         $base = $scope?->classes()->hasClasses() === true ? $this->signatures->naming()->heapPrefix() : null;
         $class = $function instanceof Stmt\ClassMethod ? $scope?->declarations()->classOf($function) : null;
         $trust = $scope === null ? null : $this->classTrust($scope);
+        $classes = $base === null ? [] : $scope->classes()->modelsUsedBy($function, [...$scope->declarations()->callees($function), ...$scope->classes()->methodsCalledBy($function)]);
         foreach ($this->heapScopes() as $heaps) {
-            $heaps->begin($base, $class, $trust, $scope?->classes()->supportedModels() ?? []);
+            $heaps->begin($base, $class, $trust, $classes);
         }
 
         return $this->engine->heaps()->entry();

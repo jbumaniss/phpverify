@@ -10,6 +10,7 @@ use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\FrameData;
 use PHPVerify\Analysis\Data\HeapData;
 use PHPVerify\Analysis\Data\PropertyModelData;
+use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\NullableType;
@@ -56,6 +57,8 @@ final class HeapScope
     /** @var list<ClassModelData> */
     private array $classes = [];
 
+    private bool $loopAbstracted = false;
+
     /**
      * @param LoopHeapEffects $loopEffects Decides which loops may change object state.
      */
@@ -67,11 +70,12 @@ final class HeapScope
      * @param string|null $base Name prefix of the heap's solver constants; null models no object state.
      * @param string|null $classKey Lower-case fully qualified name of the class whose code is analysed, deciding which properties it may access; null outside classes.
      * @param ClassTrustInterface|null $trust Classes whose objects are well-formed; null trusts none.
-     * @param list<ClassModelData> $classes Every class whose objects the analysed code may change, for abstracting loops.
+     * @param list<ClassModelData> $classes Every class whose objects the analysis may read, for abstracting loops.
      */
     public function begin(?string $base, ?string $classKey = null, ?ClassTrustInterface $trust = null, array $classes = []): void
     {
         $this->classes = $classes;
+        $this->loopAbstracted = false;
         $this->heap = null;
         $this->path = SmtBuilder::true();
         $this->base = $base;
@@ -240,8 +244,10 @@ final class HeapScope
             $head = $head->withNext($this->fresh('loop.next', 'Int'));
             $facts[] = SmtBuilder::apply('>=', $head->next, $atEntry->next);
         }
-        foreach ($this->classes as $class) {
-            $this->touch($class);
+        $classes = array_column([...$this->classes, ...$this->touched()], null, 'key');
+        array_map($this->touch(...), $classes);
+        $this->loopAbstracted = true;
+        foreach ($classes as $class) {
             foreach ($class->properties as $property) {
                 $values = $this->fresh('loop.' . $property->slot(), '(Array Int ' . $property->type->smtSort() . ')');
                 $flags = $this->fresh('loop.i.' . $property->slot(), '(Array Int Bool)');
@@ -308,9 +314,14 @@ final class HeapScope
      * Records that the analysis reasons about objects of a class, so that its slots are declared.
      *
      * @param ClassModelData $class Class of the objects.
+     * @throws UnsupportedException When a loop was abstracted without this class, whose objects it may have changed.
      */
     public function touch(ClassModelData $class): void
     {
+        if ($this->loopAbstracted && !isset($this->touched[$class->key])) {
+            throw new UnsupportedException("Unsupported use of {$class->name} after a loop: the loop may have changed its objects.");
+        }
+
         $this->touched[$class->key] = $class;
     }
 
