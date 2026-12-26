@@ -7,6 +7,7 @@ namespace PHPVerify\Contract\Data;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\TypeInterface;
+use PHPVerify\Analysis\Type\VoidType;
 
 /**
  * Symbolic model of a function signature.
@@ -29,6 +30,19 @@ final readonly class SignatureData
         public array $declarations = [],
         public ?DeclaredTypeData $returnDeclaration = null,
     ) {}
+
+    /**
+     * Returns the variables a postcondition may read: those given and the result, unless the function returns none.
+     *
+     * @param array<string, ExpressionData> $variables Parameters, and `this` where visible.
+     * @param string $name Name of the result variable.
+     * @param ExpressionData $result Returned value.
+     * @return array<string, ExpressionData> Scope of the postconditions.
+     */
+    public function withResult(array $variables, string $name, ExpressionData $result): array
+    {
+        return $this->returnSort instanceof VoidType ? $variables : [...$variables, $name => $result];
+    }
 
     /**
      * Builds the condition the return declaration's refinements, such as `@return list<int>`, impose on a result.

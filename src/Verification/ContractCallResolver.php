@@ -9,6 +9,7 @@ use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
 use PHPVerify\Analysis\Call\ObjectCallResolverInterface;
 use PHPVerify\Analysis\Compiler\Rule\PropertyFetchRule;
+use PHPVerify\Analysis\Data\CallExceptionData;
 use PHPVerify\Analysis\Data\CallInstanceData;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\FrameData;
@@ -16,18 +17,25 @@ use PHPVerify\Analysis\Data\FrameEntryData;
 use PHPVerify\Analysis\Data\HeapData;
 use PHPVerify\Analysis\Data\PropertyModelData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
+use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Heap\FrameResolver;
 use PHPVerify\Analysis\Heap\HeapScope;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\ArrayType;
+use PHPVerify\Analysis\Type\ByteStringType;
+use PHPVerify\Analysis\Type\NullType;
 use PHPVerify\Analysis\Type\NullableType;
 use PHPVerify\Analysis\Type\ObjectType;
+use PHPVerify\Analysis\Type\ThrowableType;
 use PHPVerify\Analysis\Type\TypeInterface;
+use PHPVerify\Analysis\Type\VoidType;
 use PHPVerify\Contract\ContractReader;
 use PHPVerify\Contract\Data\SignatureData;
+use PHPVerify\Contract\Data\ThrowsClauseData;
 use PHPVerify\Contract\SignatureReader;
+use PHPVerify\Verification\Data\ExceptionalOutcomeData;
 use PHPVerify\VerificationStatus;
 
 /**
@@ -45,6 +53,8 @@ final class ContractCallResolver implements ObjectCallResolverInterface
 {
     /** @var array<string, string> */
     private array $symbols = [];
+
+    private bool $abstracted = false;
 
     /**
      * @param VerificationScope $scope Declarations and results of the source.
@@ -87,7 +97,8 @@ final class ContractCallResolver implements ObjectCallResolverInterface
     /** @inheritDoc */
     public function instantiateIn(Expr $call, array $arguments, SymbolicStateData $state): CallInstanceData
     {
-        return $call instanceof Expr\New_ ? $this->construct($call, $arguments, $state) : $this->invoke($call, $arguments, $state);
+        return $this->exception($call, $arguments)
+            ?? ($call instanceof Expr\New_ ? $this->construct($call, $arguments, $state) : $this->invoke($call, $arguments, $state));
     }
 
     /**
@@ -112,8 +123,8 @@ final class ContractCallResolver implements ObjectCallResolverInterface
         $requires = $this->heaps->within($before, fn (): ExpressionData => ($this->clauses)($contracts->requires, $bound), $state->path);
         $frame = $this->frames->resolve($contracts->modifies, $bound, $before->next);
         [$after, $changed] = $this->observable($frame, $signature) ? $this->effects($frame, $before) : [$before, SmtBuilder::true()];
-        $result = new ExpressionData($signature->returnSort, $this->fresh($signature->returnSort->smtSort()));
-        $ensures = $this->heaps->within($after, fn (): ExpressionData => ($this->clauses)($contracts->ensures, [...$bound, $this->signatures->naming()->resultVariable() => $result]), $state->path);
+        $result = $this->result($signature);
+        $ensures = $this->heaps->within($after, fn (): ExpressionData => ($this->clauses)($contracts->ensures, $signature->withResult($bound, $this->signatures->naming()->resultVariable(), $result)), $state->path);
         $present = $receiver === null || !$receiver->sort instanceof NullableType ? SmtBuilder::true() : SmtBuilder::not($receiver->sort->nullness($receiver->term));
         $passed = array_values($bound);
 
@@ -121,10 +132,49 @@ final class ContractCallResolver implements ObjectCallResolverInterface
             SmtBuilder::and($present, $signature->refinement($scope), $requires->safe, $requires->term),
             $result,
             SmtBuilder::and($changed, $this->heaps->valueFacts($result, $after, $this->integers), $signature->returnRefinement($result->term), $ensures->safe, $ensures->term, $this->invariantsOf([...$passed, $result], $after, $state->path)),
+            $this->exceptions($contracts->throws, $bound, $frame, $before, $state),
             $after->withEntry($state->heap),
             SmtBuilder::and(...array_map(fn (FrameEntryData $entry): string => $this->permits($entry), $frame->entries)),
             $this->invariantsOf($passed, $before, $state->path),
         );
+    }
+
+    /**
+     * Lists the ways a call on object state may throw: each may have changed the declared targets, and the objects
+     * the call received satisfy their class invariants. An object whose constructor throws is not among them.
+     *
+     * @param list<ThrowsClauseData> $throws Throws declarations of the callee.
+     * @param array<string, ExpressionData> $scope Callee parameters, and `this` for instance methods.
+     * @param FrameData $frame Callee frame resolved at the call.
+     * @param HeapData $before Heap at the call, as the callee's entry state.
+     * @param SymbolicStateData $state Caller state before the call.
+     * @return list<CallExceptionData> Outcomes covering every permitted exception.
+     * @throws UnsupportedException When a condition is unsupported.
+     */
+    private function exceptions(array $throws, array $scope, FrameData $frame, HeapData $before, SymbolicStateData $state): array
+    {
+        return array_map(function (ExceptionalOutcomeData $outcome) use ($scope, $frame, $before, $state): CallExceptionData {
+            [$after, $changed] = $frame->entries === [] ? [$before, SmtBuilder::true()] : $this->effects($frame, $before);
+            $ensures = $this->heaps->within($after, fn (): ExpressionData => ($this->clauses)($outcome->ensures, $scope), $state->path);
+
+            return new CallExceptionData(
+                $outcome->exception,
+                SmtBuilder::and($changed, $ensures->safe, $ensures->term, $this->invariantsOf(array_values($scope), $after, $state->path)),
+                $after->withEntry($state->heap ?? throw new \LogicException('No heap.')),
+            );
+        }, $this->outcomes($throws));
+    }
+
+    /**
+     * Lists the exceptions a callee's Throws declarations permit.
+     *
+     * @param list<ThrowsClauseData> $throws Throws declarations of the callee.
+     * @return list<ExceptionalOutcomeData> Exceptions with the conditions they imply.
+     * @throws UnsupportedException When a declared class is not a supported exception.
+     */
+    private function outcomes(array $throws): array
+    {
+        return $throws === [] ? [] : (new ExceptionalContract($throws, $this->scope->classes()->throwables(), $this->clauses, $this->heaps))->outcomes();
     }
 
     /**
@@ -202,6 +252,10 @@ final class ContractCallResolver implements ObjectCallResolverInterface
     /** @inheritDoc */
     public function instantiate(Expr $call, array $arguments): CallInstanceData
     {
+        $exception = $this->exception($call, $arguments);
+        if ($exception !== null) {
+            return $exception;
+        }
         if ($call instanceof Expr\New_) {
             throw new UnsupportedException('Unsupported object creation: object state is not available.');
         }
@@ -212,16 +266,19 @@ final class ContractCallResolver implements ObjectCallResolverInterface
         $name = $this->scope->result($callee)?->name ?? $callee->name->toString();
         $this->assertNoObjects($signature, $name);
         $scope = $this->parameters($signature, $arguments, $name);
-        $symbol = $this->signatures->naming()->callResultSymbol(count($this->symbols) + 1);
-        $this->symbols[$symbol] = $signature->returnSort->smtSort();
-        $result = new ExpressionData($signature->returnSort, $symbol);
+        $result = $this->result($signature);
         $requires = ($this->clauses)($contracts->requires, $scope);
-        $ensures = ($this->clauses)($contracts->ensures, [...$scope, $this->signatures->naming()->resultVariable() => $result]);
+        $ensures = ($this->clauses)($contracts->ensures, $signature->withResult($scope, $this->signatures->naming()->resultVariable(), $result));
 
         return new CallInstanceData(
             SmtBuilder::and($signature->refinement($scope), $requires->safe, $requires->term),
             $result,
-            SmtBuilder::and($signature->returnSort->domain($symbol, $this->integers), $signature->returnRefinement($symbol), $ensures->safe, $ensures->term),
+            SmtBuilder::and($signature->returnSort->domain($result->term, $this->integers), $signature->returnRefinement($result->term), $ensures->safe, $ensures->term),
+            array_map(function (ExceptionalOutcomeData $outcome) use ($scope): CallExceptionData {
+                $condition = ($this->clauses)($outcome->ensures, $scope);
+
+                return new CallExceptionData($outcome->exception, SmtBuilder::and($condition->safe, $condition->term));
+            }, $this->outcomes($contracts->throws)),
         );
     }
 
@@ -251,6 +308,34 @@ final class ContractCallResolver implements ObjectCallResolverInterface
     }
 
     /**
+     * Creates an exception, whose standard constructor only stores its message, code and previous exception, which
+     * are not modelled.
+     *
+     * @param Expr $call Call node.
+     * @param list<ExpressionData> $arguments Evaluated arguments.
+     * @return CallInstanceData|null Exact creation without effects on object state; null for other calls.
+     * @throws UnsupportedException For unsupported exception classes or arguments PHP rejects or converts.
+     */
+    private function exception(Expr $call, array $arguments): ?CallInstanceData
+    {
+        $throwables = $this->scope->classes()->throwables();
+        $name = $call instanceof Expr\New_ && $call->class instanceof Node\Name && $throwables->describes($call->class) ? $call->class : null;
+        if ($name === null) {
+            return null;
+        }
+
+        $class = $throwables->creatable($name);
+        [$message, $code, $previous] = [...$arguments, null, null, null];
+        $message?->requireSort(new ByteStringType());
+        $code?->requireSort(SortEnum::Int);
+        if (count($arguments) > 3 || !($previous === null || $previous->sort instanceof NullType || $previous->sort instanceof ThrowableType)) {
+            throw new UnsupportedException("Unsupported arguments of {$name->toString()}: only a message, a code and a previous exception are supported.");
+        }
+
+        return new CallInstanceData(SmtBuilder::true(), ThrowableType::exactly($class, $throwables)->value(), SmtBuilder::true(), []);
+    }
+
+    /**
      * Creates an object of a class without a constructor: its properties start from their defaults, the others uninitialized.
      *
      * @param ObjectType $type Type of the object.
@@ -272,7 +357,7 @@ final class ContractCallResolver implements ObjectCallResolverInterface
                 : $after->withStored($property, $reference, $this->defaultValue($property));
         }
 
-        return new CallInstanceData(SmtBuilder::true(), new ExpressionData($type, $reference), $allocated, $after);
+        return new CallInstanceData(SmtBuilder::true(), new ExpressionData($type, $reference), $allocated, [], $after);
     }
 
     /**
@@ -312,6 +397,7 @@ final class ContractCallResolver implements ObjectCallResolverInterface
             SmtBuilder::and($signature->refinement($scope), $requires->safe, $requires->term),
             $object,
             SmtBuilder::and(...[...$facts, $ensures->safe, $ensures->term, $this->invariantsOf([...array_values($scope), $object], $after, $state->path)]),
+            $this->exceptions($contracts->throws, $scope, $frame, $before, $state),
             $after->withEntry($heap),
             SmtBuilder::and(...array_map(fn (FrameEntryData $entry): string => $this->permits($entry), $frame->entries)),
             $this->invariantsOf(array_values($scope), $before, $state->path),
@@ -330,6 +416,29 @@ final class ContractCallResolver implements ObjectCallResolverInterface
         $value = ($this->constant)($property->default ?? throw new \LogicException('No default.'))->convertTo($property->type);
 
         return $value->isSafe() ? $value->term : throw new UnsupportedException("Unsupported default of {$property->slot()}.");
+    }
+
+    /**
+     * Introduces the result of a call, which its contract abstracts even when it has no value.
+     *
+     * @param SignatureData $signature Callee signature.
+     * @return ExpressionData Fresh constant of the return type, or the void value.
+     */
+    private function result(SignatureData $signature): ExpressionData
+    {
+        $this->abstracted = true;
+
+        return $signature->returnSort instanceof VoidType ? VoidType::value() : new ExpressionData($signature->returnSort, $this->fresh($signature->returnSort->smtSort()));
+    }
+
+    /**
+     * Tells whether some call was replaced by its callee's contract, so that a violation is only a candidate.
+     *
+     * @return bool True once a call was abstracted.
+     */
+    public function hasAbstracted(): bool
+    {
+        return $this->abstracted || $this->symbols !== [];
     }
 
     /**

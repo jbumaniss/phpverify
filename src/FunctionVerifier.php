@@ -16,6 +16,7 @@ use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\HeapData;
 use PHPVerify\Analysis\Data\PropertyModelData;
 use PHPVerify\Analysis\Data\ReturnPointData;
+use PHPVerify\Analysis\Data\ThrowPointData;
 use PHPVerify\Analysis\Enum\ObligationEnum;
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
@@ -33,6 +34,7 @@ use PHPVerify\Contract\Data\ContractsData;
 use PHPVerify\Contract\Data\SignatureData;
 use PHPVerify\Contract\PhpDoc\PhpDocVariableTypes;
 use PHPVerify\Contract\SignatureReader;
+use PHPVerify\Contract\ThrowableRegistry;
 use PHPVerify\Solver\Solver;
 use PHPVerify\Solver\SolverResult;
 use PHPVerify\Solver\SolverStatus;
@@ -42,6 +44,7 @@ use PHPVerify\Verification\ContractLoopResolver;
 use PHPVerify\Verification\Data\ConstructionData;
 use PHPVerify\Verification\Data\ObligationViolationData;
 use PHPVerify\Verification\DeclarationRegistry;
+use PHPVerify\Verification\ExceptionalContract;
 use PHPVerify\Verification\InvariantChecker;
 use PHPVerify\Verification\ObligationChecker;
 use PHPVerify\Verification\ScopeClassTrust;
@@ -167,11 +170,14 @@ readonly class FunctionVerifier
         $calls = $scope === null ? null : $this->callResolver($scope, $function, $signatures);
         $loops = $this->loopResolver();
         $variables = $construction === null ? $signature->parameters : [...$signature->parameters, 'this' => $construction->object];
-        $execution = $this->engine->analyse($this->body($function), $variables, $signature->returnSort, $calls, $loops, $construction?->heap ?? $entry);
+        $execution = $this->engine->analyse($this->body($function), $variables, $signature->returnSort, $calls, $loops, $construction?->heap ?? $entry, $this->throwables($scope));
         $ensured = $this->ensured($signature, $contracts, $execution, $construction?->object);
         $this->recordContractDefinedness($execution, $ensured);
+        $exceptional = $this->exceptionalContract($contracts, $scope);
+        $thrown = $this->thrown($signature, $exceptional, $execution);
+        $this->recordExceptions($execution, $exceptional, $thrown);
         $this->recordInvariants($execution, $signature, $construction?->object);
-        $this->recordCompatibility($compatibility, $execution, $abstracts, $signature, $entry);
+        $this->recordCompatibility($compatibility, $execution, $abstracts, $signature, $entry, $scope);
         if ($construction !== null) {
             $this->recordConstruction($execution, $construction);
             $precondition = SmtBuilder::and($precondition, $construction->fact);
@@ -185,10 +191,10 @@ readonly class FunctionVerifier
             return $this->violationResult($function, $violation);
         }
 
-        $postconditions = $this->postconditionViolations($execution, $ensured);
+        $postconditions = SmtBuilder::or($this->violations($execution->returns, $ensured), $this->violations($execution->throws, $thrown));
 
         $abstractions = array_keys(array_filter([
-            'the callee contracts' => $callResults !== [],
+            'the callee contracts' => $calls?->hasAbstracted() === true,
             'the loop invariants' => $loops->hasAbstracted(),
             'the state of supplied objects' => $this->readsSuppliedObjects($signature),
         ]));
@@ -323,7 +329,8 @@ readonly class FunctionVerifier
 
     /**
      * Records at each return that the receiver, the object a constructor creates and the returned object satisfy their
-     * class invariants.
+     * class invariants, and at each exception leaving the function that the receiver does. An object whose constructor
+     * throws is never seen by other code.
      *
      * Other objects the function received satisfied them on entry, and only a method running on an object writes the
      * properties its invariants read, so they keep them; calls preserve them by their own obligations.
@@ -343,6 +350,67 @@ readonly class FunctionVerifier
             }
             $holds = SmtBuilder::and(...array_map(static fn (ExpressionData $value): string => $checker->holds($value, $return->heap, $return->path), $values));
             $execution->obligations->add(ObligationEnum::ClassInvariant, SmtBuilder::and($return->path, SmtBuilder::not($holds)));
+        }
+
+        $receiver = $signature->parameters['this'] ?? null;
+        foreach ($receiver === null ? [] : $execution->throws as $throw) {
+            $holds = $throw->heap === null ? SmtBuilder::true() : $checker->holds($receiver, $throw->heap, $throw->path);
+            $execution->obligations->add(ObligationEnum::ClassInvariant, SmtBuilder::and($throw->path, SmtBuilder::not($holds)));
+        }
+    }
+
+    /**
+     * Creates the meaning of a function's Throws declarations.
+     *
+     * @param ContractsData $contracts Function contracts.
+     * @param VerificationScope|null $scope Source declarations, or null, where only PHP's exceptions are known.
+     * @return ExceptionalContract Permitted exceptions and their conditions.
+     * @throws UnsupportedException When a declared class is not a supported exception.
+     */
+    private function exceptionalContract(ContractsData $contracts, ?VerificationScope $scope): ExceptionalContract
+    {
+        return new ExceptionalContract($contracts->throws, $this->throwables($scope), $this->clauses(...), $this->contractCompiler->heaps());
+    }
+
+    /**
+     * Returns the exception classes a function may name.
+     *
+     * @param VerificationScope|null $scope Source declarations, or null, where only PHP's exceptions are known.
+     * @return ThrowableRegistry Exception classes.
+     */
+    private function throwables(?VerificationScope $scope): ThrowableRegistry
+    {
+        return ($scope?->classes() ?? $this->classes([]))->throwables();
+    }
+
+    /**
+     * Compiles the conditions the Throws declarations impose where each exception leaves the function; parameters
+     * keep their original values and no result exists. A constructor's object is not visible.
+     *
+     * @param SignatureData $signature Symbolic signature.
+     * @param ExceptionalContract $exceptional Permitted exceptions.
+     * @param ExecutionResultData $execution Explored body.
+     * @return list<ExpressionData> Conditions per exception, in the order of $execution->throws.
+     */
+    private function thrown(SignatureData $signature, ExceptionalContract $exceptional, ExecutionResultData $execution): array
+    {
+        return array_map(static fn (ThrowPointData $throw): ExpressionData => $exceptional->ensured($throw, $signature->parameters), $execution->throws);
+    }
+
+    /**
+     * Records each path on which an exception no declaration permits leaves the function, or a condition may be undefined.
+     *
+     * @param ExecutionResultData $execution Explored body whose obligations receive the conditions.
+     * @param ExceptionalContract $exceptional Permitted exceptions.
+     * @param list<ExpressionData> $thrown Conditions per exception.
+     */
+    private function recordExceptions(ExecutionResultData $execution, ExceptionalContract $exceptional, array $thrown): void
+    {
+        foreach ($execution->throws as $index => $throw) {
+            if (!$exceptional->permits($throw->exception)) {
+                $execution->obligations->add(ObligationEnum::ExceptionCoverage, $throw->path);
+            }
+            $execution->obligations->requireSafe(ObligationEnum::ContractDefinedness, $throw->path, $thrown[$index]);
         }
     }
 
@@ -686,17 +754,23 @@ readonly class FunctionVerifier
     }
 
     /**
-     * Records at each return that the implementation ensures what the interface contracts promise.
+     * Records that the implementation ensures what the interface contracts promise at each return, and throws only
+     * what they permit.
      *
      * @param ContractCompatibility $compatibility Compatibility checker.
      * @param ExecutionResultData $execution Explored body whose obligations receive the conditions.
      * @param list<Stmt\ClassMethod> $abstracts Implemented interface methods with contracts.
      * @param SignatureData $signature Implementation signature, including `this`.
      * @param HeapData|null $entry Entry heap.
+     * @param VerificationScope|null $scope Source declarations, or null.
      */
-    private function recordCompatibility(ContractCompatibility $compatibility, ExecutionResultData $execution, array $abstracts, SignatureData $signature, ?HeapData $entry): void
+    private function recordCompatibility(ContractCompatibility $compatibility, ExecutionResultData $execution, array $abstracts, SignatureData $signature, ?HeapData $entry, ?VerificationScope $scope): void
     {
         foreach ($abstracts as $abstract) {
+            $permitted = $this->exceptionalContract($this->contracts->read($abstract), $scope);
+            foreach ($execution->throws as $throw) {
+                $execution->obligations->add(ObligationEnum::ContractCompatibility, $compatibility->throwViolation($abstract, $signature, $throw, $permitted, $entry ?? throw new \LogicException('No heap.')));
+            }
             foreach ($execution->returns as $return) {
                 $execution->obligations->add(ObligationEnum::ContractCompatibility, $compatibility->returnViolation($abstract, $signature, $return, $entry ?? throw new \LogicException('No heap.')));
             }
@@ -742,7 +816,7 @@ readonly class FunctionVerifier
     private function ensured(SignatureData $signature, ContractsData $contracts, ExecutionResultData $execution, ?ExpressionData $object = null): array
     {
         return array_map(function (ReturnPointData $return) use ($signature, $contracts, $object): ExpressionData {
-            $scope = [...$signature->parameters, $this->signatures->naming()->resultVariable() => $return->value];
+            $scope = $signature->withResult($signature->parameters, $this->signatures->naming()->resultVariable(), $return->value);
             $scope = $object === null ? $scope : [...$scope, 'this' => $object];
             $ensures = $this->contractCompiler->heaps()->within($return->heap, fn (): ExpressionData => $this->clauses($contracts->ensures, $scope), $return->path);
 
@@ -764,17 +838,17 @@ readonly class FunctionVerifier
     }
 
     /**
-     * Builds the condition that some return violates its postconditions.
+     * Builds the condition that some exit of the function violates the conditions imposed there.
      *
-     * @param ExecutionResultData $execution Explored body.
-     * @param list<ExpressionData> $ensured Postcondition conjunction per return.
-     * @return string SMT disjunction of violating return paths.
+     * @param list<ReturnPointData>|list<ThrowPointData> $exits Returns, or exceptions leaving the function.
+     * @param list<ExpressionData> $ensured Conditions per exit.
+     * @return string SMT disjunction of violating paths.
      */
-    private function postconditionViolations(ExecutionResultData $execution, array $ensured): string
+    private function violations(array $exits, array $ensured): string
     {
         $violations = array_map(
-            fn (ReturnPointData $return, ExpressionData $postcondition): string => SmtBuilder::and($return->path, SmtBuilder::not($postcondition->term)),
-            $execution->returns,
+            static fn (ReturnPointData|ThrowPointData $exit, ExpressionData $condition): string => SmtBuilder::and($exit->path, SmtBuilder::not($condition->term)),
+            $exits,
             $ensured,
         );
 

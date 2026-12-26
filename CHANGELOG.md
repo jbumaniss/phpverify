@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `throw` statements and `#[Throws(X::class, ensures: '...')]` (`Throws`, `ContractKindEnum::Throws`, `ContractsData::$throws`, `ThrowsClauseData`, `ExceptionalContract`): permitted exceptions and the conditions under which they leave a function. Every declaration matching an exception applies. New obligation `ObligationEnum::ExceptionCoverage` (`Cannot establish exception coverage.`). Frames, class invariants of `$this` and interface contracts are checked on exceptional exits. See [Exceptions](README.md#exceptions).
+- Exceptions thrown by called functions, methods and constructors (`CallInstanceData::$exceptions`, `CallExceptionData`), keeping the callee's changes to objects.
+- `try`, `catch`, nested handlers, rethrowing and `finally` (`TryHandler`), including completions replaced by `finally`.
+- Exception classes (`ThrowableRegistry`, `ThrowableClassesInterface`, `ThrowableType`, `ClassRegistry::throwables()`): common PHP exceptions and empty subclasses declared in the source. Only the class of an exception is modelled.
+- `void` functions and methods (`VoidType`), and `return;` in them and in constructors.
+- A completion stack (`CompletionStack`, `CompletionFrameInterface`, `CompletionData`, `CompletionEnum`) as the single route of returns, exceptions, breaks and continues.
+
+### Changed
+
+- `ExecutionContextInterface::addReturn()` is replaced by `completions()`, because an enclosing `finally` needs the whole state of a return, not only its value; the interface also gained `throwables()`. Migration: a handler calls `$context->completions()->complete(CompletionData::return($state, $value))`; a custom context provides both methods.
+- `ObligationEnum` gained `ExceptionCoverage` and `ContractKindEnum` gained `Throws`. Migration: an exhaustive `match` over them needs an arm.
+- `ExecutionEngine::analyse()` takes an optional `ThrowableClassesInterface` last. Migration: an override adds the parameter and passes it on.
+- `SideEffectEvaluator`'s constructor takes the `CompletionStack` before the call resolver, and `LoopContext`'s an optional one last. Migration: direct construction passes the stack of the analysed body.
+- `ExecutionResultData` requires `$throws` and `CallInstanceData` requires `$exceptions` as its fourth argument, before `$heap`, so an extension that rebuilds one cannot drop exceptions unnoticed. Migration: pass on the exceptions of the original, or `[]` for a call that cannot throw.
+- A handler's `VariableEffectsInterface::modifiedVariables()` must include changes on paths ending in a completion, since an enclosing `try` may resume them. Migration: a custom handler that returns or throws lists the variables its expressions change; an omission inside a loop gives unknown.
+
 ## [0.6.1] - 2026-12-26
 
 Soundness fix for 0.6.0. Upgrading is recommended for all users of 0.6.0; results that rely on named arguments of constructors or instance methods should be verified again.

@@ -11,6 +11,7 @@ use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Data\ExecutionResultData;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\HeapData;
+use PHPVerify\Analysis\Type\ThrowableClassesInterface;
 use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\Handler\AssignmentHandler;
@@ -21,6 +22,8 @@ use PHPVerify\Analysis\Execution\Handler\IfHandler;
 use PHPVerify\Analysis\Execution\Handler\JumpHandler;
 use PHPVerify\Analysis\Execution\Handler\NopHandler;
 use PHPVerify\Analysis\Execution\Handler\ReturnHandler;
+use PHPVerify\Analysis\Execution\Handler\ThrowHandler;
+use PHPVerify\Analysis\Execution\Handler\TryHandler;
 use PHPVerify\Analysis\Execution\Handler\UnsetHandler;
 use PHPVerify\Analysis\Execution\Handler\WhileHandler;
 use PHPVerify\Analysis\Heap\HeapScope;
@@ -101,12 +104,13 @@ class ExecutionEngine
      * @param CallResolverInterface|null $calls Contracts of callees; null makes calls of functions and static methods unsupported.
      * @param LoopContractResolverInterface|null $loops Loop invariants and measures; null makes loops unsupported.
      * @param HeapData|null $heap Object state at entry; null where no object state is modelled.
-     * @return ExecutionResultData Returns and obligations of the body.
+     * @param ThrowableClassesInterface|null $throwables Exception classes of the source; null makes catch clauses unsupported.
+     * @return ExecutionResultData Returns, uncaught exceptions and obligations of the body.
      * @throws UnsupportedException When the body leaves the supported subset or limits.
      */
-    public function analyse(array $statements, array $parameters, TypeInterface $returnSort, ?CallResolverInterface $calls = null, ?LoopContractResolverInterface $loops = null, ?HeapData $heap = null): ExecutionResultData
+    public function analyse(array $statements, array $parameters, TypeInterface $returnSort, ?CallResolverInterface $calls = null, ?LoopContractResolverInterface $loops = null, ?HeapData $heap = null, ?ThrowableClassesInterface $throwables = null): ExecutionResultData
     {
-        return (new ControlFlowExecutor($this->compiler, $this->handlers, $this->limits(), $parameters, $returnSort, $calls, $loops, $heap))
+        return (new ControlFlowExecutor($this->compiler, $this->handlers, $this->limits(), $parameters, $returnSort, $calls, $loops, $heap, $throwables))
             ->analyse($statements);
     }
 
@@ -130,9 +134,11 @@ class ExecutionEngine
         return [
             new NopHandler(),
             new ReturnHandler(),
+            new ThrowHandler(),
             new AssignmentHandler($this->variableTypes),
             new UnsetHandler($this->compiler->variables()),
             new IfHandler(),
+            new TryHandler($this->compiler->variables()),
             new WhileHandler(),
             new ForHandler(),
             new DoWhileHandler(),

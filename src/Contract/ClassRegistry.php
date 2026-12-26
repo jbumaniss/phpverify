@@ -62,6 +62,16 @@ class ClassRegistry implements ClassModelsInterface
         return $this->declarations !== [];
     }
 
+    /**
+     * Returns the exception classes of the source, which are modelled by their class alone.
+     *
+     * @return ThrowableRegistry Exception classes sharing this registry's declarations.
+     */
+    public function throwables(): ThrowableRegistry
+    {
+        return new ThrowableRegistry($this->declarations);
+    }
+
     /** @inheritDoc */
     public function model(string $key): ClassModelData
     {

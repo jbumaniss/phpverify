@@ -13,6 +13,7 @@ use PHPVerify\Analysis\Enum\ObligationEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\ExecutionContextInterface;
 use PHPVerify\Analysis\Smt\SmtBuilder;
+use PHPVerify\Analysis\Type\AbstractOpaqueType;
 
 /**
  * One loop abstracted by its invariant: checks it on entry, provides the state at the head of an arbitrary iteration and checks every edge back to the head.
@@ -68,7 +69,7 @@ final class LoopIteration
         $havocked = [];
         foreach ($modified as $name) {
             $value = $entry->variables[$name] ?? null;
-            if ($value === null) {
+            if ($value === null || $value->sort instanceof AbstractOpaqueType) {
                 $head = $head->withPotential([$name]);
                 continue;
             }

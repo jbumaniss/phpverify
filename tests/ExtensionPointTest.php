@@ -635,6 +635,26 @@ final class ExtensionPointTest extends TestCase
         self::assertSame(VerificationStatus::Verified, $this->verifyWith($source, $this->engineWithRules(append: [new BooleanMatchRule()]))->status);
     }
 
+    #[DataProvider('conditionallyThrownExceptions')]
+    public function testThrownExpressionKeepsItsSafetyObligation(string $precondition, string $body, VerificationStatus $expected): void
+    {
+        $source = "<?php #[\\PHPVerify\\Requires('{$precondition}')] #[\\PHPVerify\\Ensures('\$result === 1')] function failing(int \$x): int { \$e = new \\LogicException(); {$body} }";
+
+        $result = $this->verifyWith($source, $this->engineWithRules(append: [new BooleanMatchRule()]));
+
+        self::assertSame($expected, $result->status, $result->message);
+        if ($expected === VerificationStatus::Unknown) {
+            self::assertStringContainsString('Cannot establish operation safety.', $result->message);
+        }
+    }
+
+    public static function conditionallyThrownExceptions(): iterable
+    {
+        $body = 'try { throw match (intdiv(1, $x) > 0) { true => $e, default => $e }; } catch (\LogicException) { return 1; }';
+        yield 'divisor may be zero' => ['true', $body, VerificationStatus::Unknown];
+        yield 'divisor is not zero' => ['$x !== 0', $body, VerificationStatus::Verified];
+    }
+
     public function testSideEffectFreeEvaluationRejectsUpdates(): void
     {
         $source = <<<'PHP'
