@@ -55,12 +55,20 @@ final class CompletionStack
     }
 
     /**
-     * Counts the loops a break or continue of the current statement may leave.
+     * Counts the loops a break or continue of the current statement may leave: those inside the innermost finally block.
      *
      * @return int Number of enclosing loops.
      */
     public function loops(): int
     {
-        return count(array_filter($this->frames, static fn (CompletionFrameInterface $frame): bool => $frame instanceof LoopFrame));
+        $loops = 0;
+        foreach (array_reverse($this->frames) as $frame) {
+            if ($frame instanceof FinallyBarrier) {
+                break;
+            }
+            $loops += $frame instanceof LoopFrame ? 1 : 0;
+        }
+
+        return $loops;
     }
 }

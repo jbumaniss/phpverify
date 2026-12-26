@@ -112,5 +112,59 @@ final class ExceptionHandlingTest extends TestCase
         yield 'unknown class behind a matching clause' => [$ensures('true'), 'try { throw new Low(); } catch (Low) { return 1; } catch (Missing) { return 0; }', $unknown, 'Unsupported exception class Missing'];
         yield 'interface in a clause' => [$ensures('true'), 'try { throw new Low(); } catch (\Stringable) { return 1; }', $unknown, 'Unsupported exception class'];
         yield 'type test of a caught exception' => [$ensures('true'), 'try { throw new Low(); } catch (\Exception $e) { if ($e instanceof Low) { return 1; } return 2; }', $unknown];
+
+        yield 'finally after a return keeps the returned value' => [$ensures('$result === $x'), '$y = $x; try { return $y; } finally { $y = 0; }', $verified];
+        yield 'object returned before finally is changed by it' => [$ensures('$result === 7'), '$a = new Account(5); try { throw new Low(); } catch (Low) { $a->balance = 6; } finally { $a->balance = 7; } return $a->balance;', $verified];
+        yield 'finally hides the exception by returning' => [$ensures('$result === 1'), 'try { any($x); } finally { return 1; }', $verified];
+        yield 'finally does not hide the exception by completing' => [$ensures('true'), 'try { any($x); } finally { $y = 1; } return $y;', $unknown, $coverage];
+        yield 'finally replaces the exception' => [$throws('Base'), 'try { throw new Low(); } finally { throw new Base(); }', $verified];
+        yield 'replaced exception is not permitted instead' => [$throws('Low'), 'try { throw new Low(); } finally { throw new Base(); }', $unknown, $coverage];
+        yield 'finally after a call returning or throwing' => [$throws('Low', '$x <= 0'), '$y = 1; try { positive($x); } finally { $y = 2; } return $y;', $verified];
+        yield 'call throwing in finally' => [$throws('Low', '$x <= 0'), 'try { return 1; } finally { positive($x); }', $verified];
+        yield 'undeclared call throwing in finally' => [$ensures('true'), 'try { return 1; } finally { positive($x); }', $unknown, $coverage];
+        yield 'break leaving finally' => [$ensures('true'), '$i = 0; /** @invariant $i >= 0 && $i <= 1 @variant 1 - $i */ while ($i < 1) { $i++; try { $y = 1; } finally { break; } } return 1;', $unknown, 'Unsupported break 1: only 0 enclosing loops.'];
+        yield 'break leaving finally through an inner loop' => [$ensures('true'), '$i = 0; /** @invariant $i >= 0 && $i <= 1 @variant 1 - $i */ while ($i < 1) { $i++; try { $y = 1; } finally { /** @invariant true @variant 0 */ while (true) { break 2; } } } return 1;', $unknown, 'Unsupported break 2: only 1 enclosing loop.'];
+        yield 'loop inside finally' => [$ensures('$result === 1'), 'try { return 1; } finally { /** @invariant true @variant 0 */ while (true) { break; } }', $verified];
+        yield 'break out of two loops runs finally' => [$ensures('$result === 5'), '$y = 0; $i = 0; /** @invariant $i === 0 && $y === 0 @variant 1 - $i */ while ($i < 1) { /** @invariant $i === 0 && $y === 0 @variant 1 */ while (true) { try { break 2; } finally { $y = 5; } } } return $y;', $verified];
+        yield 'variables changed in finally are havocked by loops' => [$ensures('$result === 0'), '$i = 0; $n = 0; /** @invariant 0 <= $i && $i <= 3 @variant 3 - $i */ while ($i < 3) { try { $i++; } finally { $n = 1; } } return $n;', $unknown, 'Postconditions do not follow from the loop invariants.'];
+        yield 'variables changed by an overridden return are havocked by loops' => [$ensures('$result === 0'), '$i = 0; $n = 0; /** @invariant 0 <= $i && $i <= 3 @variant 3 - $i */ while ($i < 3) { $i++; try { try { return $n = 1; } finally { throw new Low(); } } catch (Low) { } } return $n;', $unknown];
+        yield 'runtime error in finally' => [$ensures('true'), 'try { return 1; } finally { $y = \intdiv(1, $x); }', $unknown, 'Cannot establish operation safety.'];
+        yield 'unsupported operation before finally' => [$ensures('$result === 1'), 'try { echo $x; } finally { return 1; }', $unknown, 'Unsupported statement'];
+        yield 'paths multiplied by finally stay within the step limit' => [$ensures('true'), str_repeat('try { any($x); } catch (\Exception) { } finally { $y = 1; } ', 12) . 'return 1;', $unknown, 'limit'];
+    }
+
+    #[DataProvider('states')]
+    public function testObjectStateLeavingFinally(string $finally, VerificationStatus $expected, ?string $message = null): void
+    {
+        $source = '<?php ' . self::SOURCE . <<<PHP
+            #[\PHPVerify\Invariant('\$this->open >= 0')]
+            final class Door
+            {
+                private int \$open = 0;
+                private int \$uses = 0;
+
+                #[\PHPVerify\Modifies('\$this->open')]
+                #[\PHPVerify\Ensures('\$this->open === 0')]
+                #[\PHPVerify\Throws(Low::class, ensures: '\$x <= 0 && \$this->open === 0')]
+                public function subject(int \$x): void { \$this->open = -1; try { positive(\$x); } finally { {$finally} } }
+            }
+            PHP;
+        $results = array_column((new SourceVerifier(new Z3Solver(getenv('PHPVERIFY_Z3') ?: 'z3')))->verify($source), null, 'name');
+
+        self::assertSame($expected, $results['subject']->status, $results['subject']->message);
+        if ($message !== null) {
+            self::assertStringContainsString($message, $results['subject']->message);
+        }
+    }
+
+    /**
+     * @return iterable<string, array{string, VerificationStatus, 2?: string}>
+     */
+    public static function states(): iterable
+    {
+        yield 'invariant restored in finally' => ['$this->open = 0;', VerificationStatus::Verified];
+        yield 'invariant not restored' => ['$y = 0;', VerificationStatus::Unknown, 'Cannot establish class invariant.'];
+        yield 'invariant restored to another state' => ['$this->open = 1;', VerificationStatus::Unknown, 'Postconditions do not follow'];
+        yield 'mutation outside the frame' => ['$this->open = 0; $this->uses = 1;', VerificationStatus::Unknown, 'Cannot establish frame condition.'];
     }
 }

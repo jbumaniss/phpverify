@@ -84,6 +84,17 @@ final readonly class CompletionData
     }
 
     /**
+     * Returns the same completion leaving from a later state; the value it carries was fixed before.
+     *
+     * @param SymbolicStateData $state State the completion now leaves from.
+     * @return self Completion of the same kind, value and levels.
+     */
+    public function withState(SymbolicStateData $state): self
+    {
+        return new self($this->kind, $state, $this->value, $this->levels);
+    }
+
+    /**
      * Returns the jump after leaving one enclosing loop.
      *
      * @return self Jump with one level less.

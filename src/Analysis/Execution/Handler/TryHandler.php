@@ -9,6 +9,8 @@ use PHPVerify\Analysis\Data\CompletionData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\Completion\CatchFrame;
+use PHPVerify\Analysis\Execution\Completion\FinallyBarrier;
+use PHPVerify\Analysis\Execution\Completion\FinallyFrame;
 use PHPVerify\Analysis\Execution\ExecutionContextInterface;
 use PHPVerify\Analysis\Execution\StatementHandlerInterface;
 use PHPVerify\Analysis\Execution\VariableEffectsInterface;
@@ -16,7 +18,7 @@ use PHPVerify\Analysis\Policy\VariablePolicy;
 use PHPVerify\Analysis\Type\ThrowableType;
 
 /**
- * Executes try statements with catch clauses.
+ * Executes try statements with catch clauses and a finally block.
  *
  * Only modelled exceptions reach a clause: a runtime error remains a safety obligation at the operation causing it,
  * whether or not PHP would let the statement catch it.
@@ -29,18 +31,18 @@ class TryHandler implements StatementHandlerInterface, VariableEffectsInterface
     public function __construct(private readonly VariablePolicy $variables) {}
 
     /**
-     * Accepts try statements without a finally block.
+     * Accepts try statements.
      *
      * @param Stmt $statement PHP statement node.
      * @return bool True for try statements.
      */
     public function supports(Stmt $statement): bool
     {
-        return $statement instanceof Stmt\TryCatch && $statement->finally === null;
+        return $statement instanceof Stmt\TryCatch;
     }
 
     /**
-     * Executes the block, then the clause of each exception thrown in it.
+     * Executes the block and the clauses of its exceptions, then the finally block on every path leaving them.
      *
      * @param Stmt $statement Try statement.
      * @param SymbolicStateData $state State before the statement.
@@ -52,11 +54,38 @@ class TryHandler implements StatementHandlerInterface, VariableEffectsInterface
     {
         $statement = $statement instanceof Stmt\TryCatch ? $statement : throw new \LogicException('Expected a try statement.');
 
-        return $this->catching($statement, $state, $context);
+        if ($statement->finally === null) {
+            return $this->catching($statement, $state, $context);
+        }
+
+        $frame = new FinallyFrame();
+        $states = $context->completions()->within($frame, fn (): array => $this->catching($statement, $state, $context));
+        $states = $this->finally($statement->finally, $states, $context);
+        foreach ($frame->pending() as $completion) {
+            foreach ($this->finally($statement->finally, [$completion->state], $context) as $after) {
+                $context->completions()->complete($completion->withState($after));
+            }
+        }
+
+        return $states;
     }
 
     /**
-     * Declares the variables the block or a clause may change, and the variables holding caught exceptions.
+     * Executes the finally block. A return or exception inside it leaves for the enclosing constructs, so the
+     * completion waiting for the block is resumed only from the states returned here.
+     *
+     * @param Stmt\Finally_ $block Finally block.
+     * @param list<SymbolicStateData> $states States entering it.
+     * @param ExecutionContextInterface $context Context for nested statements and completions.
+     * @return list<SymbolicStateData> States reaching its end.
+     */
+    private function finally(Stmt\Finally_ $block, array $states, ExecutionContextInterface $context): array
+    {
+        return $context->completions()->within(new FinallyBarrier(), static fn (): array => $context->walk($block->stmts, $states));
+    }
+
+    /**
+     * Declares the variables the block, a clause or the finally block may change, and the variables holding caught exceptions.
      *
      * @param Stmt $statement Statement accepted by supports().
      * @param ExecutionContextInterface $context Context resolving nested effects.
@@ -71,7 +100,7 @@ class TryHandler implements StatementHandlerInterface, VariableEffectsInterface
         $variables = array_filter(array_map($this->variable(...), $statement->catches), is_string(...));
         $nested = array_merge($statement->stmts, ...array_map(static fn (Stmt\Catch_ $clause): array => $clause->stmts, $statement->catches));
 
-        return array_values(array_unique([...$variables, ...$context->modifiedBy($nested)]));
+        return array_values(array_unique([...$variables, ...$context->modifiedBy([...$nested, ...($statement->finally?->stmts ?? [])])]));
     }
 
     /**
