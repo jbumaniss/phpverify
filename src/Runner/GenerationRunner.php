@@ -62,7 +62,7 @@ final readonly class GenerationRunner
      *
      * @param GenerationRequestData $request Options of the run.
      * @param ReportOutputInterface $output Receives the report.
-     * @return int Exit code: 0 all files as generated, 1 some are not, 2 incomplete.
+     * @return int Exit code: 0 all files as generated, 1 some are not or a check could not confirm it, 2 incomplete.
      */
     public function run(GenerationRequestData $request, ReportOutputInterface $output): int
     {
@@ -126,7 +126,7 @@ final readonly class GenerationRunner
             }
         }
 
-        return new GenerationReportData($declarations, [...$reports, ...$others], $problems);
+        return new GenerationReportData($declarations, [...$reports, ...$others], $problems, $request->check);
     }
 
     /**

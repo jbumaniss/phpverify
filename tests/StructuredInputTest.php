@@ -141,18 +141,7 @@ final class StructuredInputTest extends GeneratedTestsTestCase
         yield 'null remains for nullable parameters' => ['final class C { public function __construct() {} } #[Ensures(\'$result === 1\')] function f(?C $c): int { return 1; }', ['No C object can be constructed: the class has no verified public constructor.'], 1];
         yield 'constructor calling a function that leaves the state open' => ['#[Ensures(\'$result > 0\')] function g(): int { return 1; } final class C { public int $n; #[Ensures(\'$this->n > 0\')] public function __construct() { $this->n = g(); } }' . $use, ['No C object can be constructed: the value of property $n is not established.']];
         yield 'constructor that may throw' => ['#[Ensures(\'true\')] #[Throws(\LogicException::class)] function g(): int { return 1; } final class C { #[Ensures(\'true\')] #[Throws(\LogicException::class)] public function __construct() { g(); } }' . $use, ['No C object can be constructed: the constructor may throw.']];
-        yield 'constructor changing an object it is given' => ['final class P { private int $x; #[Ensures(\'$this->x === $x\')] public function __construct(int $x) { $this->x = $x; } #[Modifies(\'$this\')] #[Ensures(\'$this->x === 7\')] public function seven(): void { $this->x = 7; } } final class C { private P $p; #[Modifies(\'$p\')] #[Ensures(\'$this->p === $p\')] public function __construct(P $p) { $p->seven(); $this->p = $p; } }' . $use, ['No C object can be constructed: the constructor may change an object it is given.']];
-        yield 'constructor replacing an object held by one it is given with an equal one' => ['final class I { #[Ensures(\'$this->n === $n\')] public function __construct(private int $n) {} } final class O { #[Ensures(\'$this->i === $i\')] public function __construct(private I $i) {} #[Modifies(\'$this\')] #[Ensures(\'$this->i === $i\')] public function put(I $i): void { $this->i = $i; } } final readonly class C { #[Modifies(\'$o\')] #[Ensures(\'$this->o === $o && $this->i === $i\')] public function __construct(public O $o, public I $i) { $o->put($i); } }' . $use, ['No C object can be constructed: the constructor may change an object it is given.']];
         yield 'uninitialized property' => ['final class C { public int $n; #[Ensures(\'true\')] public function __construct() {} }' . $use, ['No C object can be constructed: the class has no verified public constructor.']];
-    }
-
-    public function testStatesOnlyMethodCallsReachAreNotInvented(): void
-    {
-        $plans = $this->plansOf('final class Door { private bool $open; #[Ensures(\'$this->open === false\')] public function __construct() { $this->open = false; } #[Modifies(\'$this\')] #[Ensures(\'$this->open === true\')] public function open(): void { $this->open = true; } #[Ensures(\'$this->open && $result === 1\')] #[Throws(\LogicException::class, ensures: \'!$this->open\')] public function enter(): int { if (!$this->open) { throw new \LogicException(); } return 1; } }');
-
-        self::assertSame(['$this = new \Door()' => 'throws \LogicException'], self::outcomes($plans['Door::enter']));
-        self::assertSame(['No input found for the return path 1.'], $plans['Door::enter']->notes);
-        self::assertSame(['nothing is returned to compare'], self::reasons($plans['Door::open']));
     }
 
     public function testLargeAndObjectResultsAreNotCompared(): void

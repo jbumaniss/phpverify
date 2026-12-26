@@ -6,6 +6,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Generated tests for objects in states that sequences of verified public method calls reach, such as an order that was filled and confirmed. The tests make the real calls first. Every call is proven to be permitted and to return, and every state is established with its aliasing; other sequences are not used. The search is bounded and claims no coverage of all states. See [Generated tests](README.md#generated-tests).
+- `GenerationLimitsPolicy` bounds the calls, states, argument lists and solver queries for such states, and the seconds spent on one declaration.
+- Objects whose constructor changes an object it is given, whose state after that is established.
+
+### Changed
+
+- `generate-tests --check` exits with 1 instead of 0 when it retains tests whose outcomes were not established, since it cannot confirm that they are current. A run without `--check` still keeps them and exits with 0. Migration: where a check now fails for this reason, verify the declaration again or let the solver decide it, for instance on a faster machine, or approve new tests with `--overwrite`.
+- More tests are generated for classes with state-changing methods, so existing generated files of such classes are outdated until `generate-tests` runs again.
+- `GenerationReportData` takes `check` last, optional. `TestFileStateEnum::isConfirmed()` tells whether a file is known to be current.
+- `ObjectValue` takes the constructor arguments, the list of reachable objects as `ObjectStateData` and the calls. `ObjectBuilder` takes a `StateEstablisher`, a `SequenceExplorer` and a `GenerationSolver`, and `ObjectBuilder::build()` no longer takes a depth. Migration: only code that creates these itself needs a change; `TestPlanner::create()` is unchanged.
+
+### Fixed
+
+- A constructor that requires two arguments to be the same object was assumed to accept separate ones, so a wrong outcome could be asserted for the object. Such arguments are now rejected.
+- Generation could wait for the solver to write out the state of objects until each query timed out.
+- A counterexample that the solver's timeout cut off is no longer reported or used as if it were complete.
+
+### Known limitations
+
+- Effects of `void` methods, returned objects and the state after an exception are still not asserted.
+- Objects given to setup calls are used as constructed, and states that hold an object created inside a method are not established.
+- The limit on integers for code with loops is a heuristic and does not bound the running time.
+
 ## [0.10.0] - 2026-12-26
 
 Tenth experimental release: enums, and PHPUnit tests generated from verified contracts. See [Enums](README.md#enums) and [Generated tests](README.md#generated-tests). It contains breaking changes for extensions; each entry under Changed states its migration where one is needed. The verification engine is not yet independently validated and must not be relied on as the only evidence of correctness in production.

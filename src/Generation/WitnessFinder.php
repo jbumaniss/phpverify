@@ -46,6 +46,9 @@ class WitnessFinder
         $candidates = $this->candidatesFor(array_diff_key($parameters, $fixed), $material);
         $formula = SmtBuilder::and($exploration->precondition, $goal, ...$this->conditions($exploration, $fixed));
         $chosen = $this->uniformChoice($exploration, $formula, $candidates);
+        if ($chosen === null && $candidates === [] && $fixed !== []) {
+            return null;
+        }
         foreach ($chosen === null ? $candidates : [] as $name => $values) {
             $value = $this->firstPossible($exploration, $formula, $name, $values) ?? $this->nearestToZero($exploration, $formula, $parameters[$name]);
             if ($value === null) {

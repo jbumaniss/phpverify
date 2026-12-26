@@ -6,6 +6,7 @@ namespace PHPVerify\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use PHPVerify\Solver\SolverStatus;
 use PHPVerify\Solver\Z3Solver;
 use PHPVerify\SourceVerifier;
 use PHPVerify\VerificationStatus;
@@ -909,5 +910,20 @@ final class SourceVerifierTest extends TestCase
         );
 
         self::assertSame(VerificationStatus::Unknown, $results[0]->status);
+    }
+
+    public function testAModelCutOffByTheTimeoutIsNotUsed(): void
+    {
+        $binary = (string) tempnam(sys_get_temp_dir(), 'z3');
+        file_put_contents($binary, "#!/bin/sh\nif grep -q get-value; then printf 'sat\\n((v_x 1)\\n (v_y ((as const (Array Int Int)) 3))timeout\\n'; else echo sat; fi\n");
+        chmod($binary, 0o700);
+        try {
+            $result = (new Z3Solver($binary))->check(['v_x' => 'Int', 'v_y' => '(Array Int Int)'], 'true');
+        } finally {
+            unlink($binary);
+        }
+
+        self::assertSame(SolverStatus::Satisfiable, $result->status);
+        self::assertNull($result->model);
     }
 }
