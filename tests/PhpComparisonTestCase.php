@@ -124,7 +124,7 @@ abstract class PhpComparisonTestCase extends TestCase
             eval("namespace {$namespace}; " . self::LIBRARY);
         }
 
-        $function = eval("declare(strict_types=1); namespace {$namespace}; return static function ({$type} \$x, Log \$o): {$returns} { {$body} };");
+        $function = @eval("declare(strict_types=1); namespace {$namespace}; return static function ({$type} \$x, Log \$o): {$returns} { {$body} };");
         $log = new ("{$namespace}\\Log")(0);
         try {
             return [null, $function($input, $log), $log->value()];

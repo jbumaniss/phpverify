@@ -6,7 +6,6 @@ namespace PHPVerify\Analysis\Compiler\Rule;
 
 use PhpParser\Node\Expr;
 use PhpParser\Node\Expr\BinaryOp;
-use PhpParser\Node\MatchArm;
 use PhpParser\Node\Name;
 use PHPVerify\Analysis\Data\DecisionData;
 use PHPVerify\Analysis\Data\OutcomeData;
@@ -17,7 +16,7 @@ use PHPVerify\Analysis\Data\OutcomeData;
  *
  * Without a default arm, a value no condition equals throws UnhandledMatchError.
  */
-class MatchRule extends AbstractConditionalRule
+class MatchRule extends AbstractSelectionRule
 {
     /**
      * Accepts match expressions.
@@ -34,26 +33,20 @@ class MatchRule extends AbstractConditionalRule
     public function decision(Expr $node): DecisionData
     {
         assert($node instanceof Expr\Match_);
-        $defaults = array_values(array_filter($node->arms, static fn (MatchArm $arm): bool => $arm->conds === null));
-        $unhandled = $defaults === [] ? [$this->unhandled()] : [];
-        $next = new OutcomeData($defaults === [] ? $unhandled[0] : $defaults[0]->body);
-        foreach (array_reverse($node->arms) as $arm) {
+        $choices = [];
+        $default = null;
+        foreach ($node->arms as $arm) {
             $selected = new OutcomeData($arm->body);
-            foreach (array_reverse($arm->conds ?? []) as $condition) {
-                $next = new DecisionData([$condition], $this->comparison($node->cond, $condition), $selected, $next);
-            }
+            $default = $arm->conds === null ? $selected : $default;
+            $choices = [...$choices, ...array_map(static fn (Expr $condition): array => [$condition, $selected], $arm->conds ?? [])];
         }
 
-        return new DecisionData([$node->cond], new Expr\ConstFetch(new Name('true')), $next, $next, $unhandled);
+        $unhandled = $default === null ? [$this->unhandled()] : [];
+
+        return $this->selection($node->cond, $choices, $default ?? new OutcomeData($unhandled[0]), $unhandled);
     }
 
-    /**
-     * Builds the test deciding whether an arm's condition selects it.
-     *
-     * @param Expr $subject Evaluated subject.
-     * @param Expr $condition Evaluated condition.
-     * @return Expr Identity comparison.
-     */
+    /** @inheritDoc */
     protected function comparison(Expr $subject, Expr $condition): Expr
     {
         return new BinaryOp\Identical($subject, $condition);

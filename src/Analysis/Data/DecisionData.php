@@ -82,6 +82,16 @@ final readonly class DecisionData
     }
 
     /**
+     * Lists what PHP evaluates only on some paths: everything but the operands of the first step.
+     *
+     * @return list<Expr> Distinct expressions.
+     */
+    public function conditional(): array
+    {
+        return array_values(array_udiff($this->evaluations(), $this->evaluated, static fn (Expr $a, Expr $b): int => spl_object_id($a) <=> spl_object_id($b)));
+    }
+
+    /**
      * Lists the steps directly below this one.
      *
      * @return list<DecisionData> Branches that decide further.

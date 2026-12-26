@@ -61,20 +61,20 @@ final class CompletionStack
     }
 
     /**
-     * Counts the loops a break or continue of the current statement may leave: those inside the innermost finally block.
+     * Counts the loops and switches a break or continue of the current statement may leave: those inside the innermost finally block.
      *
-     * @return int Number of enclosing loops.
+     * @return int Number of enclosing loops and switches.
      */
-    public function loops(): int
+    public function jumpTargets(): int
     {
-        $loops = 0;
+        $targets = 0;
         foreach (array_reverse($this->frames) as $frame) {
             if ($frame instanceof FinallyBarrier) {
                 break;
             }
-            $loops += $frame instanceof LoopFrame ? 1 : 0;
+            $targets += $frame instanceof JumpTargetInterface ? 1 : 0;
         }
 
-        return $loops;
+        return $targets;
     }
 }

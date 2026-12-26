@@ -20,6 +20,7 @@ use PHPVerify\Analysis\Compiler\Rule\EmptyRule;
 use PHPVerify\Analysis\Compiler\Rule\IntegerDivisionRule;
 use PHPVerify\Analysis\Compiler\Rule\IntegerLiteralRule;
 use PHPVerify\Analysis\Compiler\Rule\IssetRule;
+use PHPVerify\Analysis\Compiler\Rule\LooseEqualityRule;
 use PHPVerify\Analysis\Compiler\Rule\MatchRule;
 use PHPVerify\Analysis\Compiler\Rule\NullConstantRule;
 use PHPVerify\Analysis\Compiler\Rule\OffsetReadRule;
@@ -27,6 +28,7 @@ use PHPVerify\Analysis\Compiler\Rule\PropertyFetchRule;
 use PHPVerify\Analysis\Compiler\Rule\ShortCircuitRule;
 use PHPVerify\Analysis\Compiler\Rule\StrictEqualityRule;
 use PHPVerify\Analysis\Compiler\Rule\StringLiteralRule;
+use PHPVerify\Analysis\Compiler\Rule\SwitchDispatchRule;
 use PHPVerify\Analysis\Compiler\Rule\TernaryRule;
 use PHPVerify\Analysis\Compiler\Rule\UnaryMinusRule;
 use PHPVerify\Analysis\Compiler\Rule\UpdateValueRule;
@@ -381,7 +383,9 @@ class ExpressionCompiler
             new ShortCircuitRule(),
             new TernaryRule(),
             new MatchRule(),
+            new SwitchDispatchRule(),
             new StrictEqualityRule(),
+            new LooseEqualityRule(),
             new ArithmeticRule(),
             new ConcatRule(),
             new IntegerDivisionRule(),

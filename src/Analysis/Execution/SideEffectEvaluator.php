@@ -132,7 +132,7 @@ final class SideEffectEvaluator
     }
 
     /**
-     * Marks a node containing or being a conditional expression with an unassigned variable in an outcome.
+     * Marks a node containing or being a conditional expression with an unassigned variable in a part evaluated only on some paths.
      *
      * @param Node $node Node to inspect.
      * @param UpdateScanData $scan Scan of the whole expression.
@@ -146,8 +146,8 @@ final class SideEffectEvaluator
             $this->markBranching($child, $scan, $unassigned, $ids);
         }
 
-        $outcomes = $scan->decision($node)?->outcomes(OutcomeEnum::Value, OutcomeEnum::Truth) ?? [];
-        if (count($ids) > $marked || array_filter($outcomes, static fn (Expr $outcome): bool => OperandOrder::mentions($outcome, $unassigned)) !== []) {
+        $conditional = $scan->decision($node)?->conditional() ?? [];
+        if (count($ids) > $marked || array_filter($conditional, static fn (Expr $part): bool => OperandOrder::mentions($part, $unassigned)) !== []) {
             $ids[spl_object_id($node)] = true;
         }
     }

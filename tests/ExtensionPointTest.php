@@ -33,6 +33,10 @@ use PHPVerify\Analysis\Policy\AnalysisLimitsPolicy;
 use PHPVerify\Analysis\Policy\FunctionCallPolicy;
 use PHPVerify\Analysis\Compiler\Builtin\BuiltinFunctionInterface;
 use PHPVerify\Analysis\Compiler\Builtin\BuiltinFunctionRegistry;
+use PHPVerify\Analysis\Compiler\Rule\AbstractConditionalRule;
+use PHPVerify\Analysis\Compiler\Rule\SwitchDispatchRule;
+use PHPVerify\Analysis\Data\DecisionData;
+use PHPVerify\Analysis\Data\OutcomeData;
 use PHPVerify\Analysis\Policy\IntegerModelPolicy;
 use PHPVerify\Analysis\Policy\VariablePolicy;
 use PHPVerify\Analysis\Semantics\BoundedIntegerSemantics;
@@ -498,14 +502,14 @@ final class ExtensionPointTest extends TestCase
         $source = <<<'PHP'
             <?php
             #[\PHPVerify\Ensures('$result === ($x === 0)')]
-            function isZero(int $x): bool { return $x == 0; }
+            function isZero(int $x): bool { return ($x === 0 xor false); }
             PHP;
 
         $default = $this->verifyWith($source);
 
         self::assertSame(VerificationStatus::Unknown, $default->status);
-        self::assertStringContainsString('Unsupported expression: Expr_BinaryOp_Equal', $default->message);
-        self::assertSame(VerificationStatus::Verified, $this->verifyWith($source, $this->engineWithRules(append: [new IntegerEqualityRule()]))->status);
+        self::assertStringContainsString('Unsupported expression: Expr_BinaryOp_LogicalXor', $default->message);
+        self::assertSame(VerificationStatus::Verified, $this->verifyWith($source, $this->engineWithRules(append: [new BooleanXorRule()]))->status);
     }
 
     public function testCustomExpressionRuleKeepsOperandOverflowObligations(): void
@@ -513,10 +517,10 @@ final class ExtensionPointTest extends TestCase
         $source = <<<'PHP'
             <?php
             #[\PHPVerify\Ensures('$result === ($x === -1)')]
-            function isMinusOne(int $x): bool { return $x + 1 == 0; }
+            function isMinusOne(int $x): bool { return ($x + 1 === 0 xor false); }
             PHP;
 
-        $result = $this->verifyWith($source, $this->engineWithRules(append: [new IntegerEqualityRule()]));
+        $result = $this->verifyWith($source, $this->engineWithRules(append: [new BooleanXorRule()]));
 
         self::assertSame(VerificationStatus::Unknown, $result->status);
         self::assertStringContainsString('Cannot establish operation safety.', $result->message);
@@ -586,7 +590,7 @@ final class ExtensionPointTest extends TestCase
         $source = "<?php #[\\PHPVerify\\Requires('\$x < 1000')] #[\\PHPVerify\\Ensures('\$result === \$x + 1')] "
             . "function selected(int \$x, bool \$flag): int { {$body} }";
 
-        $result = $this->verifyWith($source, $this->engineWithRules(append: [new BooleanMatchRule()]));
+        $result = $this->verifyWith($source, $this->engineWithRules(prepend: [new BooleanMatchRule()]));
 
         self::assertSame(VerificationStatus::Unknown, $result->status);
         self::assertStringContainsString('Unsupported update or call in Expr_Match', $result->message);
@@ -603,7 +607,7 @@ final class ExtensionPointTest extends TestCase
     {
         $function = static fn (string $body): string => "<?php #[\\PHPVerify\\Requires('\$x < 1000')] #[\\PHPVerify\\Ensures('\$result === \$x + 1')] "
             . "function selected(int \$x, bool \$flag): int { {$body} }";
-        $engine = $this->engineWithRules(append: [new SubjectFirstMatchRule()]);
+        $engine = $this->engineWithRules(prepend: [new SubjectFirstMatchRule()]);
 
         $subject = $this->verifyWith($function('$y = match ($x++ > 0) { true => 1, default => 0 }; return $x;'), $engine);
         $arm = $this->verifyWith($function('$y = match ($flag) { true => $x++, default => 0 }; return $x;'), $engine);
@@ -632,7 +636,47 @@ final class ExtensionPointTest extends TestCase
             function selected(int $x, bool $flag): int { return match ($flag) { true => $x + 1, default => $x }; }
             PHP;
 
-        self::assertSame(VerificationStatus::Verified, $this->verifyWith($source, $this->engineWithRules(append: [new BooleanMatchRule()]))->status);
+        self::assertSame(VerificationStatus::Verified, $this->verifyWith($source, $this->engineWithRules(prepend: [new BooleanMatchRule()]))->status);
+    }
+
+    public function testRuleOmittingAnOperandWithEffectsIsUnknown(): void
+    {
+        $source = static fn (string $right): string => "<?php #[\\PHPVerify\\Requires('\$x < 1000')] #[\\PHPVerify\\Ensures('\$result === \$x')] function kept(int \$x): int { \$y = \$x > 0 && {$right}; return \$x; }";
+        $engine = $this->engineWithRules(prepend: [new ForgetfulAndRule()]);
+
+        $forgotten = $this->verifyWith($source('$x++ > 0'), $engine);
+
+        self::assertSame(VerificationStatus::Verified, $this->verifyWith($source('$x > 1'), $engine)->status);
+        self::assertSame(VerificationStatus::Unknown, $forgotten->status);
+        self::assertStringContainsString('Unsupported update or call in Expr_BinaryOp_BooleanAnd', $forgotten->message);
+    }
+
+    public function testSwitchComparisonCanBeReplaced(): void
+    {
+        $source = "<?php #[\\PHPVerify\\Ensures('\$result === 1')] function same(string \$x): int { switch (\$x) { case \$x: return 1; } return 2; }";
+
+        self::assertStringContainsString('Unsupported loose comparison', $this->verifyWith($source)->message);
+        self::assertSame(VerificationStatus::Verified, $this->verifyWith($source, $this->engineWithRules(prepend: [new IdenticalSwitchRule()]))->status);
+    }
+
+    #[DataProvider('singlePathExpressions')]
+    public function testHandlerContinuingOnOnePathNeverLosesAnother(string $printed, VerificationStatus $expected): void
+    {
+        $source = "<?php #[\\PHPVerify\\Requires('\$x < 1000')] #[\\PHPVerify\\Ensures('\$result >= 0')] function printed(int \$x): int { \$y = 0; print {$printed}; return \$y; }";
+
+        $result = $this->verifyWith($source, $this->engineWith(prepend: [new PrintEvaluatingHandler()]));
+
+        self::assertSame($expected, $result->status, $result->message);
+        if ($expected === VerificationStatus::Unknown) {
+            self::assertStringContainsString('its evaluation continues on several paths', $result->message);
+        }
+    }
+
+    public static function singlePathExpressions(): iterable
+    {
+        yield 'effects without branches' => ['$y = 1', VerificationStatus::Verified];
+        yield 'branches without effects' => ['$x > 0 ? 1 : 2', VerificationStatus::Verified];
+        yield 'effects on one branch' => ['$x > 0 ? ($y = -1) : 2', VerificationStatus::Unknown];
     }
 
     #[DataProvider('conditionallyThrownExceptions')]
@@ -640,11 +684,13 @@ final class ExtensionPointTest extends TestCase
     {
         $source = "<?php #[\\PHPVerify\\Requires('{$precondition}')] #[\\PHPVerify\\Ensures('\$result === 1')] function failing(int \$x): int { \$e = new \\LogicException(); {$body} }";
 
-        $result = $this->verifyWith($source, $this->engineWithRules(append: [new BooleanMatchRule()]));
+        foreach ([new ExecutionEngine(), $this->engineWithRules(prepend: [new BooleanMatchRule()])] as $engine) {
+            $result = $this->verifyWith($source, $engine);
 
-        self::assertSame($expected, $result->status, $result->message);
-        if ($expected === VerificationStatus::Unknown) {
-            self::assertStringContainsString('Cannot establish operation safety.', $result->message);
+            self::assertSame($expected, $result->status, $result->message);
+            if ($expected === VerificationStatus::Unknown) {
+                self::assertStringContainsString('Cannot establish operation safety.', $result->message);
+            }
         }
     }
 
@@ -1435,21 +1481,21 @@ final readonly class RejectingHandler implements StatementHandlerInterface
 }
 
 /**
- * Test rule for loose equality between integers, which PHP evaluates like strict equality.
+ * Test rule for xor between Booleans.
  */
-final class IntegerEqualityRule implements ExpressionRuleInterface
+final class BooleanXorRule implements ExpressionRuleInterface
 {
     public function supports(Expr $node): bool
     {
-        return $node instanceof BinaryOp\Equal;
+        return $node instanceof BinaryOp\LogicalXor;
     }
 
     public function compile(Expr $node, array $variables, ExpressionCompiler $compiler): ExpressionData
     {
-        $left = $compiler->compile($node->left, $variables)->requireSort(SortEnum::Int);
-        $right = $compiler->compile($node->right, $variables)->requireSort(SortEnum::Int);
+        $left = $compiler->compile($node->left, $variables)->requireSort(SortEnum::Bool);
+        $right = $compiler->compile($node->right, $variables)->requireSort(SortEnum::Bool);
 
-        return new ExpressionData(SortEnum::Bool, SmtBuilder::apply('=', $left->term, $right->term), SmtBuilder::and($left->safe, $right->safe));
+        return new ExpressionData(SortEnum::Bool, SmtBuilder::apply('xor', $left->term, $right->term), SmtBuilder::and($left->safe, $right->safe));
     }
 }
 
@@ -1531,6 +1577,35 @@ class BooleanMatchRule implements ExpressionRuleInterface
             SmtBuilder::apply('ite', $subject->term, $selected->term, $other->term),
             SmtBuilder::and($subject->safe, SmtBuilder::apply('ite', $subject->term, $selected->safe, $other->safe)),
         );
+    }
+}
+
+/**
+ * Test rule whose decision for `&&` leaves out the right operand.
+ */
+final class ForgetfulAndRule extends AbstractConditionalRule
+{
+    public function supports(Expr $node): bool
+    {
+        return $node instanceof BinaryOp\BooleanAnd;
+    }
+
+    public function decision(Expr $node): DecisionData
+    {
+        $outcome = new OutcomeData($node->left);
+
+        return new DecisionData([$node->left], $node->left, $outcome, $outcome);
+    }
+}
+
+/**
+ * Test rule entering switch cases by identity.
+ */
+final class IdenticalSwitchRule extends SwitchDispatchRule
+{
+    protected function comparison(Expr $subject, Expr $condition): Expr
+    {
+        return new BinaryOp\Identical($subject, $condition);
     }
 }
 

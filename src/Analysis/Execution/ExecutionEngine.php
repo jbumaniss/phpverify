@@ -22,6 +22,7 @@ use PHPVerify\Analysis\Execution\Handler\IfHandler;
 use PHPVerify\Analysis\Execution\Handler\JumpHandler;
 use PHPVerify\Analysis\Execution\Handler\NopHandler;
 use PHPVerify\Analysis\Execution\Handler\ReturnHandler;
+use PHPVerify\Analysis\Execution\Handler\SwitchHandler;
 use PHPVerify\Analysis\Execution\Handler\ThrowHandler;
 use PHPVerify\Analysis\Execution\Handler\TryHandler;
 use PHPVerify\Analysis\Execution\Handler\UnsetHandler;
@@ -153,6 +154,7 @@ class ExecutionEngine
             new AssignmentHandler($this->variableTypes),
             new UnsetHandler($this->compiler->variables()),
             new IfHandler(),
+            new SwitchHandler(),
             new TryHandler($this->compiler->variables()),
             new WhileHandler(),
             new ForHandler(),

@@ -47,6 +47,7 @@ final class ConditionalExpressionTest extends PhpComparisonTestCase
         yield 'assigned only where evaluated' => ['$x > 0 && ($y = $x); return $x > 0 ? $y : 9;'];
         yield 'skipped precondition' => ['return $x > 0 && pred($x) > 0 ? pred($x) : 0;'];
 
+        yield 'call without a value as a statement' => ['$x > 0 && $o->add(1); $x < 0 || $o->add(2); $x === 0 ? $o->add(3) : $o->add(4); return 1;'];
         yield 'ternary with calls' => ['return $x > 0 ? step($o, 1, $x) : step($o, 2, -1);'];
         yield 'ternary condition with an effect' => ['return step($o, 1, $x) > 0 ? $x : step($o, 2, 7);'];
         yield 'nested ternaries' => ['return $x < 0 ? step($o, 1, 1) : ($x === 0 ? step($o, 2, 2) : ($x > 2 ? 3 : step($o, 3, 4)));'];

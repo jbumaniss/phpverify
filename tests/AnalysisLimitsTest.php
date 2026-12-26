@@ -59,6 +59,40 @@ final class AnalysisLimitsTest extends TestCase
         yield 'long exceptional postcondition of many exceptions' => [self::exceptions($long)];
     }
 
+    #[DataProvider('branchingSources')]
+    public function testConditionalPathsAreBounded(string $body, VerificationStatus $expected): void
+    {
+        memory_reset_peak_usage();
+        $before = memory_get_usage();
+
+        $result = $this->verify("#[\\PHPVerify\\Ensures('\$result === \$v')] function f(int \$v): int { return \$v; } #[\\PHPVerify\\Ensures('\$result >= 0')] function subject(int \$x): int { {$body} }")['subject'];
+
+        self::assertSame($expected, $result->status, $result->message);
+        self::assertLessThan(80 * self::MEBIBYTE, memory_get_peak_usage() - $before);
+        if ($expected === VerificationStatus::Unknown) {
+            self::assertStringContainsString('limit exceeded.', $result->message);
+        }
+    }
+
+    /**
+     * @return iterable<string, array{string, VerificationStatus}>
+     */
+    public static function branchingSources(): iterable
+    {
+        $repeat = static fn (string $text, int $count, string $separator = ''): string => implode($separator, array_map(static fn (int $value): string => str_replace('#', (string) $value, $text), range(1, $count)));
+        $verified = VerificationStatus::Verified;
+        $unknown = VerificationStatus::Unknown;
+
+        yield 'few statements doubling the paths' => ['$y = 0; ' . $repeat('$x > # && ($y = #); ', 6) . 'return $y;', $verified];
+        yield 'many statements doubling the paths' => ['$y = 0; ' . $repeat('$x > # && ($y = #); ', 40) . 'return $y;', $unknown];
+        yield 'operands doubling the paths of one expression' => ['return ' . $repeat('($x > # ? f(#) : f(0))', 40, ' + ') . ';', $unknown];
+        yield 'value doubling with every ternary' => ['$y = 1; ' . $repeat('$y = $x > # ? $y : $y - $y; ', 60) . 'return 1;', $unknown];
+        yield 'deeply nested ternaries' => ['return ' . str_repeat('$x > 1 ? f(1) : (', 200) . '0' . str_repeat(')', 200) . ';', $verified];
+        yield 'many cases' => ['switch ($x) { ' . $repeat('case #: return #; ', 200) . '} return 0;', $verified];
+        yield 'many cases falling through' => ['$y = 0; switch ($x) { ' . $repeat('case #: $y = #; ', 200) . '} return $y;', $unknown];
+        yield 'many conditions with calls' => ['return match ($x) { ' . $repeat('f(#) => #, ', 400) . 'default => 0 };', $unknown];
+    }
+
     #[DataProvider('accumulations')]
     public function testEveryAccumulationIsBounded(string $source): void
     {
