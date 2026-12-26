@@ -176,7 +176,7 @@ Not supported (always **unknown**): `switch`, `goto`, inferred invariants or mea
 
 ### Objects
 
-Final classes declared in the analysed source can be created, read, changed and passed around. A class that is not `final`, is abstract, extends another class, uses traits, declares property hooks or magic methods other than `__construct`, or is declared more than once gives **unknown** wherever it is used, since code the analysis never sees could change how its objects behave. Interfaces declared in the source can be implemented (see [Interfaces](#interfaces)), but interface types give **unknown**.
+Final classes declared in the analysed source can be created, read, changed and passed around. A class that is not `final`, is abstract, extends another class, uses traits, declares property hooks (on ordinary or constructor-promoted properties) or magic methods other than `__construct`, or is declared more than once gives **unknown** wherever it is used, since code the analysis never sees could change how its objects behave. Interfaces declared in the source can be implemented (see [Interfaces](#interfaces)), but interface types give **unknown**.
 
 ```php
 #[Invariant('$this->balance >= 0')]

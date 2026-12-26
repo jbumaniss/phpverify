@@ -208,16 +208,28 @@ class ClassRegistry implements ClassModelsInterface
             $declaration->getMethods(),
             fn (Stmt\ClassMethod $method): bool => str_starts_with($method->name->toString(), '__') && !in_array($method->name->toLowerString(), $this->supportedMagicMethods(), true),
         ));
-        $hooked = array_filter($declaration->getProperties(), static fn (Stmt\Property $property): bool => $property->hooks !== []);
 
         return match (true) {
             !$declaration->isFinal() || $declaration->isAbstract() => 'only final classes are supported, since unseen subclasses could change their behaviour',
             $declaration->extends !== null => 'class inheritance is not supported',
             $declaration->getTraitUses() !== [] => 'traits are not supported',
             $magic !== [] => "magic method {$magic[0]->name->toString()} is not supported",
-            $hooked !== [] => 'property hooks are not supported',
+            $this->declaresHooks($declaration) => 'property hooks are not supported',
             default => null,
         };
+    }
+
+    /**
+     * Tells whether reading or writing a property of a class can run a hook, wherever the property is declared.
+     *
+     * @param Stmt\Class_ $declaration Class declaration.
+     * @return bool True when an ordinary property or one promoted by the constructor declares a hook.
+     */
+    private function declaresHooks(Stmt\Class_ $declaration): bool
+    {
+        $declarations = [...$declaration->getProperties(), ...($declaration->getMethod('__construct')?->params ?? [])];
+
+        return array_filter($declarations, static fn (Stmt\Property|Node\Param $property): bool => $property->hooks !== []) !== [];
     }
 
     /**

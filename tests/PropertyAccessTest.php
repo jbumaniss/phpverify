@@ -25,6 +25,7 @@ use PHPVerify\VerificationStatus;
 
 /**
  * Read and write visibility of properties: where a property may be written is decided separately from where it may be read.
+ * Classes whose property accesses run hooks are unsupported.
  */
 final class PropertyAccessTest extends TestCase
 {
@@ -150,6 +151,65 @@ final class PropertyAccessTest extends TestCase
         yield 'public(set) readonly' => ['public public(set) readonly int $value;', $public, $public, false];
         yield 'promoted private(set)' => ['public function __construct(public private(set) int $value) {}', $public, $private, false];
         yield 'promoted readonly' => ['public function __construct(public readonly int $value) {}', $public, $protected, false];
+    }
+
+    /**
+     * Each class breaks, through a hook, a contract that would hold if its property were plain storage.
+     *
+     * @param string $function Declaration whose contract the hook breaks.
+     * @param string $plain Value `access()` would return without the hook.
+     * @param string $hooked Value PHP returns.
+     */
+    #[DataProvider('hookedClasses')]
+    public function testClassesWithPropertyHooksAreUnsupported(string $classes, string $function, string $body, string $plain, string $hooked): void
+    {
+        $result = $this->resultOf("{$classes} #[\\PHPVerify\\Ensures('\$result === {$plain}')] function access(): int { {$body} }", $function);
+
+        self::assertSame(VerificationStatus::Unknown, $result->status, $result->message);
+        self::assertStringContainsString('Unsupported class type Cell: property hooks are not supported', $result->message, "PHP returns {$hooked}.");
+    }
+
+    #[DataProvider('hookedClasses')]
+    #[RequiresPhp('>= 8.4.0')]
+    public function testPropertyHooksChangeBehaviourInPhp(string $classes, string $function, string $body, string $plain, string $hooked): void
+    {
+        self::assertNotSame($plain, $hooked, "The hook must break the contract of {$function}.");
+        $this->assertPhpAgrees($classes, 'int', $body, true, $hooked);
+    }
+
+    /**
+     * @return iterable<string, array{string, string, string, string, string}>
+     */
+    public static function hookedClasses(): iterable
+    {
+        $promoted = "final class Cell { #[\\PHPVerify\\Ensures('\$this->value === \$value')] public function __construct(%s) {} %s }";
+        $read = '$cell = new Cell(3); return $cell->value;';
+        $get = 'public int $value { get => $this->value + 1; }';
+        $set = 'private int $value { set => $value * 2; }';
+
+        yield 'caller reading a promoted property with a get hook' => [sprintf($promoted, $get, ''), 'access', $read, '3', '4'];
+        yield 'caller reading a promoted property with a set hook' => [sprintf($promoted, 'public int $value { set => $value * 2; }', ''), 'access', $read, '3', '6'];
+        yield 'caller reading a promoted property with a set hook body' => [sprintf($promoted, 'public int $value { set(int $new) { $this->value = 0; } }', ''), 'access', $read, '3', '0'];
+        yield 'caller reading a promoted property with both hooks' => [sprintf($promoted, 'public int $value { get => $this->value + 1; set => $value * 2; }', ''), 'access', $read, '3', '7'];
+        yield 'caller reading a property promoted by its hook alone' => [sprintf($promoted, 'int $value { get => $this->value + 1; }', ''), 'access', $read, '3', '4'];
+        yield 'caller reading a hooked property with a set visibility' => [sprintf($promoted, 'public private(set) int $value { get => $this->value + 1; }', ''), 'access', $read, '3', '4'];
+        yield 'constructor named in upper case' => [str_replace('__construct', '__CONSTRUCT', sprintf($promoted, $get, '')), 'access', $read, '3', '4'];
+        yield 'constructor promoting a hooked property' => [sprintf($promoted, $get, ''), '__construct', $read, '3', '4'];
+        yield 'method writing a hooked property' => [sprintf($promoted, $set, "#[\\PHPVerify\\Modifies('\$this')] #[\\PHPVerify\\Ensures('\$result === 3')] public function store(): int { \$this->value = 3; return \$this->value; }"), 'store', '$cell = new Cell(1); return $cell->store();', '3', '6'];
+        yield 'static factory reading a hooked property' => [sprintf($promoted, $get, "#[\\PHPVerify\\Ensures('\$result === 3')] public static function make(): int { \$cell = new Cell(3); return \$cell->value; }"), 'make', 'return Cell::make();', '3', '4'];
+        yield 'function receiving a hooked object' => [sprintf($promoted, "public readonly int \$plain, {$get}", '') . " #[\\PHPVerify\\Ensures('\$result === \$cell->plain')] function read(Cell \$cell): int { return \$cell->plain; }", 'read', '$cell = new Cell(3, 3); return $cell->value;', '3', '4'];
+        yield 'ordinary property with a get hook' => ['final class Cell { public int $value = 3 { get => $this->value + 1; } }', 'access', '$cell = new Cell(); return $cell->value;', '3', '4'];
+        yield 'ordinary property with a set hook' => ['final class Cell { public int $value = 0 { set => $value * 2; } }', 'access', '$cell = new Cell(); $cell->value = 3; return $cell->value;', '3', '6'];
+    }
+
+    public function testPromotedPropertiesWithoutHooksStaySupported(): void
+    {
+        $source = "final class Cell { #[\\PHPVerify\\Ensures('\$this->value === \$value')] public function __construct(public int \$value, private readonly int \$other) {} } #[\\PHPVerify\\Ensures('\$result === 3')] function access(): int { \$cell = new Cell(3, 4); return \$cell->value; }";
+
+        foreach (['__construct', 'access'] as $function) {
+            $result = $this->resultOf($source, $function);
+            self::assertSame(VerificationStatus::Verified, $result->status, $result->message);
+        }
     }
 
     /**
