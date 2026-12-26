@@ -127,7 +127,7 @@ class TryHandler implements StatementHandlerInterface, VariableEffectsInterface
      * Lists the classes the clauses match, in the order PHP tries them.
      *
      * Every name is resolved before the block runs, so a class of unknown ancestry is never taken for one that
-     * does not match.
+     * does not match. An empty body becomes an empty statement, so every caught path spends a step.
      *
      * @param Stmt\TryCatch $statement Try statement.
      * @param ExecutionContextInterface $context Context knowing the exception classes.
@@ -140,7 +140,7 @@ class TryHandler implements StatementHandlerInterface, VariableEffectsInterface
         foreach ($statement->catches as $clause) {
             $variable = $this->variable($clause);
             foreach ($clause->types as $type) {
-                $clauses[] = [$context->throwables()->matchable($type), $variable, $clause->stmts];
+                $clauses[] = [$context->throwables()->matchable($type), $variable, $clause->stmts ?: [new Stmt\Nop()]];
             }
         }
 

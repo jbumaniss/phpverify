@@ -133,6 +133,19 @@ final class ExceptionHandlingTest extends TestCase
         yield 'paths multiplied by finally stay within the step limit' => [$ensures('true'), str_repeat('try { any($x); } catch (\Exception) { } finally { $y = 1; } ', 12) . 'return 1;', $unknown, 'limit'];
     }
 
+    public function testPathsMultipliedByEmptyClausesStayWithinTheStepLimit(): void
+    {
+        $classes = implode(' ', array_map(static fn (int $n): string => "class Case{$n} extends \\RuntimeException {}", range(1, 50)));
+        $clauses = implode(' ', array_map(static fn (int $n): string => "catch (Case{$n}) {}", range(1, 50)));
+        $contract = "#[\\PHPVerify\\Ensures('true')] #[\\PHPVerify\\Throws(\\RuntimeException::class)]";
+        $source = "<?php {$classes} {$contract} function fail(int \$x): void { if (\$x > 0) { throw new \\RuntimeException(); } } {$contract} function subject(int \$x): void { "
+            . str_repeat("try { fail(\$x); } {$clauses} ", 2) . '}';
+        $results = array_column((new SourceVerifier(new Z3Solver(getenv('PHPVERIFY_Z3') ?: 'z3')))->verify($source), null, 'name');
+
+        self::assertSame(VerificationStatus::Unknown, $results['subject']->status);
+        self::assertStringContainsString('exploration limit exceeded', $results['subject']->message);
+    }
+
     public function testInvariantHoldsForAnObjectWhoseMethodThrew(): void
     {
         $source = '<?php ' . self::SOURCE . <<<'PHP'

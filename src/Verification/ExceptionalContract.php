@@ -49,12 +49,7 @@ final readonly class ExceptionalContract
      */
     public function permits(ThrowableType $exception): bool
     {
-        $remaining = $exception;
-        foreach (array_keys($this->conditions) as $class) {
-            $remaining = $remaining?->without($class);
-        }
-
-        return $remaining === null;
+        return array_filter(array_keys($this->conditions), static fn (string $class): bool => $exception->without($class) === null) !== [];
     }
 
     /**
