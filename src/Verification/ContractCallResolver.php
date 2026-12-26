@@ -132,10 +132,10 @@ final class ContractCallResolver implements ObjectCallResolverInterface
             SmtBuilder::and($present, $signature->refinement($scope), $requires->safe, $requires->term),
             $result,
             SmtBuilder::and($changed, $this->heaps->valueFacts($result, $after, $this->integers), $signature->returnRefinement($result->term), $ensures->safe, $ensures->term, $this->invariantsOf([...$passed, $result], $after, $state->path)),
+            $this->exceptions($contracts->throws, $bound, $frame, $before, $state),
             $after->withEntry($state->heap),
             SmtBuilder::and(...array_map(fn (FrameEntryData $entry): string => $this->permits($entry), $frame->entries)),
             $this->invariantsOf($passed, $before, $state->path),
-            $this->exceptions($contracts->throws, $bound, $frame, $before, $state),
         );
     }
 
@@ -274,7 +274,7 @@ final class ContractCallResolver implements ObjectCallResolverInterface
             SmtBuilder::and($signature->refinement($scope), $requires->safe, $requires->term),
             $result,
             SmtBuilder::and($signature->returnSort->domain($result->term, $this->integers), $signature->returnRefinement($result->term), $ensures->safe, $ensures->term),
-            exceptions: array_map(function (ExceptionalOutcomeData $outcome) use ($scope): CallExceptionData {
+            array_map(function (ExceptionalOutcomeData $outcome) use ($scope): CallExceptionData {
                 $condition = ($this->clauses)($outcome->ensures, $scope);
 
                 return new CallExceptionData($outcome->exception, SmtBuilder::and($condition->safe, $condition->term));
@@ -332,7 +332,7 @@ final class ContractCallResolver implements ObjectCallResolverInterface
             throw new UnsupportedException("Unsupported arguments of {$name->toString()}: only a message, a code and a previous exception are supported.");
         }
 
-        return new CallInstanceData(SmtBuilder::true(), ThrowableType::exactly($class, $throwables)->value(), SmtBuilder::true());
+        return new CallInstanceData(SmtBuilder::true(), ThrowableType::exactly($class, $throwables)->value(), SmtBuilder::true(), []);
     }
 
     /**
@@ -357,7 +357,7 @@ final class ContractCallResolver implements ObjectCallResolverInterface
                 : $after->withStored($property, $reference, $this->defaultValue($property));
         }
 
-        return new CallInstanceData(SmtBuilder::true(), new ExpressionData($type, $reference), $allocated, $after);
+        return new CallInstanceData(SmtBuilder::true(), new ExpressionData($type, $reference), $allocated, [], $after);
     }
 
     /**
@@ -397,10 +397,10 @@ final class ContractCallResolver implements ObjectCallResolverInterface
             SmtBuilder::and($signature->refinement($scope), $requires->safe, $requires->term),
             $object,
             SmtBuilder::and(...[...$facts, $ensures->safe, $ensures->term, $this->invariantsOf([...array_values($scope), $object], $after, $state->path)]),
+            $this->exceptions($contracts->throws, $scope, $frame, $before, $state),
             $after->withEntry($heap),
             SmtBuilder::and(...array_map(fn (FrameEntryData $entry): string => $this->permits($entry), $frame->entries)),
             $this->invariantsOf(array_values($scope), $before, $state->path),
-            $this->exceptions($contracts->throws, $scope, $frame, $before, $state),
         );
     }
 

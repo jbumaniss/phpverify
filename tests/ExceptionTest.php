@@ -9,7 +9,9 @@ use PhpParser\Node\Stmt;
 use PhpParser\ParserFactory;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use PHPVerify\Analysis\Data\CallInstanceData;
 use PHPVerify\Analysis\Data\CompletionData;
+use PHPVerify\Analysis\Data\ExecutionResultData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\ExecutionContextInterface;
@@ -347,6 +349,25 @@ final class ExceptionTest extends TestCase
 
         self::assertSame(VerificationStatus::Unknown, (new SourceVerifier($solver, $parser))->verify($source)[0]->status);
         self::assertSame(VerificationStatus::Verified, (new SourceVerifier($solver, $parser, $functions))->verify($source)[0]->status);
+    }
+
+    public function testExtensionsCannotOmitExceptions(): void
+    {
+        foreach ([ExecutionResultData::class => 'throws', CallInstanceData::class => 'exceptions'] as $class => $name) {
+            $parameters = array_column((new \ReflectionMethod($class, '__construct'))->getParameters(), null, 'name');
+
+            self::assertFalse($parameters[$name]->isOptional(), $class);
+        }
+    }
+
+    public function testManyDeclarationsPermitOnlyMatchingExceptions(): void
+    {
+        $classes = implode(' ', array_map(static fn (int $n): string => "class Case{$n} extends \\RuntimeException {}", range(1, 20)));
+        $throws = implode(' ', array_map(static fn (int $n): string => "#[\\PHPVerify\\Throws(Case{$n}::class)]", range(1, 20)));
+        $source = "{$classes} #[\\PHPVerify\\Ensures('true')] {$throws} function subject(int \$x): void { throw new %s(); }";
+
+        $this->assertResult(sprintf($source, 'Case20'), 'subject', VerificationStatus::Verified);
+        $this->assertResult(sprintf($source, '\RuntimeException'), 'subject', VerificationStatus::Unknown, 'Cannot establish exception coverage.');
     }
 
     public function testCustomHandlerCompletesThroughEnclosingConstructs(): void

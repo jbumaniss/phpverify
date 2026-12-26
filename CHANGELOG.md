@@ -21,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `ObligationEnum` gained `ExceptionCoverage` and `ContractKindEnum` gained `Throws`. Migration: an exhaustive `match` over them needs an arm.
 - `ExecutionEngine::analyse()` takes an optional `ThrowableClassesInterface` last. Migration: an override adds the parameter and passes it on.
 - `SideEffectEvaluator`'s constructor takes the `CompletionStack` before the call resolver, and `LoopContext`'s an optional one last. Migration: direct construction passes the stack of the analysed body.
+- `ExecutionResultData` requires `$throws` and `CallInstanceData` requires `$exceptions` as its fourth argument, before `$heap`, so an extension that rebuilds one cannot drop exceptions unnoticed. Migration: pass on the exceptions of the original, or `[]` for a call that cannot throw.
 - A handler's `VariableEffectsInterface::modifiedVariables()` must include changes on paths ending in a completion, since an enclosing `try` may resume them. Migration: a custom handler that returns or throws lists the variables its expressions change; an omission inside a loop gives unknown.
 
 ## [0.6.1] - 2026-12-26
