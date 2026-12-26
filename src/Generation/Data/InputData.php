@@ -42,6 +42,6 @@ final readonly class InputData
      */
     public function describe(): string
     {
-        return implode(', ', array_map(static fn (string $name, ValueInterface $value): string => "\${$name} = {$value->describe()}", array_keys($this->values), $this->values));
+        return implode(', ', array_map(static fn (string $name, ValueInterface $value): string => "\${$name} = {$value->code()}", array_keys($this->values), $this->values));
     }
 }

@@ -28,7 +28,7 @@ final readonly class EnumCaseValue implements ValueInterface
     }
 
     /** @inheritDoc */
-    public function describe(): string
+    public function code(): string
     {
         return "\\{$this->enum->name()}::{$this->case}";
     }

@@ -24,9 +24,9 @@ interface ValueInterface
     public function equals(ExpressionData $symbol, ?HeapData $heap = null): string;
 
     /**
-     * Describes the value in PHP syntax; equal descriptions denote equal values.
+     * Writes the PHP expression that creates the value, valid in every namespace; equal values have equal expressions.
      *
-     * @return string Description.
+     * @return string PHP expression.
      */
-    public function describe(): string;
+    public function code(): string;
 }

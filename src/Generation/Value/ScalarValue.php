@@ -35,8 +35,31 @@ final readonly class ScalarValue implements ValueInterface
     }
 
     /** @inheritDoc */
-    public function describe(): string
+    public function code(): string
     {
-        return $this->value === null ? 'null' : var_export($this->value, true);
+        return match (true) {
+            $this->value === null => 'null',
+            $this->value === PHP_INT_MAX => '\PHP_INT_MAX',
+            $this->value === PHP_INT_MIN => '\PHP_INT_MIN',
+            is_string($this->value) && preg_match('/^[\x20-\x7e]*$/D', $this->value) !== 1 => self::escaped($this->value),
+            default => var_export($this->value, true),
+        };
+    }
+
+    /**
+     * Writes a string with bytes other than printable ASCII as escape sequences.
+     *
+     * @param string $value Bytes.
+     * @return string Double-quoted PHP string.
+     */
+    private static function escaped(string $value): string
+    {
+        $characters = array_map(static fn (string $byte): string => match (true) {
+            in_array($byte, ['"', '\\', '$'], true) => '\\' . $byte,
+            preg_match('/^[\x20-\x7e]$/D', $byte) === 1 => $byte,
+            default => sprintf('\x%02x', ord($byte)),
+        }, str_split($value));
+
+        return '"' . implode('', $characters) . '"';
     }
 }

@@ -27,6 +27,7 @@ use PHPVerify\Analysis\Heap\HeapScope;
 use PHPVerify\Analysis\Semantics\MathematicalIntegerSemantics;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\ObjectType;
+use PHPVerify\Analysis\Type\VoidType;
 use PHPVerify\Contract\ClassRegistry;
 use PHPVerify\Contract\ContractReader;
 use PHPVerify\Contract\LoopContractReader;

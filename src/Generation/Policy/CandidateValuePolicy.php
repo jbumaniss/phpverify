@@ -62,7 +62,7 @@ class CandidateValuePolicy
             $type instanceof NullableType => [new ScalarValue(null), ...$this->boundary($type->inner, $literals)],
             $type->equals(SortEnum::Int) => self::scalars([0, 1, -1, ...self::near($literals->integers), PHP_INT_MAX, PHP_INT_MIN]),
             $type->equals(SortEnum::Bool) => self::scalars([true, false]),
-            $type->equals(new ByteStringType()) => self::scalars(['', '0', ...$literals->strings, ...$this->lengths($literals->integers)]),
+            $type->equals(new ByteStringType()) => self::scalars(['', '0', ' ', ...$literals->strings, ...$this->lengths($literals->integers)]),
             $type instanceof EnumType => $this->cases($type),
             default => throw new UnsupportedException("Inputs of type {$type->name()} cannot be generated."),
         });
@@ -151,7 +151,7 @@ class CandidateValuePolicy
     {
         $distinct = [];
         foreach ($values as $value) {
-            $distinct[$value->describe()] ??= $value;
+            $distinct[$value->code()] ??= $value;
         }
 
         return array_values($distinct);

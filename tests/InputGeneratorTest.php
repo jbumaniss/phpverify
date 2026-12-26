@@ -57,7 +57,7 @@ final class InputGeneratorTest extends TestCase
         ];
         yield 'literals and their neighbours' => [
             '#[\PHPVerify\Ensures(\'$result === ($x >= 18)\')] function f(int $x): bool { return $x >= 18; }',
-            ['$x = 3', '$x = 0', '$x = 1', '$x = -1', '$x = 18', '$x = 19', '$x = 17', '$x = 9223372036854775807', '$x = ' . var_export(PHP_INT_MIN, true)],
+            ['$x = 3', '$x = 0', '$x = 1', '$x = -1', '$x = 18', '$x = 19', '$x = 17', '$x = \PHP_INT_MAX', '$x = \PHP_INT_MIN'],
         ];
         yield 'negative literals' => [
             '#[\PHPVerify\Ensures(\'true\')] function f(int $x): int { if ($x < -40) { return 1; } return 2; }',
@@ -85,7 +85,7 @@ final class InputGeneratorTest extends TestCase
         ];
         yield 'strings of the source and strings of the lengths it names' => [
             '#[\PHPVerify\Ensures(\'true\')] function f(string $s): int { if ($s === "vip") { return 1; } if (\strlen($s) > 3) { return 2; } return 3; }',
-            ["\$s = 'vip'", "\$s = 'hello'", "\$s = 'abc'", "\$s = ''", "\$s = '0'", "\$s = 'a'", "\$s = 'aa'", "\$s = 'aaa'", "\$s = 'aaaa'"],
+            ["\$s = 'vip'", "\$s = 'hello'", "\$s = 'abc'", "\$s = ''", "\$s = '0'", "\$s = ' '", "\$s = 'a'", "\$s = 'aa'", "\$s = 'aaa'", "\$s = 'aaaa'"],
         ];
         yield 'no parameters' => ['#[\PHPVerify\Ensures(\'$result === 1\')] function f(): int { return 1; }', ['']];
         yield 'exceptional paths of calls' => [

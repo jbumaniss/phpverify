@@ -69,7 +69,7 @@ class InputGenerator
                 }
                 $values = $this->atBoundary($exploration, $literals, $inputs[array_key_first($inputs)], $name, $value);
                 if ($values !== null) {
-                    self::add($inputs, new InputData($values, "boundary value {$value->describe()} of \${$name}"));
+                    self::add($inputs, new InputData($values, "boundary value {$value->code()} of \${$name}"));
                 }
             }
         } catch (GenerationLimitException $exception) {
