@@ -83,7 +83,7 @@ class ClassRegistry implements ClassModelsInterface
     {
         $model = $this->models[$key] ??= $this->build($key);
 
-        return $model instanceof UnsupportedException ? throw $model : $model;
+        return $model instanceof UnsupportedException ? throw new UnsupportedException($model->getMessage(), previous: $model) : $model;
     }
 
     /** @inheritDoc */

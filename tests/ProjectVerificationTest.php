@@ -222,6 +222,63 @@ final class ProjectVerificationTest extends TestCase
         self::assertSame(VerificationStatus::Verified, $result->status, $result->message);
     }
 
+    public function testUnsupportedClassIsLocatedInEachFileUsingIt(): void
+    {
+        $use = static fn (string $name, string $padding): string => "<?php\n{$padding}#[\\PHPVerify\\Ensures('true')]\nfunction {$name}(): int {\n\$value = new \\Lib\\Untyped();\nreturn 1; }";
+        $results = self::declarations([
+            'class' => '<?php namespace Lib; final class Untyped { public $value; }',
+            'first' => $use('first', ''),
+            'second' => $use('second', "\n\n\n\n\n\n"),
+        ]);
+
+        self::assertSame([4, 10], [$results['first']->causeLine, $results['second']->causeLine]);
+    }
+
+    public function testFunctionsLoadedByTheRunningProcessDoNotChangeResults(): void
+    {
+        if (!\function_exists('phpverify_loaded_helper')) {
+            eval('function phpverify_loaded_helper(): void {}');
+        }
+        $source = <<<'PHP'
+            <?php
+            namespace Shop;
+            use PHPVerify\{Ensures, Modifies, Requires};
+            final class Counter
+            {
+                private int $count;
+                #[Ensures('$this->count === 0')]
+                public function __construct() { $this->count = 0; }
+                #[Ensures('$result === $this->count')]
+                public function count(): int { return $this->count; }
+                #[Requires('$this->count < 1000')]
+                #[Modifies('$this->count')]
+                #[Ensures('$this->count === \PHPVerify\old($this->count) + 1')]
+                public function increment(): void { $this->count = $this->count + 1; }
+            }
+            #[Requires('$counter->count < 1000')]
+            #[Modifies('$counter->count')]
+            #[Ensures('$counter->count === \PHPVerify\old($counter->count) + 1')]
+            function phpverify_loaded_helper(Counter $counter): void { $counter->increment(); }
+            #[Ensures('$result === 3')]
+            function three(): int
+            {
+                $counter = new Counter();
+                $i = 0;
+                /**
+                 * @invariant 0 <= $i && $i <= 3 && $counter->count === $i
+                 * @variant 3 - $i
+                 */
+                while ($i < 3) { phpverify_loaded_helper($counter); $i = $i + 1; }
+
+                return $counter->count();
+            }
+            PHP;
+
+        $result = self::declarations(['shop' => $source])['Shop\three'];
+
+        self::assertSame(VerificationStatus::Verified, $result->status, $result->message);
+    }
+
     public function testResultsKeepTheirFileAndOrder(): void
     {
         $files = self::verify(['src/twice.php' => self::TWICE, 'src/empty.php' => '<?php', 'src/Money.php' => self::MONEY]);

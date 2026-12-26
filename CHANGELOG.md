@@ -26,6 +26,7 @@ Project-wide verification, a shared runner with configuration and JSON reports, 
 - A declaration whose callee was verified after it, because methods of other classes share a name, is verified again instead of staying unknown.
 - A loop that changes object state abstracts only the classes the function may use, so unrelated classes no longer add to its cost.
 - `HeapScope::begin()` takes the classes a loop abstracts last. Migration: a custom caller passes the classes its analysis may use; using another class after such a loop gives unknown.
+- A loop that calls a function PHPVerify does not know assumes that it may run user code even if the running process has loaded a function of that name, so results do not depend on the entry point.
 - `SignatureReader::parameterName()` no longer rejects defaults, and `SignatureData` lists them last as `$defaults`. Migration: code that copies a `SignatureData` passes them on; an override that must keep rejecting defaults does so itself.
 
 ### Known limitations

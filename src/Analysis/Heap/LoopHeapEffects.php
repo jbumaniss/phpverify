@@ -56,8 +56,19 @@ class LoopHeapEffects
     {
         return match (true) {
             $node instanceof Expr\New_, $node instanceof Expr\MethodCall, $node instanceof Expr\NullsafeMethodCall, $node instanceof Expr\StaticCall => true,
-            $node instanceof Expr\FuncCall => !$node->name instanceof Node\Name || !function_exists($node->name->getLast()),
+            $node instanceof Expr\FuncCall => !$node->name instanceof Node\Name\FullyQualified || !$this->isBuiltin($node->name->toString()),
             default => false,
         };
+    }
+
+    /**
+     * Tells whether PHP itself defines a function, whatever functions the process running the analysis has loaded.
+     *
+     * @param string $name Fully qualified function name without leading backslash.
+     * @return bool True for functions of PHP and its extensions.
+     */
+    private function isBuiltin(string $name): bool
+    {
+        return function_exists($name) && (new \ReflectionFunction($name))->isInternal();
     }
 }
