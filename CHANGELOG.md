@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- Named and unpacked arguments of object creations and method calls give unknown. Version 0.6.0 bound named arguments by position, so it could verify a contract PHP breaks when the names reorder them. Function and static method calls were not affected.
+
 ## [0.6.0] - 2026-12-26
 
 Sixth experimental release: object-oriented verification of final classes declared in the analysed source, with objects in a symbolic heap, constructors, properties, instance methods, modification frames, aliasing, loops that change object state, class invariants and interface contracts. See [Objects](README.md#objects). The verification engine is not yet independently validated and must not be relied on as the only evidence of correctness in production.
