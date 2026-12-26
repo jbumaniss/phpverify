@@ -90,7 +90,7 @@ All selected files are verified as one project: contracts, constructors and meth
 - An unqualified call in a namespace is not resolved to a function that only another file declares, since PHP falls back to a global function when that file is not loaded. Import it with `use function` or write its fully qualified name.
 - A name no selected file declares, such as a class of a dependency, gives **unknown**.
 
-The result assumes that the declarations found are the ones the application loads: other files must not declare the same names, and `class_alias()` is not modelled. Results are reported per file through `SourceVerifier::verifyProject()`; `SourceVerifier::verify()` still analyses one source on its own. Memory grows with the project (about 75 MB for 2,000 small files), so very large selections may need a higher `memory_limit`.
+The result assumes that the declarations found are the ones the application loads: other files must not declare the same names, and `class_alias()` is not modelled. Results are reported per file through `SourceVerifier::verifyProject()`; `SourceVerifier::verify()` still analyses one source on its own. Memory grows with the project (40 to 75 MB for 2,000 small files, depending on their contents), so very large selections may need a higher `memory_limit`.
 
 ### Laravel
 
