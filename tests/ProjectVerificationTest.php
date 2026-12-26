@@ -4,8 +4,15 @@ declare(strict_types=1);
 
 namespace PHPVerify\Tests;
 
+use PhpParser\NodeTraverser;
+use PhpParser\NodeVisitor\NameResolver;
+use PhpParser\ParserFactory;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use PHPVerify\Analysis\Exception\UnsupportedException;
+use PHPVerify\Analysis\Heap\HeapScope;
+use PHPVerify\Contract\ClassRegistry;
+use PHPVerify\Contract\TypeMapper;
 use PHPVerify\Project\Data\FileResultData;
 use PHPVerify\Project\Data\SourceFileData;
 use PHPVerify\Solver\Z3Solver;
@@ -300,5 +307,33 @@ final class ProjectVerificationTest extends TestCase
     {
         return (new SourceVerifier(new Z3Solver(getenv('PHPVERIFY_Z3') ?: 'z3')))
             ->verifyProject(array_map(static fn (string $path, string $source): SourceFileData => new SourceFileData($path, $source), array_keys($files), $files));
+    }
+
+    public function testMethodsNamedAlikeAreNotMistakenForARecursion(): void
+    {
+        $files = [
+            new SourceFileData('caller.php', '<?php final class Caller { #[PHPVerify\Ensures(\'$result === 1\')] public function run(Target $target): int { return $target->go(); } }'),
+            new SourceFileData('target.php', '<?php final class Target { #[PHPVerify\Ensures(\'$result === 1\')] public function go(): int { return 1; } }'),
+            new SourceFileData('other.php', '<?php final class Other { #[PHPVerify\Ensures(\'$result === 1\')] public function go(Caller $caller, Target $target): int { return $caller->run($target); } }'),
+        ];
+
+        foreach ((new SourceVerifier(new Z3Solver(getenv('PHPVERIFY_Z3') ?: 'z3')))->verifyProject($files) as $file) {
+            self::assertSame(VerificationStatus::Verified, $file->results[0]->status, $file->results[0]->message);
+        }
+    }
+
+    public function testClassTheLoopAbstractionMissedCannotBeUsedAfterIt(): void
+    {
+        $parser = (new ParserFactory())->createForHostVersion();
+        $nodes = (new NodeTraverser(new NameResolver()))->traverse($parser->parse('<?php final class Known { public int $x = 0; } final class Missed { public int $y = 0; } while (true) { $known->x = 1; }') ?? []);
+        [$known, $missed] = (new ClassRegistry(array_values($nodes), new TypeMapper()))->supportedModels();
+        $heaps = new HeapScope();
+        $heaps->begin('heap', classes: [$known]);
+        $heaps->abstractLoop($nodes[2], $heaps->entry() ?? self::fail('No heap.'));
+        $heaps->touch($known);
+
+        $this->expectException(UnsupportedException::class);
+        $this->expectExceptionMessage('Unsupported use of Missed after a loop');
+        $heaps->touch($missed);
     }
 }
