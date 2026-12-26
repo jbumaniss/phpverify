@@ -136,6 +136,9 @@ final readonly class ValueEstablisher
             $equations[] = SmtBuilder::apply('=', self::SYMBOL . $index, $term->term);
         }
         $result = $this->solver->check($symbols, SmtBuilder::and($condition, ...$equations));
+        if ($result->model === null) {
+            $this->solver->leaveOpen();
+        }
 
         return array_map(
             fn (int $index): ?ValueInterface => $result->status === SolverStatus::Satisfiable ? $this->models->read((string) $result->model, self::SYMBOL . $index, $terms[$index]->sort) : null,

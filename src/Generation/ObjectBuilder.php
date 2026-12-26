@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PHPVerify\Generation;
 
 use PHPVerify\Analysis\Data\ExpressionData;
+use PHPVerify\Analysis\Data\HeapData;
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Smt\PhpArraySmt;
@@ -147,6 +148,7 @@ final readonly class ObjectBuilder
         }
         $symbols = [...$exploration->symbols, ...$symbols];
         $left = $changed = [];
+        $entry = $exploration->entry ?? throw new \LogicException('No heap.');
         foreach ($exploration->returns as $return) {
             $heap = $return->point->heap ?? throw new \LogicException('No heap.');
             $values = array_map(static fn (string $name): string => SmtBuilder::apply('=', $terms[$name]->term, $heap->read($properties[$name], $object->term)), array_keys($properties));
@@ -154,7 +156,8 @@ final readonly class ObjectBuilder
             $unchanged = [];
             foreach ($input->values as $name => $value) {
                 if ($value instanceof ObjectValue) {
-                    $unchanged[] = $value->equals($exploration->signature->parameters[$name], $heap);
+                    $parameter = $exploration->signature->parameters[$name];
+                    array_push($unchanged, $value->equals($parameter, $heap), ...$this->sameReferences($value, $name, $parameter, $entry, $heap));
                 }
             }
             $changed[] = SmtBuilder::and($return->point->path, SmtBuilder::not(SmtBuilder::and(...$unchanged)));
@@ -179,6 +182,25 @@ final readonly class ObjectBuilder
         }
 
         return new ObjectValue($type, $input->values, $state, $held);
+    }
+
+    /**
+     * Builds the conditions that an object still holds the very objects it held before, not only equal ones.
+     *
+     * @param ObjectValue $object Argument.
+     * @param string $name Parameter name.
+     * @param ExpressionData $parameter Symbolic parameter.
+     * @param HeapData $before Object state at the call.
+     * @param HeapData $after Object state after it.
+     * @return list<string> Boolean SMT terms.
+     */
+    private function sameReferences(ObjectValue $object, string $name, ExpressionData $parameter, HeapData $before, HeapData $after): array
+    {
+        return array_map(
+            static fn (array $old, array $new): string => SmtBuilder::apply('=', $old[2], $new[2]),
+            $object->references($name, $parameter, $before),
+            $object->references($name, $parameter, $after),
+        );
     }
 
     /**

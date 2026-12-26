@@ -8,8 +8,11 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\ByteStringType;
+use PHPVerify\Generation\Data\SkippedInputData;
+use PHPVerify\Generation\Data\TestPlanData;
 use PHPVerify\Generation\ModelReader;
 use PHPVerify\Generation\PhpUnit\GeneratedFileMarker;
+use PHPVerify\Generation\Policy\GenerationLimitsPolicy;
 use PHPVerify\Generation\Value\ScalarValue;
 use PHPVerify\Solver\Solver;
 use PHPVerify\Solver\SolverResult;
@@ -74,6 +77,10 @@ final class ExpectationTest extends GeneratedTestsTestCase
         yield 'methods of the same test name' => [
             'final class M { #[Ensures(\'$result === 1\')] public static function a_b(): int { return 1; } #[Ensures(\'$result === 2\')] public static function aB(): int { return 2; } }',
             ['return 1' => 'return 2', 'return 2' => 'return 1'],
+        ];
+        yield 'exceptions whose names differ only in the place of the separators' => [
+            'namespace A; final class BC extends \RuntimeException {} namespace AB; final class C extends \RuntimeException {} namespace Shop; #[\PHPVerify\Ensures(\'$x > 0 && $x < 10 && $result === $x\')] #[\PHPVerify\Throws(\A\BC::class, ensures: \'$x <= 0\')] #[\PHPVerify\Throws(\AB\C::class, ensures: \'$x >= 10\')] function clash(int $x): int { if ($x <= 0) { throw new \A\BC(); } if ($x >= 10) { throw new \AB\C(); } return $x; }',
+            ['throw new \A\BC()' => 'throw new \AB\C()', 'throw new \AB\C()' => 'throw new \A\BC()'],
         ];
         yield 'calls of verified functions' => [
             '#[Requires(\'$x < 100 && $x > -100\')] #[Ensures(\'$result === $x * 2\')] function twice(int $x): int { return $x + $x; } #[Requires(\'$x < 10 && $x > -10\')] #[Ensures(\'$result === $x * 4\')] function four(int $x): int { return twice(twice($x)); }',
@@ -163,6 +170,47 @@ final class ExpectationTest extends GeneratedTestsTestCase
 
         self::assertSame([], $plan->cases);
         self::assertSame(['the solver did not decide the outcome'], self::reasons($plan));
+    }
+
+    public function testPlansTellWhetherEverythingWasDecided(): void
+    {
+        $source = '#[Ensures(\'$result === 1\')] function sure(): int { return 1; } #[Ensures(\'$result > 0\')] function weak(): int { return 1; } #[Ensures(\'$result === 1\')] function wrong(): int { return 2; } final class C { public function __construct() {} } #[Ensures(\'$result === 1\')] function unbuilt(?C $c): int { return 1; } final class H { #[Ensures(\'$result === 1\')] private static function hidden(): int { return 1; } }';
+
+        self::assertSame(
+            ['sure' => true, 'weak' => true, 'wrong' => false, 'unbuilt' => false, 'H::hidden' => true],
+            array_map(static fn (TestPlanData $plan): bool => $plan->decided, $this->plansOf($source)),
+        );
+        self::assertFalse($this->plansOf('#[Ensures(\'$result === $x\')] function f(int $x): int { return $x; }', new GenerationLimitsPolicy(solverCalls: 4))['f']->decided);
+    }
+
+    /**
+     * @param list<string> $large Inputs that are not tried.
+     */
+    #[DataProvider('repetitions')]
+    public function testLargeIntegersAreNotTriedWhereCodeRepeats(string $source, array $large): void
+    {
+        $plan = $this->plansOf($source, new GenerationLimitsPolicy(repetitions: 100))['f'];
+
+        self::assertNotSame([], $plan->cases);
+        self::assertSame($large, array_values(array_map(
+            static fn (SkippedInputData $input): string => $input->input->describe(),
+            array_filter($plan->skipped, static fn (SkippedInputData $input): bool => $input->reason === 'the code has a loop, which integers beyond 100 may repeat for too long'),
+        )));
+    }
+
+    /**
+     * @return iterable<string, array{string, list<string>}>
+     */
+    public static function repetitions(): iterable
+    {
+        $loop = '#[Ensures(\'$result === 0\')] function down(int $n): int { /** @invariant true @variant $n */ while ($n > 0) { $n = $n - 1; } return 0; } ';
+        $limits = ['$x = \PHP_INT_MAX', '$x = \PHP_INT_MIN'];
+        yield 'own loop' => [str_replace(['down(int $n)', '$n'], ['f(int $x)', '$x'], $loop), $limits];
+        yield 'loop of a callee' => [$loop . '#[Ensures(\'$result === 0\')] function g(int $x): int { return down($x); } #[Ensures(\'$result === 0\')] function f(int $x): int { return g($x); }', $limits];
+        yield 'loop of a constructor' => [$loop . 'final readonly class P { #[Ensures(\'$this->n === $n\')] public function __construct(public int $n) { down($n); } } #[Ensures(\'$result === 1\')] function f(P $x): int { return 1; }', ['$x = new \P(\PHP_INT_MAX)', '$x = new \P(\PHP_INT_MIN)']];
+        yield 'elements of arrays' => ['/** @param list<int> $x */ #[Ensures(\'$result === 0\')] function f(array $x): int { $n = $x[0] ?? 0; /** @invariant true @variant $n */ while ($n > 0) { $n = $n - 1; } return 0; }', ['$x = [\PHP_INT_MAX]', '$x = [\PHP_INT_MIN]']];
+        yield 'no loop' => ['#[Ensures(\'$result === $x\')] function f(int $x): int { return $x; }', []];
+        yield 'loops over arrays only' => ['/** @param list<int> $x */ #[Ensures(\'$result === 0\')] function f(array $x): int { /** @invariant true */ foreach ($x as $v) { } return 0; }', []];
     }
 
     public function testRenderingIsReproducible(): void

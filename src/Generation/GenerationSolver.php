@@ -19,6 +19,8 @@ final class GenerationSolver
 
     private int $undecided = 0;
 
+    private bool $decided = true;
+
     /**
      * @param Solver $solver Decides satisfiability.
      * @param GenerationLimitsPolicy $limits Most queries and most undecided ones.
@@ -26,11 +28,38 @@ final class GenerationSolver
     public function __construct(private readonly Solver $solver, private readonly GenerationLimitsPolicy $limits) {}
 
     /**
-     * Starts the generation for another function with the full limits.
+     * Starts the generation for another function.
      */
     public function begin(): void
     {
+        $this->decided = true;
+        $this->proceed();
+    }
+
+    /**
+     * Starts the next step of the same function with the full limits.
+     */
+    public function proceed(): void
+    {
         $this->calls = $this->undecided = 0;
+    }
+
+    /**
+     * Records that an answer needed for the current function was not obtained.
+     */
+    public function leaveOpen(): void
+    {
+        $this->decided = false;
+    }
+
+    /**
+     * Tells whether every query of the current function was answered within the limits.
+     *
+     * @return bool False when another solver or machine might have answered more.
+     */
+    public function hasDecided(): bool
+    {
+        return $this->decided;
     }
 
     /**
@@ -44,11 +73,15 @@ final class GenerationSolver
     public function check(array $symbols, string $formula): SolverResult
     {
         if (++$this->calls > $this->limits->maxSolverCalls()) {
+            $this->leaveOpen();
             throw new GenerationLimitException("The limit of {$this->limits->maxSolverCalls()} solver queries was reached.");
         }
         $result = $this->solver->check($symbols, $formula);
-        if ($result->status === SolverStatus::Unknown && ++$this->undecided > $this->limits->maxUndecided()) {
-            throw new GenerationLimitException("The solver left more than {$this->limits->maxUndecided()} queries undecided.");
+        if ($result->status === SolverStatus::Unknown) {
+            $this->leaveOpen();
+            if (++$this->undecided > $this->limits->maxUndecided()) {
+                throw new GenerationLimitException("The solver left more than {$this->limits->maxUndecided()} queries undecided.");
+            }
         }
 
         return $result;

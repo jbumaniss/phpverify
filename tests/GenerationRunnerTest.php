@@ -6,11 +6,17 @@ namespace PHPVerify\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use PHPVerify\Generation\TestPlanner;
 use PHPVerify\Runner\Data\GenerationReportData;
 use PHPVerify\Runner\Data\GenerationRequestData;
 use PHPVerify\Runner\Data\RunRequestData;
 use PHPVerify\Runner\Data\TestFileReportData;
 use PHPVerify\Runner\GenerationRunner;
+use PHPVerify\Solver\Solver;
+use PHPVerify\Solver\SolverResult;
+use PHPVerify\Solver\SolverStatus;
+use PHPVerify\Solver\Z3Solver;
+use PHPVerify\SourceVerifier;
 
 /**
  * Generation of test files from source discovery to the report, and the protection of files people wrote.
@@ -108,6 +114,71 @@ final class GenerationRunnerTest extends TestCase
         self::assertSame([self::STOCK_TEST => 'current'], $this->states($this->generate(paths: ['src/Stock.php'])), 'Nothing is known about sources outside the run.');
         unlink("{$this->directory}/src/functions.php");
         self::assertSame('obsolete', $this->states($this->generate(paths: ['src/Stock.php']))[self::ADULT_TEST]);
+    }
+
+    public function testTestsAreNotRemovedBecauseTheSolverWasUndecided(): void
+    {
+        $this->generate();
+        $written = $this->read(self::STOCK_TEST);
+
+        foreach ([true, false] as $check) {
+            $report = $this->generate(check: $check, undecided: '3');
+            self::assertSame([self::STOCK_TEST => 'retained', self::ADULT_TEST => 'retained'], $this->states($report));
+            self::assertSame(0, $report->exitCode());
+            self::assertSame($written, $this->read(self::STOCK_TEST));
+        }
+
+        self::assertSame('overwritten', $this->states($this->generate(overwrite: [self::STOCK_TEST], undecided: '3'))[self::STOCK_TEST]);
+        self::assertNotSame($written, $this->read(self::STOCK_TEST));
+    }
+
+    public function testFilesNeedApprovalWhereAnUpdateWouldAlsoRemoveUndecidedTests(): void
+    {
+        $source = "<?php\nnamespace Shop;\nfinal class Stock {\n    #[\\PHPVerify\\Ensures('\$result === 1')]\n    public static function one(): int { return 1; }\n    #[\\PHPVerify\\Ensures('\$result === \$x')]\n    public static function same(int \$x): int { return \$x; }\n}\n";
+        $this->files(['src/Stock.php' => $source]);
+        $this->generate();
+        $written = $this->read(self::STOCK_TEST);
+
+        foreach ([str_replace('1', '2', $source), str_replace('one()', 'first()', $source), str_replace(["    #[\\PHPVerify\\Ensures('\$result === 1')]\n", '    public static function one(): int { return 1; }'], '', $source)] as $changed) {
+            $this->files(['src/Stock.php' => $changed]);
+            foreach ([true, false] as $check) {
+                $report = $this->generate(check: $check, undecided: '3');
+                self::assertSame('undecided', $this->states($report)[self::STOCK_TEST]);
+                self::assertSame(1, $report->exitCode());
+                self::assertSame($written, $this->read(self::STOCK_TEST));
+            }
+        }
+        self::assertSame('updated', $this->states($this->generate())[self::STOCK_TEST], 'Everything was decided.');
+        self::assertStringNotContainsString('testOne', $this->read(self::STOCK_TEST));
+    }
+
+    public function testTestsOfUnverifiedDeclarationsAreReportedAndKept(): void
+    {
+        $this->generate();
+        $this->files(['src/functions.php' => str_replace('return $x >= 18', 'return $x > 18', self::FUNCTIONS)]);
+        $report = $this->generate();
+
+        self::assertSame([self::STOCK_TEST => 'current', self::ADULT_TEST => 'retained'], $this->states($report));
+        self::assertSame(0, $report->exitCode());
+        self::assertStringStartsWith('Not verified (disproved): ', $report->declarations[1]->plan->notes[0]);
+    }
+
+    public function testUnreadableDirectoriesAreReportedBeforeAnythingIsWritten(): void
+    {
+        $locked = "{$this->directory}/tests/Contracts/locked";
+        mkdir($locked, recursive: true);
+        chmod($locked, 0);
+        try {
+            if (is_readable($locked)) {
+                self::markTestSkipped('This user may read every directory.');
+            }
+            $report = $this->generate();
+            self::assertSame(2, $report->exitCode());
+            self::assertSame('Cannot search for obsolete test files.', $report->problems[0]->message);
+            self::assertFileDoesNotExist("{$this->directory}/" . self::STOCK_TEST);
+        } finally {
+            chmod($locked, 0o700);
+        }
     }
 
     public function testSourcesAreNamedAlikeHoweverTheyAreSelected(): void
@@ -224,10 +295,21 @@ final class GenerationRunnerTest extends TestCase
      *
      * @param list<string> $overwrite
      * @param list<string> $paths
+     * @param string|null $undecided Integer the solver of generation does not decide any formula with.
      */
-    private function generate(bool $check = false, array $overwrite = [], array $paths = []): GenerationReportData
+    private function generate(bool $check = false, array $overwrite = [], array $paths = [], ?string $undecided = null): GenerationReportData
     {
-        return (new GenerationRunner())->generate(new GenerationRequestData(new RunRequestData($this->directory, $paths), $check, $overwrite));
+        $solver = new Z3Solver(getenv('PHPVERIFY_Z3') ?: 'z3');
+        $planner = $undecided === null ? null : TestPlanner::create(new SourceVerifier($solver), new class($solver, $undecided) implements Solver {
+            public function __construct(private readonly Solver $solver, private readonly string $undecided) {}
+
+            public function check(array $variables, string $formula): SolverResult
+            {
+                return preg_match("/ {$this->undecided}\\)/", $formula) === 1 ? new SolverResult(SolverStatus::Unknown) : $this->solver->check($variables, $formula);
+            }
+        });
+
+        return (new GenerationRunner(planner: $planner))->generate(new GenerationRequestData(new RunRequestData($this->directory, $paths), $check, $overwrite));
     }
 
     /**

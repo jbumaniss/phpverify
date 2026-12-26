@@ -35,6 +35,7 @@ final readonly class TestPlanner
      * @param ObjectBuilder $objects Constructs the objects inputs need.
      * @param InputGenerator $inputs Selects inputs.
      * @param ExpectationOracle $oracle Establishes outcomes.
+     * @param RepetitionGuard $repetitions Rejects inputs a loop may take too long for.
      */
     public function __construct(
         private SourceVerifier $verifier,
@@ -43,6 +44,7 @@ final readonly class TestPlanner
         private ObjectBuilder $objects,
         private InputGenerator $inputs,
         private ExpectationOracle $oracle,
+        private RepetitionGuard $repetitions,
     ) {}
 
     /**
@@ -68,7 +70,7 @@ final readonly class TestPlanner
         $inputs = new InputGenerator($bounded, $limits, $candidates, new WitnessFinder($bounded, $candidates));
         $values = new ValueEstablisher($bounded, $limits);
 
-        return new self($verifier, $bounded, $literals, new ObjectBuilder($verifier, $literals, $inputs, $values, $limits), $inputs, new ExpectationOracle($values));
+        return new self($verifier, $bounded, $literals, new ObjectBuilder($verifier, $literals, $inputs, $values, $limits), $inputs, new ExpectationOracle($values), new RepetitionGuard($limits));
     }
 
     /**
@@ -82,32 +84,34 @@ final readonly class TestPlanner
     {
         $obstacle = $this->obstacle($declaration);
         if ($obstacle !== null) {
-            return new TestPlanData($declaration, notes: [$obstacle]);
+            return new TestPlanData($declaration, notes: [$obstacle], decided: $declaration->result->status === VerificationStatus::Verified);
         }
         $cases = $skipped = [];
+        $material = null;
+        $this->solver->begin();
         try {
             $exploration = $this->verifier->explore($declaration, $project);
-            $this->solver->begin();
             $material = $this->objects->build(
                 array_values(array_map(static fn (ExpressionData $parameter): TypeInterface => $parameter->sort, $exploration->signature->parameters)),
                 $this->literals->read($declaration->function, $project->scope->classes()->enums()),
                 $project,
             );
-            $this->solver->begin();
+            $this->solver->proceed();
             $selection = $this->inputs->generate($exploration, $material);
         } catch (UnsupportedException $exception) {
-            return new TestPlanData($declaration, notes: [$exception->getMessage()]);
+            return new TestPlanData($declaration, notes: [$exception->getMessage()], decided: ($material?->obstacles ?? []) === [] && $this->solver->hasDecided());
         }
-        $this->solver->begin();
+        $this->solver->proceed();
         foreach ($selection->inputs as $input) {
             try {
+                $this->repetitions->admit($declaration->function, $input->values, $project);
                 $cases[] = new TestCaseData($input, $this->oracle->expect($exploration, $input));
             } catch (UnestablishedException|GenerationLimitException $exception) {
                 $skipped[] = new SkippedInputData($input, $exception->getMessage());
             }
         }
 
-        return new TestPlanData($declaration, $cases, $skipped, [...array_values($material->obstacles), ...$selection->notes]);
+        return new TestPlanData($declaration, $cases, $skipped, [...array_values($material->obstacles), ...$selection->notes], $material->obstacles === [] && $this->solver->hasDecided());
     }
 
     /**

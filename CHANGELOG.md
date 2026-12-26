@@ -12,7 +12,7 @@ Enums, and PHPUnit tests generated from verified contracts. See [Enums](README.m
 
 - Unit and backed enums as finite types of their own: parameters, return values, properties, array elements, nullable values, strict identity, exhaustive `match`, and use across files.
 - `->name`, `->value`, `cases()`, `from()` with `ValueError`, `tryFrom()`, enum methods with contracts, and contracts of implemented interfaces.
-- `phpverify generate-tests`, `phpverify:generate-tests` for Laravel and Symfony, and `GenerationRunner`: PHPUnit tests for verified declarations, with a read-only `--check`. Handwritten and edited files are changed only when named with `--overwrite`. The generated tests sample contracts and prove nothing.
+- `phpverify generate-tests`, `phpverify:generate-tests` for Laravel and Symfony, and `GenerationRunner`: PHPUnit tests for verified declarations, with a read-only `--check`. Handwritten and edited files are changed only when named with `--overwrite`, and tests are not removed only because a declaration is not verified or a solver query was undecided. The generated tests sample contracts and prove nothing.
 - Generated inputs from symbolic paths and boundary values, including arrays, and objects created by verified constructors. Expected outcomes are asserted only where the contract and every path determine them; other inputs are skipped with the reason.
 - `"tests"` in `phpverify.json`: `path` and `namespace` of generated tests.
 - `SourceVerifier::explore()` and `FunctionVerifier::explore()`: the paths, conditions and symbols of a declaration as `ExplorationData`. `SourceVerifier::verifiedProject()`: the declarations of a project with their results.
@@ -32,7 +32,8 @@ Enums, and PHPUnit tests generated from verified contracts. See [Enums](README.m
 - Enum traits, constants other than cases, ordering comparisons, `?->` and `from()` in contracts give unknown; see [Enums](README.md#enums).
 - Tests are generated for functions, static methods and methods of objects a verified constructor creates. States that need further method calls, object results, `void` effects and successful constructor calls are reported, not tested.
 - A weak contract determines few results, so most of its inputs are skipped.
-- Undecided solver queries can make the selection differ between Z3 versions or much slower machines, which `--check` then reports as outdated.
+- Undecided solver queries can make the selection differ between Z3 versions or much slower machines. Existing tests are then retained, and may be older than the contracts.
+- Inputs with integers beyond 10,000 are skipped where the code has a `while`, `do` or `for` loop. The running time of other inputs is not bounded.
 
 ## [0.9.0] - 2026-12-26
 

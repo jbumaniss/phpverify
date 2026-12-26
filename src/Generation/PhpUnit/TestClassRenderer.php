@@ -34,6 +34,9 @@ final readonly class TestClassRenderer
         They are examples, not a proof, and cover neither every input nor every execution path.
         TEXT;
 
+    private const string RETURNS = 'Returns';
+    private const string THROWS = 'Throws';
+
     /**
      * @param TestClassNamer $names Names the classes.
      * @param GeneratedFileMarker $marker Marks the files.
@@ -55,11 +58,15 @@ final readonly class TestClassRenderer
      */
     public function render(array $plans, string $namespace, string $source): ?GeneratedFileData
     {
-        $methods = $used = [];
+        $methods = $used = $undecided = [];
         $tests = 0;
         foreach ($plans as $plan) {
-            foreach ($this->groups($plan->cases) as $suffix => $cases) {
-                $name = self::unused(TestClassNamer::studly(ltrim($plan->declaration->function->name->toString(), '_')) . $suffix, $used);
+            $method = TestClassNamer::studly(ltrim($plan->declaration->function->name->toString(), '_'));
+            if (!$plan->decided) {
+                array_push($undecided, "test{$method}" . self::RETURNS, "test{$method}" . self::THROWS);
+            }
+            foreach ($this->groups($plan->cases) as $cases) {
+                $name = self::unused($method . self::suffix($cases[0]), $used);
                 $methods[] = $this->testMethods($plan, $name, $cases);
                 $tests += count($cases);
             }
@@ -79,26 +86,45 @@ final readonly class TestClassRenderer
             . "/**\n * Samples of the verified contracts of \\{$subject}.\n */\n"
             . "final class {$short} extends TestCase\n{\n" . implode("\n", $methods) . "}\n";
 
-        return new GeneratedFileData(str_replace('\\', '/', $relative) . '.php', $this->marker->mark($code, $source, self::NOTICE), $tests);
+        return new GeneratedFileData($this->path($plans[0]), $this->marker->mark($code, $source, self::NOTICE), $tests, $undecided);
     }
 
     /**
-     * Groups cases that share a test method.
+     * Returns the path of the file the tests of a plan belong to, whether or not there are any.
+     *
+     * @param TestPlanData $plan Plan.
+     * @return string Path relative to the directory of the generated tests.
+     */
+    public function path(TestPlanData $plan): string
+    {
+        return str_replace('\\', '/', $this->names->name($plan->declaration)) . '.php';
+    }
+
+    /**
+     * Groups cases that share a test method: those that return, and those that throw the same class.
      *
      * @param list<TestCaseData> $cases Cases.
-     * @return array<string, non-empty-list<TestCaseData>> Cases by the end of the method name.
+     * @return list<non-empty-list<TestCaseData>> Groups in order of appearance.
      */
     private function groups(array $cases): array
     {
         $groups = [];
         foreach ($cases as $case) {
-            $suffix = $case->expectation instanceof ThrowExpectation
-                ? 'Throws' . str_replace('\\', '', $case->expectation->class)
-                : 'Returns';
-            $groups[$suffix][] = $case;
+            $groups[$case->expectation instanceof ThrowExpectation ? $case->expectation->class : ''][] = $case;
         }
 
-        return $groups;
+        return array_values($groups);
+    }
+
+    /**
+     * Names the outcome of a case at the end of a method name; classes may share a name, which is not their identity.
+     *
+     * @param TestCaseData $case Case.
+     * @return string End of the method name.
+     */
+    private static function suffix(TestCaseData $case): string
+    {
+        return $case->expectation instanceof ThrowExpectation ? self::THROWS . str_replace('\\', '', $case->expectation->class) : self::RETURNS;
     }
 
     /**

@@ -34,6 +34,7 @@ final readonly class JsonGenerationReporter implements GenerationReporterInterfa
                 'tests' => count($declaration->plan->cases),
                 'skipped' => array_map(static fn (SkippedInputData $input): array => ['input' => $input->input->describe(), 'reason' => $input->reason], $declaration->plan->skipped),
                 'notes' => $declaration->plan->notes,
+                'decided' => $declaration->plan->decided,
             ], $report->declarations),
             'files' => array_map(static fn (TestFileReportData $file): array => ['file' => $file->path, 'state' => $file->state->value, 'tests' => $file->tests], $report->files),
             'problems' => array_map(static fn (ProblemData $problem): array => ['file' => $problem->path, 'message' => $problem->message], $report->problems),

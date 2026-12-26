@@ -17,6 +17,7 @@ readonly class GenerationLimitsPolicy
      * @param int $objects Most objects constructed per class.
      * @param int $depth Deepest nesting of constructed objects.
      * @param int $elements Most elements of an array that is compared.
+     * @param int $repetitions Largest integer, in either direction, given to code with a loop.
      */
     public function __construct(
         private int $solverCalls = 300,
@@ -26,6 +27,7 @@ readonly class GenerationLimitsPolicy
         private int $objects = 12,
         private int $depth = 3,
         private int $elements = 16,
+        private int $repetitions = 10_000,
     ) {}
 
     /**
@@ -96,5 +98,15 @@ readonly class GenerationLimitsPolicy
     public function maxElements(): int
     {
         return $this->elements;
+    }
+
+    /**
+     * Returns the largest integer given to code with a loop, which may repeat about as often.
+     *
+     * @return int Largest absolute value.
+     */
+    public function maxRepetitions(): int
+    {
+        return $this->repetitions;
     }
 }

@@ -105,6 +105,11 @@ final readonly class GenerationRunner
             return new GenerationReportData([], [], [...$run->problems, new ProblemData("Generation failed: {$exception->getMessage()}")]);
         }
         [$files, $collisions] = $this->render($declarations, $location, $paths);
+        try {
+            $others = $this->others($files, $declarations, $run->project, $location, $paths);
+        } catch (\UnexpectedValueException) {
+            return new GenerationReportData($declarations, [], [...$run->problems, ...$collisions, new ProblemData('Cannot search for obsolete test files.', $location->path)]);
+        }
         $approved = array_map($paths->absolute(...), $request->overwrite);
         $unused = array_map(static fn (string $path): ProblemData => new ProblemData('No tests are generated for this file, so it is not overwritten.', $path), array_values(array_diff($approved, array_keys($files))));
         $problems = [...$run->problems, ...$collisions, ...$unused];
@@ -113,15 +118,15 @@ final readonly class GenerationRunner
         foreach ($files as $path => $file) {
             try {
                 $state = $write
-                    ? $this->store->store($path, $file->content, in_array($path, $approved, true))
-                    : $this->store->state($path, $file->content);
+                    ? $this->store->store($path, $file, in_array($path, $approved, true))
+                    : $this->store->state($path, $file);
                 $reports[] = new TestFileReportData($paths->relative($path), $state, $file->tests);
             } catch (\RuntimeException $exception) {
                 $problems[] = new ProblemData($exception->getMessage(), $paths->relative($path));
             }
         }
 
-        return new GenerationReportData($declarations, [...$reports, ...$this->obsolete($files, $run->project, $location, $paths)], $problems);
+        return new GenerationReportData($declarations, [...$reports, ...$others], $problems);
     }
 
     /**
@@ -176,24 +181,33 @@ final readonly class GenerationRunner
     }
 
     /**
-     * Finds generated files the analysed sources no longer give tests for.
+     * Finds generated files the analysed sources give no tests for: obsolete ones, and those of declarations whose
+     * outcomes were not established this time.
      *
      * Files generated from existing sources outside this run are left alone, since nothing is known about them.
      *
      * @param array<string, GeneratedFileData> $files Current files by absolute path.
+     * @param list<DeclarationPlanData> $declarations Plans.
      * @param VerifiedProjectData $project Verified project.
      * @param TestLocationData $location Place of the tests.
      * @param PathResolver $paths Paths of the run.
-     * @return list<TestFileReportData> Obsolete files.
+     * @return list<TestFileReportData> Obsolete and retained files.
+     * @throws \UnexpectedValueException When a directory of the tests cannot be read.
      */
-    private function obsolete(array $files, VerifiedProjectData $project, TestLocationData $location, PathResolver $paths): array
+    private function others(array $files, array $declarations, VerifiedProjectData $project, TestLocationData $location, PathResolver $paths): array
     {
         $analysed = array_map(static fn (VerifiedFileData $file): string => $paths->relative($file->path), $project->files);
-        $obsolete = array_filter(
+        $undecided = [];
+        foreach ($declarations as $declaration) {
+            if (!$declaration->plan->decided) {
+                $undecided[$paths->absolute("{$location->path}/{$this->renderer->path($declaration->plan)}")] = true;
+            }
+        }
+        $others = array_filter(
             array_diff_key($this->store->generated($paths->absolute($location->path)), $files),
             static fn (string $source): bool => in_array($source, $analysed, true) || !file_exists($paths->absolute($source)),
         );
 
-        return array_map(static fn (string $path): TestFileReportData => new TestFileReportData($paths->relative($path), TestFileStateEnum::Obsolete, 0), array_keys($obsolete));
+        return array_map(static fn (string $path): TestFileReportData => new TestFileReportData($paths->relative($path), isset($undecided[$path]) ? TestFileStateEnum::Retained : TestFileStateEnum::Obsolete, 0), array_keys($others));
     }
 }
