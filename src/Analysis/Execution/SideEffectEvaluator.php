@@ -276,6 +276,10 @@ final class SideEffectEvaluator
     {
         $this->budget->spend();
         $calls = $this->calls ?? throw new UnsupportedException('Unsupported call: no callee contracts are available.');
+        if (($call instanceof Expr\New_ || $call instanceof Expr\MethodCall) && !$this->compiler->functions()->bindsByPosition($call)) {
+            throw new UnsupportedException("Unsupported arguments of {$call->getType()}: named and unpacked arguments are not supported.");
+        }
+
         $arguments = [];
         foreach (CallResultRule::arguments($call) as $argument) {
             $value = $this->compileScanned($argument, $state, $obligations);

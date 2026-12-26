@@ -40,6 +40,17 @@ final class MethodTest extends TestCase
         }
         PHP;
 
+    private const string PAIR = <<<'PHP'
+        final class Ordered
+        {
+            #[\PHPVerify\Ensures('$this->a === $a && $this->b === $b')]
+            public function __construct(public readonly int $a, public readonly int $b) {}
+
+            #[\PHPVerify\Ensures('$result === $x')]
+            public function first(int $x, int $y): int { return $x; }
+        }
+        PHP;
+
     #[DataProvider('methods')]
     public function testMethods(string $source, string $function, VerificationStatus $expected, ?string $message = null): void
     {
@@ -198,6 +209,26 @@ final class MethodTest extends TestCase
             #[\PHPVerify\Ensures('$result === 5')]
             function fresh(): int { $a = new Account(0); $a->deposit(5); return $a->balance(); }
             PHP, 'fresh', $verified];
+
+        yield 'named arguments of a constructor do not bind by position' => [self::PAIR . <<<'PHP'
+            #[\PHPVerify\Ensures('$result === 2')]
+            function named(): int { $p = new Ordered(b: 2, a: 1); return $p->a; }
+            PHP, 'named', $unknown, 'named and unpacked arguments'];
+
+        yield 'named arguments of a method do not bind by position' => [self::PAIR . <<<'PHP'
+            #[\PHPVerify\Ensures('$result === 2')]
+            function named(): int { $p = new Ordered(1, 2); return $p->first(y: 2, x: 1); }
+            PHP, 'named', $unknown, 'named and unpacked arguments'];
+
+        yield 'unpacked arguments of a constructor' => [self::PAIR . <<<'PHP'
+            #[\PHPVerify\Ensures('true')]
+            function unpacked(): int { $p = new Ordered(...[1, 2]); return $p->a; }
+            PHP, 'unpacked', $unknown, 'named and unpacked arguments'];
+
+        yield 'positional arguments bind by position' => [self::PAIR . <<<'PHP'
+            #[\PHPVerify\Ensures('$result === 3')]
+            function positional(): int { $p = new Ordered(1, 2); return $p->a + $p->first(2, 1); }
+            PHP, 'positional', $verified];
 
         yield 'method results follow the contract' => [<<<'PHP'
             #[\PHPVerify\Ensures('$result === 7')]
