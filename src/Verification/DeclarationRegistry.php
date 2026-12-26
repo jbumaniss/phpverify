@@ -13,7 +13,7 @@ use PHPVerify\Analysis\Enum\VisibilityEnum;
 use PHPVerify\Analysis\Policy\FunctionCallPolicy;
 
 /**
- * Unconditionally declared functions and static methods of one name-resolved source, and the calls that certainly invoke them.
+ * Unconditionally declared functions and static methods of the name-resolved source, and the calls that certainly invoke them.
  *
  * Only top-level functions and the static methods of top-level classes are indexed; a name declared twice
  * is ambiguous and never resolved.

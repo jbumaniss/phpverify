@@ -212,7 +212,11 @@ final class ControlFlowExecutor implements ExecutionContextInterface
         $next = [];
         foreach ($states as $state) {
             $this->budget->spend();
-            $after = $this->handlerFor($statement)->execute($statement, $state, $this);
+            try {
+                $after = $this->handlerFor($statement)->execute($statement, $state, $this);
+            } catch (UnsupportedException $exception) {
+                throw $exception->locate($statement->getStartLine());
+            }
             $this->size->reserve(...array_map(static fn (SymbolicStateData $branch): string => $branch->path, array_slice($after, 1)));
             $next = [...$next, ...$after];
         }

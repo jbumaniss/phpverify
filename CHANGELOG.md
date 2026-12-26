@@ -6,6 +6,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+Project-wide verification, a shared runner with configuration and JSON reports, default parameter values, and optional Laravel and Symfony commands.
+
+### Added
+
+- `SourceVerifier::verifyProject()` verifies several separately parsed files whose declarations use each other, and the command verifies all selected files this way. Names declared in several files are never resolved. See [Several files](README.md#several-files).
+- `VerificationRunner`, used by every entry point: source discovery, exclusions, `phpverify.json`, and text and JSON reports (`--config`, `--exclude`, `--format`). See [Running](README.md#running).
+- Default parameter values of functions, methods and constructors, including promoted parameters. See [Function calls](README.md#function-calls).
+- `phpverify:verify` for Laravel 12 and 13 (`PHPVerifyServiceProvider`) and Symfony 6.4, 7.4 and 8.2 (`PHPVerifyBundle`). Both are optional and need explicit registration; no dependency is added.
+- `VerificationResult::$class`, `declaration()` and `$causeLine`, the line of an unsupported statement; `UnsupportedException::locate()` and `sourceLine()`.
+- `examples/shop`: DTOs, a pricing service and order state transitions in several files.
+
+### Changed
+
+- The command verifies the files of one run together. A contract that was unknown because it used another file can now be verified or disproved, and so change the exit status. Migration: a name declared in several selected files is ambiguous for its users; run unrelated programs separately.
+- The text report names methods `Class::method`, lists files of a directory in name order and problems after the results. An argument starting with `-` is an option; write `--` before such a path.
+- Declarations with default parameters are analysed instead of giving unknown, and calls with a wrong number of arguments to them name the accepted range.
+- A property default is evaluated with program arithmetic. One that overflows, which PHP rejects, previously took its mathematical value and now gives unknown.
+- A declaration whose callee was verified after it, because methods of other classes share a name, is verified again instead of staying unknown.
+- A loop that changes object state abstracts only the classes the function may use, so unrelated classes no longer add to its cost.
+- `HeapScope::begin()` takes the classes a loop abstracts last. Migration: a custom caller passes the classes its analysis may use; using another class after such a loop gives unknown.
+- A loop that calls a function PHPVerify does not know assumes that it may run user code even if the running process has loaded a function of that name, so results do not depend on the entry point.
+- `SignatureReader::parameterName()` no longer rejects defaults, and `SignatureData` lists them last as `$defaults`. Migration: code that copies a `SignatureData` passes them on; an override that must keep rejecting defaults does so itself.
+
+### Known limitations
+
+- Defaults that use constants or `new`, named and unpacked arguments, and extra arguments give unknown.
+- Framework classes, validation rules and constraints establish no facts.
+
 ## [0.8.0] - 2026-12-26
 
 Eighth experimental release: `switch`, `match`, ternaries, `throw` expressions, effects in conditional operands, loose comparison and a bound on what one analysis accumulates. See [Conditional evaluation](README.md#conditional-evaluation). It contains breaking changes for extensions; each entry under Changed states its migration. The verification engine is not yet independently validated and must not be relied on as the only evidence of correctness in production.

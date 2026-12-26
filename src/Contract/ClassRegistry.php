@@ -17,7 +17,7 @@ use PHPVerify\Analysis\Type\ObjectType;
 use PHPVerify\Contract\PhpDoc\PhpDocReader;
 
 /**
- * The classes declared in one analysed source, and the models of those whose objects can be verified.
+ * The classes declared in the analysed source, and the models of those whose objects can be verified.
  *
  * Only final classes are modelled: a subclass the analysis never sees could otherwise override methods, add
  * property hooks or a destructor. Calls on their objects bind statically, so no closed-world assumption is made.
@@ -26,6 +26,12 @@ class ClassRegistry implements ClassModelsInterface
 {
     /** @var array<string, Stmt\Class_|null> */
     private array $declarations = [];
+
+    /** @var array<int, string> */
+    private array $classOfMethod = [];
+
+    /** @var array<string, array<string, true>> */
+    private array $classesByMethod = [];
 
     /** @var array<string, int> */
     private array $ids = [];
@@ -77,7 +83,7 @@ class ClassRegistry implements ClassModelsInterface
     {
         $model = $this->models[$key] ??= $this->build($key);
 
-        return $model instanceof UnsupportedException ? throw $model : $model;
+        return $model instanceof UnsupportedException ? throw new UnsupportedException($model->getMessage(), previous: $model) : $model;
     }
 
     /** @inheritDoc */
@@ -107,14 +113,56 @@ class ClassRegistry implements ClassModelsInterface
      */
     public function constructorsUsedBy(Stmt\Function_|Stmt\ClassMethod $function): array
     {
+        $constructors = array_map(static fn (ClassModelData $model): ?Stmt\ClassMethod => $model->method('__construct'), $this->reachableFrom($this->classesNamedBy($function)));
+
+        return array_values(array_filter($constructors, static fn (?Stmt\ClassMethod $constructor): bool => $constructor !== null && $constructor !== $function));
+    }
+
+    /**
+     * Lists the supported classes whose objects a function may handle: those it names, those in the signatures of
+     * its callees, and those their properties hold.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Function declaration.
+     * @param list<Stmt\Function_|Stmt\ClassMethod> $callees Functions and methods it may call.
+     * @return list<ClassModelData> Models of the classes.
+     */
+    public function modelsUsedBy(Stmt\Function_|Stmt\ClassMethod $function, array $callees): array
+    {
+        $named = (new NodeFinder())->findInstanceOf([$function], Name::class);
+
+        return $this->reachableFrom(array_merge(
+            array_map(static fn (Name $name): string => $name->toLowerString(), $named),
+            ...array_map($this->classesNamedBy(...), [$function, ...$callees]),
+        ));
+    }
+
+    /**
+     * Lists the classes a function's signature names, its receiver has or its body creates.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Function declaration.
+     * @return list<string> Lower-case names, declared or not.
+     */
+    private function classesNamedBy(Stmt\Function_|Stmt\ClassMethod $function): array
+    {
         $finder = new NodeFinder();
         $types = [...array_map(static fn (Node\Param $parameter): ?Node => $parameter->type, $function->params), $function->returnType];
         $names = $finder->findInstanceOf(array_values(array_filter($types)), Name::class);
         $created = array_map(static fn (Node\Expr\New_ $new): Node => $new->class, $finder->findInstanceOf($function->stmts ?? [], Node\Expr\New_::class));
-        $pending = array_map(static fn (Name $name): string => $name->toLowerString(), array_filter([...$names, ...$created], static fn (Node $name): bool => $name instanceof Name));
+        $classes = array_map(static fn (Name $name): string => $name->toLowerString(), array_values(array_filter([...$names, ...$created], static fn (Node $name): bool => $name instanceof Name)));
         $receiver = $function instanceof Stmt\ClassMethod && !$function->isStatic() ? $this->classDeclaring($function) : null;
-        $pending = $receiver === null ? $pending : [...$pending, $receiver];
-        $constructors = [];
+
+        return $receiver === null ? $classes : [...$classes, $receiver];
+    }
+
+    /**
+     * Lists the supported classes among names and those their properties hold, directly or through other objects.
+     *
+     * @param list<string> $pending Lower-case class names.
+     * @return list<ClassModelData> Distinct models.
+     */
+    private function reachableFrom(array $pending): array
+    {
+        $models = [];
         $seen = [];
         while ($pending !== []) {
             $key = array_pop($pending);
@@ -123,10 +171,7 @@ class ClassRegistry implements ClassModelsInterface
             }
             $seen[$key] = true;
             $model = $this->supportedModel($key);
-            $constructor = $model?->method('__construct');
-            if ($constructor !== null && $constructor !== $function) {
-                $constructors[] = $constructor;
-            }
+            $models = $model === null ? $models : [...$models, $model];
             foreach ($model?->properties ?? [] as $property) {
                 $held = ObjectType::of($property->type);
                 if ($held !== null) {
@@ -135,7 +180,7 @@ class ClassRegistry implements ClassModelsInterface
             }
         }
 
-        return $constructors;
+        return $models;
     }
 
     /**
@@ -150,8 +195,8 @@ class ClassRegistry implements ClassModelsInterface
         $calls = (new NodeFinder())->findInstanceOf($function->stmts ?? [], Node\Expr\MethodCall::class);
         $names = array_unique(array_map(static fn (Node\Expr\MethodCall $call): string => $call->name instanceof Node\Identifier ? $call->name->toLowerString() : '', $calls));
         $methods = [];
-        foreach (array_keys($this->declarations) as $key) {
-            foreach ($names as $name) {
+        foreach ($names as $name) {
+            foreach (array_keys($this->classesByMethod[$name] ?? []) as $key) {
                 $method = $this->supportedModel($key)?->method($name);
                 if ($method !== null && $method !== $function && !$method->isStatic()) {
                     $methods[] = $method;
@@ -180,13 +225,9 @@ class ClassRegistry implements ClassModelsInterface
      */
     private function classDeclaring(Stmt\ClassMethod $method): ?string
     {
-        foreach ($this->declarations as $key => $class) {
-            if ($class !== null && in_array($method, $class->getMethods(), true)) {
-                return $key;
-            }
-        }
+        $class = $this->classOfMethod[spl_object_id($method)] ?? null;
 
-        return null;
+        return $class === null || $this->declarations[$class] === null ? null : $class;
     }
 
     /**
@@ -417,6 +458,7 @@ class ClassRegistry implements ClassModelsInterface
      *
      * @param Stmt\ClassMethod $method Method of a class.
      * @return list<Stmt\ClassMethod> Interface methods of the same name.
+     * @throws UnsupportedException When an interface is declared more than once, so that its contracts are not certain.
      */
     public function implemented(Stmt\ClassMethod $method): array
     {
@@ -426,10 +468,10 @@ class ClassRegistry implements ClassModelsInterface
         $methods = [];
         while ($pending !== []) {
             $key = array_pop($pending);
-            $interface = $this->interfaces[$key] ?? null;
-            if (isset($seen[$key]) || $interface === null) {
+            if (isset($seen[$key]) || !array_key_exists($key, $this->interfaces)) {
                 continue;
             }
+            $interface = $this->interfaces[$key] ?? throw new UnsupportedException("Unsupported implementation: interface {$key} is declared more than once.");
             $seen[$key] = true;
             $abstract = $interface->getMethod($method->name->toString());
             $methods = $abstract === null ? $methods : [...$methods, $abstract];
@@ -449,5 +491,9 @@ class ClassRegistry implements ClassModelsInterface
     {
         $this->declarations[$key] = array_key_exists($key, $this->declarations) ? null : $declaration;
         $this->ids[$key] ??= count($this->ids) + 1;
+        foreach ($declaration->getMethods() as $method) {
+            $this->classOfMethod[spl_object_id($method)] = $key;
+            $this->classesByMethod[$method->name->toLowerString()][$key] = true;
+        }
     }
 }

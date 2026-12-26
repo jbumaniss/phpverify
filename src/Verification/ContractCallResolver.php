@@ -40,7 +40,7 @@ use PHPVerify\Verification\Data\ExceptionalOutcomeData;
 use PHPVerify\VerificationStatus;
 
 /**
- * Abstracts each call of one function body by the contract of a callee verified in the same source.
+ * Abstracts each call of one function body by the contract of a callee verified in the same run.
  *
  * The callee's preconditions, instantiated with the arguments, must be established by the caller. The
  * result is a fresh solver constant within the callee's return type, assumed to satisfy its postconditions.
@@ -462,7 +462,8 @@ final class ContractCallResolver implements ObjectCallResolverInterface
     }
 
     /**
-     * Binds a callee's parameters to the arguments of a call, as PHP passes them.
+     * Binds a callee's parameters to the arguments of a call, as PHP passes them: an omitted argument takes the
+     * parameter's default, unless a later parameter requires one.
      *
      * @param SignatureData $signature Callee signature.
      * @param list<ExpressionData> $arguments Evaluated arguments.
@@ -472,14 +473,17 @@ final class ContractCallResolver implements ObjectCallResolverInterface
      */
     private function parameters(SignatureData $signature, array $arguments, string $name): array
     {
-        if (count($arguments) !== count($signature->parameters)) {
-            $expected = count($signature->parameters);
-            throw new UnsupportedException("Call to {$name}() must pass exactly {$expected} " . ($expected === 1 ? 'argument.' : 'arguments.'));
+        $names = array_keys($signature->parameters);
+        $most = count($names);
+        $least = 1 + max([-1, ...array_keys(array_diff($names, array_keys($signature->defaults)))]);
+        if (count($arguments) < $least || count($arguments) > $most) {
+            $expected = $least === $most ? "exactly {$most}" : "{$least} to {$most}";
+            throw new UnsupportedException("Call to {$name}() must pass {$expected} " . ($most === 1 ? 'argument.' : 'arguments.'));
         }
 
         $scope = [];
-        foreach (array_keys($signature->parameters) as $index => $parameter) {
-            $scope[$parameter] = $this->argument($arguments[$index], $signature->parameters[$parameter]->sort, $name, $parameter);
+        foreach ($names as $index => $parameter) {
+            $scope[$parameter] = $this->argument($arguments[$index] ?? ($this->constant)($signature->defaults[$parameter]), $signature->parameters[$parameter]->sort, $name, $parameter);
         }
 
         return $scope;
@@ -541,7 +545,7 @@ final class ContractCallResolver implements ObjectCallResolverInterface
     private function callee(Expr $call): Stmt\Function_|Stmt\ClassMethod
     {
         $callee = $this->scope->declarations()->resolve($call, $this->caller)
-            ?? throw new UnsupportedException('Unsupported call to ' . self::writtenName($call) . '(): the callee is not a function or static method certainly declared in the verified source.');
+            ?? throw new UnsupportedException('Unsupported call to ' . self::writtenName($call) . '(): the callee is not a function or static method certainly declared in the verified source.' . self::importHint($call));
         return $this->verified($callee, $callee->name->toString());
     }
 
@@ -576,6 +580,19 @@ final class ContractCallResolver implements ObjectCallResolverInterface
         $this->scope->depend($this->caller, $callee);
 
         return $callee;
+    }
+
+    /**
+     * Suggests how to make an unqualified call certain, which may fall back to a global function.
+     *
+     * @param Expr $call Function or static method call.
+     * @return string Hint preceded by a space, or an empty string.
+     */
+    private static function importHint(Expr $call): string
+    {
+        return $call instanceof Expr\FuncCall && $call->name instanceof Node\Name && $call->name->isUnqualified() && !$call->name->isFullyQualified()
+            ? ' Import it with use function or write its fully qualified name if another file declares it.'
+            : '';
     }
 
     /**

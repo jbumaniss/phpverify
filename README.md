@@ -48,11 +48,101 @@ function reserve(int $stock, int $quantity): int
 }
 ```
 
-Installed as a development dependency, the executable is available at `vendor/bin/phpverify verify <path>`. Use syntactically and semantically valid PHP source (run PHP lint first). Only annotated declarations are checked. Preconditions are assumptions about already-typed arguments; a call from another annotated declaration of the same source must establish them (see [Function calls](#function-calls)). Contract strings use PHP expression syntax with mathematical integer arithmetic and `$result` representing the return value.
+Installed as a development dependency, the executable is available at `vendor/bin/phpverify` (see [Running](#running)). Use syntactically and semantically valid PHP source (run PHP lint first). Only annotated declarations are checked. Preconditions are assumptions about already-typed arguments; a call from another annotated declaration of the analysed files must establish them (see [Function calls](#function-calls)). Contract strings use PHP expression syntax with mathematical integer arithmetic and `$result` representing the return value.
+
+## Running
+
+```sh
+vendor/bin/phpverify verify [--config=FILE] [--exclude=PATH]... [--format=text|json] [--] [<file-or-directory>...]
+```
+
+Named files are read whatever their extension; directories are searched for `.php` files in name order, without following links. An exclusion names a file or directory, whose contents are then excluded too; `*` and `?` match within one path segment. A path starting with `-` follows `--`.
+
+**Configuration.** `phpverify.json` in the current directory, or the file named by `--config`, sets the defaults for every way of running PHPVerify. Its paths are relative to the file itself:
+
+```json
+{
+    "paths": ["src", "app/Domain"],
+    "exclude": ["src/Legacy", "src/*/Generated"]
+}
+```
+
+Paths given on the command line replace the configured ones; `--exclude` adds to the configured exclusions. Unknown keys are errors. The solver is chosen by the `PHPVERIFY_Z3` environment variable only.
+
+**Reports.** The text report writes one line per annotated declaration (`file:line name [status] message`), with the line of an unsupported statement where one is known, and problems to the error output. `--format=json` writes one document, also when the run fails:
+
+| Field | Contents |
+| --- | --- |
+| `version` | `1`; raised when a field is removed or changes meaning. New fields may be added. |
+| `status`, `exitCode` | Outcome of the run: `verified` 0, `disproved` 1, `unknown` 2. |
+| `summary` | Number of `files`, `declarations`, `verified`, `disproved` and `unknown`. |
+| `results` | For each declaration: `file`, `line`, `declaration` (`Class::method` or function), `class`, `name`, `status`, `message`, `causeLine` and `counterexample`. |
+| `problems` | `file` (or `null`) and `message` of whatever could not be read, parsed or configured. |
+
+Exit status: 0 when every selected contract is verified; 1 when at least one is disproved; 2 when anything is unknown, a problem occurred or nothing annotated was found. An excluded, unreadable or unparsable file never counts as verified: declarations that need it become unknown.
+
+### Several files
+
+All selected files are verified as one project: contracts, constructors and methods declared in one file can be used in another. Each file is parsed on its own, so its namespace, imports and `strict_types` apply to it alone, and no application code is executed or autoloaded. See [`examples/shop`](examples/shop/src) for DTOs, a pricing service and order state transitions spread over files.
+
+- Callees are verified before their callers across files. Recursion through several files gives **unknown**, as within one file.
+- A function or class declared in more than one selected file, conditionally or not, is ambiguous: its own contract is checked, but no use of it is resolved.
+- An unqualified call in a namespace is not resolved to a function that only another file declares, since PHP falls back to a global function when that file is not loaded. Import it with `use function` or write its fully qualified name.
+- A name no selected file declares, such as a class of a dependency, gives **unknown**.
+
+The result assumes that the declarations found are the ones the application loads: other files must not declare the same names, and `class_alias()` is not modelled. Results are reported per file through `SourceVerifier::verifyProject()`; `SourceVerifier::verify()` still analyses one source on its own. Memory grows with the project (40 to 75 MB for 2,000 small files, depending on their contents), so very large selections may need a higher `memory_limit`.
+
+### Laravel
+
+The `phpverify:verify` Artisan command takes the options of the standalone command and uses the same runner, `phpverify.json` and reports. Paths are relative to the application's base directory. The package is not auto-discovered; register it for the environments that need it in `App\Providers\AppServiceProvider`:
+
+```php
+use PHPVerify\Bridge\Laravel\PHPVerifyServiceProvider;
+
+public function register(): void
+{
+    if ($this->app->environment('local', 'testing') && class_exists(PHPVerifyServiceProvider::class)) {
+        $this->app->register(PHPVerifyServiceProvider::class);
+    }
+}
+```
+
+```sh
+php artisan phpverify:verify app/Domain
+```
+
+### Symfony
+
+Enable the bundle for development and testing in `config/bundles.php`; the command then works as in Laravel, relative to the project directory:
+
+```php
+return [
+    // ...
+    PHPVerify\Bridge\Symfony\PHPVerifyBundle::class => ['dev' => true, 'test' => true],
+];
+```
+
+```sh
+php bin/console phpverify:verify src/Domain
+```
+
+`PHPVERIFY_Z3` must be set in the process environment: Symfony's `.env` files do not set it for `getenv()`.
+
+### Framework compatibility
+
+| Framework | Tested with |
+| --- | --- |
+| Laravel 12, 13 | PHP 8.3, 8.4 |
+| Symfony 6.4, 7.4 | PHP 8.3, 8.4 |
+| Symfony 8.2 | PHP 8.4 |
+
+The integrations are optional: the package requires no framework, and the standalone command needs neither an application boot nor a database. Install PHPVerify with `--dev`. With the registrations above, `composer install --no-dev` leaves an application that runs without PHPVerify; annotated code keeps working because PHP does not load attribute classes until they are read by reflection. As with any development bundle, run Symfony with `APP_ENV=prod` in that case.
+
+Frameworks establish no facts: Laravel validation rules and Symfony constraints are not assumed to have been enforced, and framework classes are outside the analysed source. State what a declaration needs with `#[Requires]`, and check it where the data enters.
 
 ## Supported subset
 
-Concrete named functions, static methods and instance methods with `int`, `bool`, `string`, `array` or final class parameters and return types, optionally nullable (`?int`, `int|null`), or the return type `void`, where an array declares its element type in PHPDoc (see [Arrays](#arrays)) and classes are declared in the source (see [Objects](#objects)); literals, `null`, `isset()`, `empty()` and `??` of local variables, parameters, integer addition/subtraction/multiplication/negation, integer division and remainder, string literals without interpolation, concatenation (`.` and `.=`), string offsets (`$s[$i]`), array literals, element reads, writes, appends and `unset()`, the built-in functions `intdiv()`, `abs()`, `min()`, `max()`, `strlen()`, `str_contains()`, `str_starts_with()`, `str_ends_with()`, `count()`, `array_key_exists()`, `key_exists()` and `array_is_list()`, integer comparisons, strict equality of values of the same type or of a nullable type with `null` or its inner type, Boolean negation; `&&`, `||`, `??`, ternaries, `match` and supported loose comparisons `==` and `!=` (see [Conditional evaluation](#conditional-evaluation)); calls of annotated functions, static and instance methods of the same source, `new`, property reads and writes; return statements, `unset()` of local variables, if/elseif/else, `switch`, and `while`, `for`, `do`-`while` and `foreach` loops with `break` and `continue`, verified through declared invariants and termination measures (see [Loops](#loops)); `throw` statements and expressions, `try`, `catch` and `finally` (see [Exceptions](#exceptions)). A `void` function has no `$result`, and its call has no value: it only counts as false where a truth value is needed, as in `$x > 0 && save();`. Each reachable arithmetic intermediate must remain in the signed 64-bit integer range. No application code is executed.
+Concrete named functions, static methods and instance methods with `int`, `bool`, `string`, `array` or final class parameters and return types, optionally nullable (`?int`, `int|null`), or the return type `void`, where an array declares its element type in PHPDoc (see [Arrays](#arrays)) and classes are declared in the source (see [Objects](#objects)); literals, `null`, `isset()`, `empty()` and `??` of local variables, parameters, integer addition/subtraction/multiplication/negation, integer division and remainder, string literals without interpolation, concatenation (`.` and `.=`), string offsets (`$s[$i]`), array literals, element reads, writes, appends and `unset()`, the built-in functions `intdiv()`, `abs()`, `min()`, `max()`, `strlen()`, `str_contains()`, `str_starts_with()`, `str_ends_with()`, `count()`, `array_key_exists()`, `key_exists()` and `array_is_list()`, integer comparisons, strict equality of values of the same type or of a nullable type with `null` or its inner type, Boolean negation; `&&`, `||`, `??`, ternaries, `match` and supported loose comparisons `==` and `!=` (see [Conditional evaluation](#conditional-evaluation)); calls of annotated functions, static and instance methods of the analysed files, default parameter values, `new`, property reads and writes; return statements, `unset()` of local variables, if/elseif/else, `switch`, and `while`, `for`, `do`-`while` and `foreach` loops with `break` and `continue`, verified through declared invariants and termination measures (see [Loops](#loops)); `throw` statements and expressions, `try`, `catch` and `finally` (see [Exceptions](#exceptions)). A `void` function has no `$result`, and its call has no value: it only counts as false where a truth value is needed, as in `$x > 0 && save();`. Each reachable arithmetic intermediate must remain in the signed 64-bit integer range. No application code is executed.
 
 Integer division follows PHP exactly where the result is an `int` and is never modelled as a float:
 
@@ -115,26 +205,28 @@ The reserved contract function `\PHPVerify\nextKey($array)` gives the key `$arra
 
 ### Function calls
 
-A call is verified **modularly**, through the callee's contract, never by inlining its body. It is supported when it certainly invokes a declaration of the same source:
+A call is verified **modularly**, through the callee's contract, never by inlining its body. It is supported when it certainly invokes a declaration of the analysed files:
 
-- a top-level function, called by its fully qualified name, by an imported name, or by an unqualified name in a namespace that declares a function of that name (otherwise PHP could fall back to a global function);
+- a top-level function, called by its fully qualified name, by an imported name, or by an unqualified name in a namespace that declares a function of that name in the same file (otherwise PHP could fall back to a global function);
 - a static method declared in a top-level class, called as `ClassName::method()` or `self::method()`; a `private` or `protected` method only from the same class;
 - an instance method of a final class of the source, called on a receiver of that declared type (see [Objects](#objects)).
 
-The callee must be annotated and **verified** in the same run; its contract is never trusted otherwise. `SourceVerifier` verifies callees before their callers, and each declaration once. Arguments are evaluated left to right; their count must match the parameters exactly, each must have the parameter's type (`int` or `bool`, no coercion), and named, unpacked or by-reference arguments are unsupported. At the call:
+The callee must be annotated and **verified** in the same run; its contract is never trusted otherwise. `SourceVerifier` verifies callees before their callers, and each declaration once. Arguments are evaluated left to right; there must be one for every parameter without a default and none beyond the parameters, each must have the parameter's type (no coercion), and named, unpacked or by-reference arguments are unsupported. At the call:
 
 1. the callee's preconditions, with the arguments substituted, must hold (otherwise `Cannot establish callee precondition.`);
 2. the result is a fresh value of the callee's return type about which only the callee's postconditions are known.
 
+**Default values.** An omitted argument takes the parameter's default, to which the callee's preconditions apply as to any argument. A default is an expression of literals and supported operators, such as `-5`, `60 * 60`, `'a' . 'b'` or `[1, 2]`, evaluated with the semantics of program code; property defaults follow the same rule. The declaration gives **unknown** when a default uses a constant, `new` or a call, may overflow or fail, or has another type, including `null` for a type not declared nullable. A default before a required parameter is never used, as in PHP. A declaration is verified for every value its precondition allows, not only for its defaults.
+
 Each call is a separate abstraction, so `f($x) === f($x)` holds only if `f`'s postconditions determine the result. Because the abstraction may admit results the callee never returns, a postcondition that does not follow from the callee contracts gives **unknown** (`Postconditions do not follow from the callee contracts.`), never disproved. Calls may appear wherever updates may, including nested calls (`f(g($x))`), assignments, conditions and as statements (`check($x);`). Each call spends one exploration step, and instantiated contracts are subject to the same expression limits as the caller.
 
-Unsupported calls give **unknown**: unknown, unannotated, unverified or ambiguously declared callees; recursion, direct or mutual (callees on a call cycle are never verified first); calls inside contracts; dynamic, `parent::` and `static::` calls, instance calls on receivers whose class is not a supported final class, first-class callables, and callees with default, variadic or by-reference parameters.
+Unsupported calls give **unknown**: unknown, unannotated, unverified or ambiguously declared callees; recursion, direct or mutual (callees on a call cycle are never verified first); calls inside contracts; dynamic, `parent::` and `static::` calls, instance calls on receivers whose class is not a supported final class, first-class callables, and callees with variadic or by-reference parameters.
 
 Reading a variable that has no value on some reachable path produces **unknown** with a counterexample. Incrementing or compound-assigning such a variable reads it. A read on a path that the precondition and earlier conditions make unreachable is accepted. A read inside a short-circuited operand counts as reached.
 
 Not supported (always **unknown**): reference assignment (`=&`), the null-coalescing assignment `??=`, compound assignments whose operator is unsupported (`**=`, bitwise and shift assignments), `list()`/`[...]` destructuring, superglobals, order-dependent updates as described above, `global` and `static` variables.
 
-Unsupported syntax, reachable overflow, uninitialized reads or fallthrough, contracts that may be undefined, inconsistent preconditions, exploration or expression-size limits and undecidable solver queries produce **unknown**, never verified. The message names the property that could not be established. A counterexample is expressed using solver variables prefixed with `v_`. Exit status: 0 all selected contracts verified; 1 at least one disproved; 2 unknown, error or no annotated declarations.
+Unsupported syntax, reachable overflow, uninitialized reads or fallthrough, contracts that may be undefined, inconsistent preconditions, exploration or expression-size limits and undecidable solver queries produce **unknown**, never verified. The message names the property that could not be established. A counterexample is expressed using solver variables prefixed with `v_`. Exit statuses are listed under [Running](#running).
 
 ### Loops
 
@@ -280,7 +372,7 @@ Both methods verify. `deposit()` may read `$this->balance` in its precondition o
 
 **Methods and calls.** Instance methods (`$object->method(...)`) and static methods are bound statically through the declared final class of the receiver, which must be non-null; private and protected methods are callable only from their class. As for functions, the callee is used only through its verified contract. `#[Modifies]` lists the objects (`'$account'`) or properties (`'$this->balance'`) a method or function may change; targets are resolved with the identities the parameters have on entry. **Without `#[Modifies]`, a declaration may change no object that existed when it was called**; objects it creates itself are exempt. Every property write is checked against the frame, even through another variable naming the same object, and a caller keeps everything outside the callee's frame unchanged. In postconditions, `\PHPVerify\old(expression)` evaluates its argument in the state on entry. A call with an empty frame that returns no object or array leaves the heap unchanged.
 
-**Loops.** A loop that writes properties, calls methods with frames or creates objects gives every property of every supported class a fresh value at the loop head, constrained only to keep the values and initialization of objects outside the enclosing frame, to keep initialized `readonly` values, and to keep initialized properties initialized. A loop invariant must restate whatever later code needs about changed properties. Single objects are not reset individually.
+**Loops.** A loop that writes properties, calls methods with frames or creates objects gives every property of every class the function may use a fresh value at the loop head, constrained only to keep the values and initialization of objects outside the enclosing frame, to keep initialized `readonly` values, and to keep initialized properties initialized. A loop invariant must restate whatever later code needs about changed properties. Single objects are not reset individually.
 
 **Invariants.** `#[Invariant('...')]` on a class states a condition over private, protected or readonly properties of `$this` that hold no objects; it may use operators and built-in functions, but no other variables, calls or `\PHPVerify\old()`. Invariants follow a *visible-state* discipline:
 
@@ -300,13 +392,13 @@ A final class may implement interfaces declared in the source, including through
 - at every return reached under the interface preconditions it must establish the interface postconditions — it may ensure more, never less;
 - under the interface preconditions it may throw only exceptions the interface permits, with the conditions declared there.
 
-Parameter types must be exactly the interface's; the return type may be narrower, as `int` for `?int`. An incompatible implementation gives **unknown** (`Cannot establish contract compatibility …` or `Cannot establish contract compatibility.`). Interface methods are not verified on their own and are reported as **unknown**. Since calls through an interface type could reach implementations outside the analysed source, interface types themselves remain unsupported and no closed world is assumed: calls are verified only through the final class.
+Parameter types must be exactly the interface's, and a parameter with a default in the interface needs one in the implementation, of any value; the return type may be narrower, as `int` for `?int`. An incompatible implementation gives **unknown** (`Cannot establish contract compatibility …` or `Cannot establish contract compatibility.`). Interface methods are not verified on their own and are reported as **unknown**. Since calls through an interface type could reach implementations outside the analysed source, interface types themselves remain unsupported and no closed world is assumed: calls are verified only through the final class. The contract of an interface that no selected file declares at top level is not known, so its implementations are checked against their own contracts only; select the interface's file together with them.
 
 Not supported (always **unknown**): non-final or abstract classes, inheritance, traits, property hooks, magic methods other than `__construct`, interface types, `parent::`, `static::` and dynamic calls, `clone`, `instanceof`, element writes to properties (`$this->items[] = ...`), freshness in contracts (identity such as `$a !== $b` is supported), invariants over nested objects, and objects in loops that need per-object reasoning.
 
 ## Limits
 
-Exploration is bounded to 2048 steps across all paths, where each statement execution, each assignment, compound assignment or increment, each call, and each branch of a conditional expression with effects spends one step, as does each exception a call may throw and each empty `catch` body it reaches (a `finally` block is explored once per path entering it; a loop body is explored once per path reaching the loop, so nested loops multiply; finding the variables a loop changes visits each statement once per analysis and scans each expression within the node limit); to 4096 syntax nodes per statement or contract expression; and to 64 KiB per compiled expression (its term plus its safety condition, checked for every sub-expression of program code and contracts). Deeply branching, self-amplifying, very long or long-chained expressions therefore produce **unknown**; so do long sequences of writes to large nested arrays, whose terms grow with each write. What one function accumulates across all paths (path conditions, obligations, object state and instantiated contracts) is bounded to 16 MiB, checked before each term is built; beyond it the result is **unknown** (`Accumulated symbolic size limit exceeded.`). Analyses within the default limits stay below PHP's default `memory_limit` of 128 MB in the measured worst cases. A loop that changes object state adds one quantified condition per property of every supported class, so its cost grows with the number of classes and properties. Queries about arrays involve quantifiers over positions, so the solver may answer unknown for satisfiable ones, notably for string values of `int|string` array parameters. No analysis of loops other than those described under [Loops](#loops), calls other than those described under [Function calls](#function-calls), arrays other than those described under [Arrays](#arrays), objects other than those described under [Objects](#objects), references, database state, side effects, dynamic typing, floats or framework internals. A verified result applies only to the specified properties, typed inputs and supported model; it does not establish requirements correctness or compiler/runtime correctness. This initial implementation requires independent validation before production use.
+Exploration is bounded to 2048 steps across all paths, where each statement execution, each assignment, compound assignment or increment, each call, and each branch of a conditional expression with effects spends one step, as does each exception a call may throw and each empty `catch` body it reaches (a `finally` block is explored once per path entering it; a loop body is explored once per path reaching the loop, so nested loops multiply; finding the variables a loop changes visits each statement once per analysis and scans each expression within the node limit); to 4096 syntax nodes per statement or contract expression; and to 64 KiB per compiled expression (its term plus its safety condition, checked for every sub-expression of program code and contracts). Deeply branching, self-amplifying, very long or long-chained expressions therefore produce **unknown**; so do long sequences of writes to large nested arrays, whose terms grow with each write. What one function accumulates across all paths (path conditions, obligations, object state and instantiated contracts) is bounded to 16 MiB, checked before each term is built; beyond it the result is **unknown** (`Accumulated symbolic size limit exceeded.`). Analyses within the default limits stay below PHP's default `memory_limit` of 128 MB in the measured worst cases. A loop that changes object state adds one quantified condition per property of every class the function may use, so its cost grows with the number of those classes and properties. Queries about arrays involve quantifiers over positions, so the solver may answer unknown for satisfiable ones, notably for string values of `int|string` array parameters. No analysis of loops other than those described under [Loops](#loops), calls other than those described under [Function calls](#function-calls), arrays other than those described under [Arrays](#arrays), objects other than those described under [Objects](#objects), references, database state, side effects, dynamic typing, floats or framework internals. A verified result applies only to the specified properties, typed inputs and supported model; it does not establish requirements correctness or compiler/runtime correctness. This initial implementation requires independent validation before production use.
 
 ## Development
 
@@ -317,6 +409,9 @@ Class names end with their role (`…Rule`, `…Handler`, `…Data`, `…Enum`, 
 | Path | Contents |
 | --- | --- |
 | `src/` | Public entry points: `SourceVerifier`, `FunctionVerifier`, `VerificationResult`, `VerificationStatus`, the `Requires`, `Ensures`, `Throws`, `Modifies` and `Invariant` attributes. |
+| `src/Project/` | `DeclarationIndex`, which combines separately parsed files, and the files and results of a project. |
+| `src/Runner/` | `VerificationRunner`, which every entry point uses: configuration, source discovery, and the reports in `Report/`. |
+| `src/Bridge/` | Optional console command shared by the Laravel service provider and the Symfony bundle. |
 | `src/Analysis/Heap/` | The symbolic heap (`HeapScope`), modification frames (`FrameResolver`), loop heap effects and class trust. |
 | `src/Analysis/Compiler/` | `ExpressionCompiler`, `ExpressionRuleInterface` and `EvaluationOrderInterface`; `Rule/` holds one rule per expression kind, `Builtin/` the built-in functions and their registry. |
 | `src/Analysis/Call/` | `CallResolverInterface`, through which the analysis obtains callee contracts. |
@@ -350,10 +445,19 @@ Defaults are methods, not constants, and every collaborator is passed into its c
 - **Solver:** implement `Solver`, or extend `Z3Solver` and override `command()`, `script()` or the timeout bounds. A script must contain `SmtBuilder::preamble()`, which declares the datatypes the terms use, before its constants.
 - **Declared variable types:** `AssignmentHandler` converts assigned values to the types a `VariableTypesInterface` reads from the statement's doc comment. `ExecutionEngine` reads none by default (`UndeclaredVariableTypes`); `FunctionVerifier`'s default engine uses `PhpDocVariableTypes` for `@var`.
 - **Objects:** `ClassRegistry` decides which classes are supported (`unsupportedDeclaration()`, `supportedMagicMethods()`, `assertInvariantSupported()`); override `FunctionVerifier::classes()` to supply another. `FunctionVerifier::frameResolver()` returns the `FrameResolver` that turns `#[Modifies]` targets into heap entries (`entry()`); `classTrust()` the `ClassTrustInterface` deciding which classes' objects may be assumed well formed (default `ScopeClassTrust`); `invariants()` the `InvariantChecker` building invariant conditions; `compatibility()` the `ContractCompatibility` relating implementations to interface contracts. `HeapScope` takes a `LoopHeapEffects`, whose `changes()`, `allocates()` and `mayCallUserCode()` decide whether a loop changes object state, using `PropertyWriteScanner::isWrite()`. A `LoopHeapEffects` that wrongly reports a loop as leaving object state unchanged is caught at the loop's back edges and gives **unknown**. Replacing the frame, trust, invariant or compatibility services moves the trust boundary itself, which the analysis cannot check.
+- **Entry points and reports:** call `VerificationRunner::run()` with a `RunRequestData` and a `ReportOutputInterface`, or `verify()` for the `ReportData` alone, which a `ReporterInterface` presents.
 - **Wiring:** pass replacements into `FunctionVerifier` and `SourceVerifier`; omitted arguments use the defaults.
 - **Ordering:** handlers and rules are tried in list order and the first whose `supports()` accepts the node is used. Prepend an entry to override a built-in, append it to cover nodes the built-ins leave unclaimed, or pass a complete list to replace the defaults. A node no entry supports gives `unknown`.
 
 Tests need a real Z3 executable. Keep unsupported constructs explicit: an unsupported construct must give `unknown`, never `verified`. Add positive, negative and boundary tests for every semantic extension. `tests/ExtensionPointTest.php` shows each extension point in use.
+
+`tests/Integration` runs the framework commands in real applications and is skipped unless they are installed, which needs network access:
+
+```sh
+tests/Integration/install.sh laravel '13.*' /tmp/apps/laravel-13
+tests/Integration/install.sh symfony '7.4.*' /tmp/apps/symfony-7.4
+PHPVERIFY_APPS=/tmp/apps composer test -- tests/Integration
+```
 
 ## Docker development
 
@@ -390,7 +494,8 @@ Compatibility is preserved wherever practical, even before 1.0. Breaking changes
 - `SourceVerifier`, `FunctionVerifier`, `VerificationResult` and `VerificationStatus`;
 - the extension points listed under [Extending](#extending), including their interfaces, constructor arguments and overridable default methods;
 - verification semantics: which constructs are supported and which results they give;
-- the `phpverify` command's arguments, the `PHPVERIFY_Z3` variable and exit statuses.
+- the `phpverify` and `phpverify:verify` commands' arguments, `phpverify.json`, the JSON report, the `PHPVERIFY_Z3` variable and exit statuses;
+- `PHPVerifyServiceProvider` and `PHPVerifyBundle`.
 
 Verification soundness takes priority over compatibility. If a supported construct was verified unsoundly, the fix is released even when it changes a verified result to unknown or disproved, and the changelog states the impact. Result messages and the human-readable command output are not a stable machine-readable format.
 
@@ -410,7 +515,7 @@ Provisional milestones, not release commitments. Actual versions follow the chan
 | 0.6.0 | Objects and instance methods |
 | 0.7.0 | Exceptions, `try`/`catch`/`finally` and `void` functions |
 | 0.8.0 | Advanced control flow: `switch`, `match`, ternaries, `throw` expressions, effects in conditional operands and loose comparison (current) |
-| 0.9.0 | Laravel and Symfony integrations |
+| 0.9.0 | Project-wide verification, shared runner, default parameters, Laravel and Symfony integrations |
 | 0.10.0 | Automated test generation |
 | 0.11.0 | Application state and UI model verification |
 | 1.0.0 | Stable, independently validated public API |

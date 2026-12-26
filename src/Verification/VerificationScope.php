@@ -7,9 +7,10 @@ namespace PHPVerify\Verification;
 use PhpParser\Node\Stmt;
 use PHPVerify\Contract\ClassRegistry;
 use PHPVerify\VerificationResult;
+use PHPVerify\VerificationStatus;
 
 /**
- * Declarations of one source and the results of those already verified, whose contracts calls may rely on.
+ * Declarations analysed together and the results of those already verified, whose contracts calls may rely on.
  */
 final class VerificationScope
 {
@@ -21,6 +22,11 @@ final class VerificationScope
 
     /** @var array<int, array<int, Stmt\Function_|Stmt\ClassMethod>> */
     private array $dependencies = [];
+
+    private Stmt\Function_|Stmt\ClassMethod|null $current = null;
+
+    /** @var array<int, array{Stmt\Function_|Stmt\ClassMethod, array<int, true>}> */
+    private array $blocked = [];
 
     /**
      * @param DeclarationRegistry $declarations Declarations calls are resolved against.
@@ -56,7 +62,47 @@ final class VerificationScope
      */
     public function result(Stmt\Function_|Stmt\ClassMethod $function): ?VerificationResult
     {
-        return $this->results[spl_object_id($function)] ?? null;
+        $result = $this->results[spl_object_id($function)] ?? null;
+        if ($this->current !== null && $result?->status !== VerificationStatus::Verified) {
+            $this->blocked[spl_object_id($this->current)][1][spl_object_id($function)] = true;
+        }
+
+        return $result;
+    }
+
+    /**
+     * Runs the verification of one declaration, remembering which unverified results it asks for.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Declaration being verified.
+     * @param \Closure(): VerificationResult $verification Verification to run.
+     * @return VerificationResult Its result.
+     */
+    public function verifying(Stmt\Function_|Stmt\ClassMethod $function, \Closure $verification): VerificationResult
+    {
+        $this->current = $function;
+        $this->blocked[spl_object_id($function)] = [$function, []];
+        unset($this->dependencies[spl_object_id($function)], $this->reliance[spl_object_id($function)]);
+        try {
+            return $verification();
+        } finally {
+            $this->current = null;
+        }
+    }
+
+    /**
+     * Lists the declarations that are unknown although a result their verification missed is verified by now.
+     *
+     * A verified declaration relies only on results verified before it, so verifying these again cannot make
+     * declarations establish each other.
+     *
+     * @return list<Stmt\Function_|Stmt\ClassMethod> Declarations to verify again, in the order of their verification.
+     */
+    public function unblocked(): array
+    {
+        $unknown = array_filter($this->blocked, fn (array $entry, int $id): bool => ($this->results[$id] ?? null)?->status === VerificationStatus::Unknown
+            && array_filter(array_keys($entry[1]), fn (int $missed): bool => ($this->results[$missed] ?? null)?->status === VerificationStatus::Verified) !== [], ARRAY_FILTER_USE_BOTH);
+
+        return array_values(array_column($unknown, 0));
     }
 
     /**

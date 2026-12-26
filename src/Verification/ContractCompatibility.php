@@ -154,18 +154,22 @@ class ContractCompatibility
      * @param Stmt\ClassMethod $abstract Interface method.
      * @param SignatureData $implementation Implementation signature, including `this`.
      * @return array{array<string, ExpressionData>, SignatureData} Interface scope including `this`, and the interface signature.
-     * @throws UnsupportedException When the parameter counts differ or a value does not have the interface type.
+     * @throws UnsupportedException When the parameter counts differ, an optional parameter is required or a value does not have the interface type.
      */
     private function bind(Stmt\ClassMethod $abstract, SignatureData $implementation): array
     {
         $signature = $this->signatures->readDeclaration($abstract, $this->integers);
-        $values = array_values(array_filter($implementation->parameters, static fn (string $name): bool => $name !== 'this', ARRAY_FILTER_USE_KEY));
+        $names = array_values(array_diff(array_keys($implementation->parameters), ['this']));
+        $values = array_map(static fn (string $name): ExpressionData => $implementation->parameters[$name], $names);
         if (count($values) !== count($signature->parameters)) {
             throw new UnsupportedException("Unsupported implementation of {$abstract->name->toString()}(): it must declare the interface method's parameters.");
         }
 
         $scope = [];
         foreach (array_keys($signature->parameters) as $index => $name) {
+            if (isset($signature->defaults[$name]) && !isset($implementation->defaults[$names[$index]])) {
+                throw new UnsupportedException("Unsupported implementation of {$abstract->name->toString()}(): \${$name} is optional in the interface.");
+            }
             $scope[$name] = $this->sameType($values[$index], $signature->parameters[$name]->sort, $abstract);
         }
 

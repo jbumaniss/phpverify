@@ -104,9 +104,9 @@ readonly class FunctionVerifier
     }
 
     /**
-     * Creates the scope in which the declarations of one source may call each other.
+     * Creates the scope in which declarations analysed together may call each other.
      *
-     * @param list<Node> $nodes Name-resolved top-level nodes of the source.
+     * @param list<Node> $nodes Name-resolved top-level nodes of the analysed source, of one file or several.
      * @return VerificationScope Scope without results, resolving calls with the engine's function call policy.
      */
     public function scope(array $nodes): VerificationScope
@@ -115,9 +115,9 @@ readonly class FunctionVerifier
     }
 
     /**
-     * Creates the registry of the classes one source declares; override to admit or reject class features.
+     * Creates the registry of the classes declared in the analysed source; override to admit or reject class features.
      *
-     * @param list<Node> $nodes Name-resolved top-level nodes of the source.
+     * @param list<Node> $nodes Name-resolved top-level nodes of the analysed source, of one file or several.
      * @return ClassRegistry Registry mapping property types with the signature reader's type mapper.
      */
     protected function classes(array $nodes): ClassRegistry
@@ -143,7 +143,7 @@ readonly class FunctionVerifier
         try {
             return $this->verifySupported($function, $scope);
         } catch (UnsupportedException | Error $exception) {
-            return $this->result($function, VerificationStatus::Unknown, $exception->getMessage());
+            return $this->result($function, VerificationStatus::Unknown, $exception->getMessage(), causeLine: $exception instanceof UnsupportedException ? $exception->sourceLine() : null);
         }
     }
 
@@ -161,6 +161,9 @@ readonly class FunctionVerifier
         $signatures = $scope === null ? $this->signatures : $this->signatures->withClasses($scope->classes());
         $entry = $this->beginHeap($function, $scope);
         $signature = $this->withReceiver($signatures->read($function, $this->engine->integers()), $function, $scope);
+        foreach ($signature->defaults as $name => $default) {
+            $this->constant($default)->convertTo($signature->parameters[$name]->sort);
+        }
         $contracts = $this->contracts->read($function);
         $this->restrictFrame($contracts, $signature, $entry);
         $precondition = $this->precondition($signature, $contracts, $entry);
@@ -232,6 +235,7 @@ readonly class FunctionVerifier
             $signature->returnSort,
             $signature->declarations,
             $signature->returnDeclaration,
+            $signature->defaults,
         );
     }
 
@@ -541,15 +545,19 @@ readonly class FunctionVerifier
     }
 
     /**
-     * Compiles a constant expression, such as a property default.
+     * Compiles a constant expression, such as the default of a property or parameter, and establishes that PHP can evaluate it.
      *
      * @param Node\Expr $expression Constant expression.
-     * @return ExpressionData Compiled value.
-     * @throws UnsupportedException When the expression is unsupported.
+     * @return ExpressionData Compiled value, whose evaluation is safe.
+     * @throws UnsupportedException When the expression is unsupported or may fail.
      */
     private function constant(Node\Expr $expression): ExpressionData
     {
-        return $this->contractCompiler->compileSideEffectFree($expression, []);
+        $value = $this->engine->constant($expression);
+
+        return $value->isSafe() || $this->solver->check([], SmtBuilder::not($value->safe))->status === SolverStatus::Unsatisfiable
+            ? $value->withoutSafety()
+            : throw new UnsupportedException('Unsupported constant expression: it is not known to evaluate without an error or overflow.');
     }
 
     /**
@@ -567,8 +575,9 @@ readonly class FunctionVerifier
         $base = $scope?->classes()->hasClasses() === true ? $this->signatures->naming()->heapPrefix() : null;
         $class = $function instanceof Stmt\ClassMethod ? $scope?->declarations()->classOf($function) : null;
         $trust = $scope === null ? null : $this->classTrust($scope);
+        $classes = $base === null ? [] : $scope->classes()->modelsUsedBy($function, [...$scope->declarations()->callees($function), ...$scope->classes()->methodsCalledBy($function)]);
         foreach ($this->heapScopes() as $heaps) {
-            $heaps->begin($base, $class, $trust, $scope?->classes()->supportedModels() ?? []);
+            $heaps->begin($base, $class, $trust, $classes);
         }
 
         return $this->engine->heaps()->entry();
@@ -943,11 +952,12 @@ readonly class FunctionVerifier
      * @param VerificationStatus $status Outcome.
      * @param string $message Human-readable explanation.
      * @param string|null $counterexample Solver model, when available.
+     * @param int|null $causeLine Line of the unsupported statement, when known.
      * @return VerificationResult Result naming the function and its line.
      */
-    private function result(Stmt\Function_|Stmt\ClassMethod $function, VerificationStatus $status, string $message, ?string $counterexample = null): VerificationResult
+    private function result(Stmt\Function_|Stmt\ClassMethod $function, VerificationStatus $status, string $message, ?string $counterexample = null, ?int $causeLine = null): VerificationResult
     {
-        return new VerificationResult($this->name($function), $function->getStartLine(), $status, $message, $counterexample);
+        return new VerificationResult($this->name($function), $function->getStartLine(), $status, $message, $counterexample, causeLine: $causeLine);
     }
 
     /**
