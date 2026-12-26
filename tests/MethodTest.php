@@ -40,6 +40,17 @@ final class MethodTest extends TestCase
         }
         PHP;
 
+    private const string PAIR = <<<'PHP'
+        final class Ordered
+        {
+            #[\PHPVerify\Ensures('$this->a === $a && $this->b === $b')]
+            public function __construct(public readonly int $a, public readonly int $b) {}
+
+            #[\PHPVerify\Ensures('$result === $x')]
+            public function first(int $x, int $y): int { return $x; }
+        }
+        PHP;
+
     #[DataProvider('methods')]
     public function testMethods(string $source, string $function, VerificationStatus $expected, ?string $message = null): void
     {
@@ -199,6 +210,26 @@ final class MethodTest extends TestCase
             function fresh(): int { $a = new Account(0); $a->deposit(5); return $a->balance(); }
             PHP, 'fresh', $verified];
 
+        yield 'named arguments of a constructor do not bind by position' => [self::PAIR . <<<'PHP'
+            #[\PHPVerify\Ensures('$result === 2')]
+            function named(): int { $p = new Ordered(b: 2, a: 1); return $p->a; }
+            PHP, 'named', $unknown, 'named and unpacked arguments'];
+
+        yield 'named arguments of a method do not bind by position' => [self::PAIR . <<<'PHP'
+            #[\PHPVerify\Ensures('$result === 2')]
+            function named(): int { $p = new Ordered(1, 2); return $p->first(y: 2, x: 1); }
+            PHP, 'named', $unknown, 'named and unpacked arguments'];
+
+        yield 'unpacked arguments of a constructor' => [self::PAIR . <<<'PHP'
+            #[\PHPVerify\Ensures('true')]
+            function unpacked(): int { $p = new Ordered(...[1, 2]); return $p->a; }
+            PHP, 'unpacked', $unknown, 'named and unpacked arguments'];
+
+        yield 'positional arguments bind by position' => [self::PAIR . <<<'PHP'
+            #[\PHPVerify\Ensures('$result === 3')]
+            function positional(): int { $p = new Ordered(1, 2); return $p->a + $p->first(2, 1); }
+            PHP, 'positional', $verified];
+
         yield 'method results follow the contract' => [<<<'PHP'
             #[\PHPVerify\Ensures('$result === 7')]
             function fresh(): int { $a = new Account(2); return $a->deposit(5); }
@@ -313,6 +344,55 @@ final class MethodTest extends TestCase
             #[\PHPVerify\Ensures('true')]
             function missing(Account $a): int { return $a->withdraw(1); }
             PHP, 'missing', $unknown, 'must declare an accessible instance method'];
+    }
+
+    #[DataProvider('argumentForms')]
+    public function testArgumentsAreNeverBoundToOtherParametersThanInPhp(string $call, int $returned, int $byPosition, VerificationStatus $expected): void
+    {
+        $classes = <<<'PHP'
+            final class Form
+            {
+                #[\PHPVerify\Ensures('$this->x === $x')]
+                public function __construct(public readonly int $x, int $y) {}
+
+                #[\PHPVerify\Ensures('$result === $x')]
+                public function method(int $x, int $y): int { return $x; }
+
+                #[\PHPVerify\Ensures('$result === $x')]
+                public static function utility(int $x, int $y): int { return $x; }
+            }
+            PHP;
+        $client = "function client(): int { \$form = new Form(1, 2); return {$call}; }";
+        $namespace = 'ArgumentForms' . md5($call);
+        eval("namespace {$namespace}; {$classes} {$client}");
+
+        self::assertSame($returned, ("{$namespace}\\client")());
+        foreach (array_unique([$returned, $byPosition]) as $value) {
+            $status = $this->resultOf("{$classes}\n#[\\PHPVerify\\Ensures('\$result === {$value}')]\n{$client}", 'client')->status;
+
+            self::assertSame($expected, $status, "Result {$value}.");
+        }
+    }
+
+    /** @return iterable<string, array{string, int, int, VerificationStatus}> Call, PHP's result, the result of binding by position and the expected status. */
+    public static function argumentForms(): iterable
+    {
+        $forms = [
+            'positional' => ['1, 2', 1, 1, VerificationStatus::Verified],
+            'named in order' => ['x: 1, y: 2', 1, 1, VerificationStatus::Unknown],
+            'named and reordered' => ['y: 2, x: 1', 1, 2, VerificationStatus::Unknown],
+            'positional and named' => ['1, y: 2', 1, 1, VerificationStatus::Unknown],
+            'unpacked list' => ['...[1, 2]', 1, 1, VerificationStatus::Unknown],
+            'unpacked names' => ["...['y' => 2, 'x' => 1]", 1, 2, VerificationStatus::Unknown],
+            'positional and unpacked' => ['1, ...[2]', 1, 1, VerificationStatus::Unknown],
+            'unpacked and named' => ['...[1], y: 2', 1, 1, VerificationStatus::Unknown],
+        ];
+        $calls = ['constructor' => '(new Form(%s))->x', 'instance method' => '$form->method(%s)', 'static method' => 'Form::utility(%s)'];
+        foreach ($calls as $kind => $call) {
+            foreach ($forms as $form => [$arguments, $returned, $byPosition, $expected]) {
+                yield "{$kind}: {$form}" => [sprintf($call, $arguments), $returned, $byPosition, $expected];
+            }
+        }
     }
 
     public function testCallsKeepReadonlyPropertiesAndWellFormedness(): void

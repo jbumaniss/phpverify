@@ -78,6 +78,17 @@ class FunctionCallPolicy
     }
 
     /**
+     * Tells whether the arguments of a method call or object creation bind to the parameters by position.
+     *
+     * @param CallLike $call Call node.
+     * @return bool False when some argument is named, unpacked or passed by reference.
+     */
+    public function bindsByPosition(CallLike $call): bool
+    {
+        return $this->hasPlainArguments($call);
+    }
+
+    /**
      * Tells whether every argument is passed by value, positionally and without unpacking.
      *
      * @param CallLike $call Call node.
