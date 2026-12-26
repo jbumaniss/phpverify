@@ -15,11 +15,13 @@ class AnalysisLimitsPolicy
      * @param int $steps Maximum statement executions and variable updates across all paths.
      * @param int $termLength Maximum size in bytes of a compiled expression: its term plus its safety condition.
      * @param int $expressionNodes Maximum number of AST nodes in one evaluated statement expression.
+     * @param int $accumulatedLength Maximum size in bytes of everything one function accumulates across all paths.
      */
     public function __construct(
         private readonly int $steps = 2048,
         private readonly int $termLength = 65536,
         private readonly int $expressionNodes = 4096,
+        private readonly int $accumulatedLength = 16777216,
     ) {}
 
     /**
@@ -50,6 +52,17 @@ class AnalysisLimitsPolicy
     public function maxExpressionNodes(): int
     {
         return $this->expressionNodes;
+    }
+
+    /**
+     * Returns the maximum size of the path conditions, obligations, values, object state and instantiated contracts one
+     * function accumulates across all paths. Analysis needs several times this size as PHP memory.
+     *
+     * @return int Size in bytes.
+     */
+    public function maxAccumulatedLength(): int
+    {
+        return $this->accumulatedLength;
     }
 
     /**

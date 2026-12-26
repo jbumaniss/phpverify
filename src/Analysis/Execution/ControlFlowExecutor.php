@@ -57,6 +57,7 @@ final class ControlFlowExecutor implements ExecutionContextInterface
      * @param LoopContractResolverInterface|null $loops Loop invariants and measures; null makes loops unsupported.
      * @param HeapData|null $heap Object state at entry; null where no object state is modelled.
      * @param ThrowableClassesInterface|null $throwables Exception classes of the source; null makes catch clauses unsupported.
+     * @param SymbolicSizeBudget $size Budget charged for what exploration accumulates.
      */
     public function __construct(
         private readonly ExpressionCompiler $compiler,
@@ -68,12 +69,13 @@ final class ControlFlowExecutor implements ExecutionContextInterface
         ?LoopContractResolverInterface $loops = null,
         private readonly ?HeapData $heap = null,
         private readonly ?ThrowableClassesInterface $throwables = null,
+        private readonly SymbolicSizeBudget $size = new SymbolicSizeBudget(),
     ) {
         $this->function = new FunctionFrame();
-        $this->completions = new CompletionStack($this->function);
-        $this->obligations = new ProofObligationCollector();
+        $this->completions = new CompletionStack($this->function, $size);
+        $this->obligations = new ProofObligationCollector($size);
         $this->budget = new ExplorationBudget($limits->maxSteps());
-        $this->effects = new SideEffectEvaluator($compiler, $this->budget, $this->completions, $calls);
+        $this->effects = new SideEffectEvaluator($compiler, $this->budget, $this->completions, $calls, $size);
         $this->loops = new LoopContext($compiler->integers(), $loops, $this->completions);
     }
 
@@ -194,7 +196,9 @@ final class ControlFlowExecutor implements ExecutionContextInterface
         $next = [];
         foreach ($states as $state) {
             $this->budget->spend();
-            $next = [...$next, ...$this->handlerFor($statement)->execute($statement, $state, $this)];
+            $after = $this->handlerFor($statement)->execute($statement, $state, $this);
+            $this->size->reserve(...array_map(static fn (SymbolicStateData $branch): string => $branch->path, array_slice($after, 1)));
+            $next = [...$next, ...$after];
         }
 
         return $next;

@@ -157,6 +157,7 @@ readonly class FunctionVerifier
      */
     protected function verifySupported(Stmt\Function_|Stmt\ClassMethod $function, ?VerificationScope $scope = null): VerificationResult
     {
+        $this->engine->size()->begin();
         $signatures = $scope === null ? $this->signatures : $this->signatures->withClasses($scope->classes());
         $entry = $this->beginHeap($function, $scope);
         $signature = $this->withReceiver($signatures->read($function, $this->engine->integers()), $function, $scope);
@@ -267,7 +268,7 @@ readonly class FunctionVerifier
      */
     protected function callResolver(VerificationScope $scope, Stmt\Function_|Stmt\ClassMethod $function, SignatureReader $signatures): ContractCallResolver
     {
-        return new ContractCallResolver($scope, $function, $signatures, $this->contracts, $this->engine->integers(), $this->clauses(...), $this->contractCompiler->heaps(), $this->constant(...), $this->frameResolver(), $this->invariants());
+        return new ContractCallResolver($scope, $function, $signatures, $this->contracts, $this->engine->integers(), $this->clauses(...), $this->contractCompiler->heaps(), $this->constant(...), $this->frameResolver(), $this->invariants(), $this->engine->size());
     }
 
     /**
@@ -906,7 +907,10 @@ readonly class FunctionVerifier
      */
     private function expression(string $expression, array $scope): ExpressionData
     {
-        return $this->contractCompiler->compileSideEffectFree($this->contracts->parse($expression), $scope);
+        $compiled = $this->contractCompiler->compileSideEffectFree($this->contracts->parse($expression), $scope);
+        $this->engine->size()->reserve($compiled->term, $compiled->safe);
+
+        return $compiled;
     }
 
     /**

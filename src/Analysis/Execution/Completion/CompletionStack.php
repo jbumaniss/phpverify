@@ -6,6 +6,7 @@ namespace PHPVerify\Analysis\Execution\Completion;
 
 use PHPVerify\Analysis\Data\CompletionData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
+use PHPVerify\Analysis\Execution\SymbolicSizeBudget;
 
 /**
  * Enclosing constructs of the statement being executed, innermost last: the single route of every abrupt completion.
@@ -17,8 +18,12 @@ final class CompletionStack
 
     /**
      * @param CompletionFrameInterface $function Outermost frame, receiving what leaves the function body.
+     * @param SymbolicSizeBudget $size Budget charged for the path of every completion, which its receiver keeps.
      */
-    public function __construct(private readonly CompletionFrameInterface $function) {}
+    public function __construct(
+        private readonly CompletionFrameInterface $function,
+        private readonly SymbolicSizeBudget $size = new SymbolicSizeBudget(),
+    ) {}
 
     /**
      * Executes statements inside a construct.
@@ -44,6 +49,7 @@ final class CompletionStack
      */
     public function complete(CompletionData $completion): void
     {
+        $this->size->reserve($completion->state->path);
         foreach (array_reverse($this->frames) as $frame) {
             $completion = $frame->receive($completion);
             if ($completion === null) {

@@ -51,12 +51,14 @@ final class SideEffectEvaluator
      * @param ExplorationBudget $budget Step budget each applied update and call spends.
      * @param CompletionStack $completions Enclosing constructs receiving the exceptions calls throw.
      * @param CallResolverInterface|null $calls Contracts of callees; null makes every resolver call unsupported.
+     * @param SymbolicSizeBudget $size Budget charged for what updates and calls add to a state.
      */
     public function __construct(
         private readonly ExpressionCompiler $compiler,
         private readonly ExplorationBudget $budget,
         private readonly CompletionStack $completions,
         private readonly ?CallResolverInterface $calls = null,
+        private readonly SymbolicSizeBudget $size = new SymbolicSizeBudget(),
     ) {}
 
     /**
@@ -300,6 +302,7 @@ final class SideEffectEvaluator
         $instance = $calls instanceof ObjectCallResolverInterface && $state->heap !== null
             ? $calls->instantiateIn($call, $arguments, $state)
             : $calls->instantiate($call, $arguments);
+        $this->size->reserve($state->path, $instance->precondition, $instance->framed, $instance->assumption);
         $obligations->add(ObligationEnum::FrameCondition, SmtBuilder::and($state->path, $instance->precondition, SmtBuilder::not($instance->framed)));
         $obligations->add(ObligationEnum::ClassInvariant, SmtBuilder::and($state->path, SmtBuilder::not($instance->invariants)));
         $path = $obligations->assumeEstablished(ObligationEnum::CalleePrecondition, $state->path, $instance->precondition);
@@ -325,6 +328,7 @@ final class SideEffectEvaluator
     {
         foreach ($instance->exceptions as $outcome) {
             $this->budget->spend();
+            $this->size->reserve($state->path, $outcome->assumption);
             $thrown = $state->withPath(SmtBuilder::and($state->path, $outcome->assumption));
             $this->completions->complete(CompletionData::throw($outcome->heap === null ? $thrown : $thrown->withHeap($outcome->heap), $outcome->exception));
         }
@@ -379,6 +383,7 @@ final class SideEffectEvaluator
         }
 
         [$previous, $value, $stored] = array_map($shared, [$previous, $value, $stored]);
+        $this->size->reserve($value->term, $stored->term);
 
         $results[] = UpdateValueRule::resultName($update);
         $state = $state
@@ -429,6 +434,7 @@ final class SideEffectEvaluator
 
         $writable = $property->readonly ? SmtBuilder::not($heap->isInitialized($property, $reference->term)) : SmtBuilder::true();
         $write = $stored->withSafety(SmtBuilder::and($reference->safe, $writable));
+        $this->size->reserve($heap->values($property), $heap->initialization($property), $reference->term, $stored->term);
         $results[] = UpdateValueRule::resultName($update);
         $state = $state
             ->withPath($obligations->assumeSafe($state->path, $write))

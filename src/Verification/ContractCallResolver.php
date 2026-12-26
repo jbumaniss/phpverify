@@ -19,6 +19,7 @@ use PHPVerify\Analysis\Data\PropertyModelData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
+use PHPVerify\Analysis\Execution\SymbolicSizeBudget;
 use PHPVerify\Analysis\Heap\FrameResolver;
 use PHPVerify\Analysis\Heap\HeapScope;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
@@ -65,6 +66,7 @@ final class ContractCallResolver implements ObjectCallResolverInterface
      * @param \Closure(list<string>, array<string, ExpressionData>): ExpressionData $clauses Compiles the conjunction of contract expressions in a scope.
      * @param HeapScope $heaps Heap services the contracts read object state through.
      * @param \Closure(Expr): ExpressionData $constant Compiles a constant expression, such as a property default.
+     * @param SymbolicSizeBudget $size Budget charged for what the calls add to object state.
      */
     public function __construct(
         private readonly VerificationScope $scope,
@@ -77,6 +79,7 @@ final class ContractCallResolver implements ObjectCallResolverInterface
         private readonly \Closure $constant,
         private readonly FrameResolver $frames = new FrameResolver(),
         private readonly ?InvariantChecker $invariants = null,
+        private readonly SymbolicSizeBudget $size = new SymbolicSizeBudget(),
     ) {}
 
     /**
@@ -226,6 +229,9 @@ final class ContractCallResolver implements ObjectCallResolverInterface
         $facts = [SmtBuilder::apply('>=', $after->next, $before->next)];
         foreach ($frame->entries as $entry) {
             foreach ($entry->properties() as $property) {
+                $values = $after->values($property);
+                $flags = $after->initialization($property);
+                $this->size->reserve($values, $values, $flags, $flags, $flags, $entry->reference, $entry->present);
                 $after = $after->withChanged($property, $entry->reference, $entry->present, $this->fresh($property->type->smtSort()), $this->fresh('Bool'));
             }
         }
