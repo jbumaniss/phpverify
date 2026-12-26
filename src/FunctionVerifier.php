@@ -143,7 +143,7 @@ readonly class FunctionVerifier
         try {
             return $this->verifySupported($function, $scope);
         } catch (UnsupportedException | Error $exception) {
-            return $this->result($function, VerificationStatus::Unknown, $exception->getMessage());
+            return $this->result($function, VerificationStatus::Unknown, $exception->getMessage(), causeLine: $exception instanceof UnsupportedException ? $exception->sourceLine() : null);
         }
     }
 
@@ -944,11 +944,12 @@ readonly class FunctionVerifier
      * @param VerificationStatus $status Outcome.
      * @param string $message Human-readable explanation.
      * @param string|null $counterexample Solver model, when available.
+     * @param int|null $causeLine Line of the unsupported statement, when known.
      * @return VerificationResult Result naming the function and its line.
      */
-    private function result(Stmt\Function_|Stmt\ClassMethod $function, VerificationStatus $status, string $message, ?string $counterexample = null): VerificationResult
+    private function result(Stmt\Function_|Stmt\ClassMethod $function, VerificationStatus $status, string $message, ?string $counterexample = null, ?int $causeLine = null): VerificationResult
     {
-        return new VerificationResult($this->name($function), $function->getStartLine(), $status, $message, $counterexample);
+        return new VerificationResult($this->name($function), $function->getStartLine(), $status, $message, $counterexample, causeLine: $causeLine);
     }
 
     /**

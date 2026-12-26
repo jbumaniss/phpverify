@@ -16,6 +16,7 @@ final readonly class VerificationResult
      * @param string $message Human-readable explanation.
      * @param string|null $counterexample Solver model, when available.
      * @param string|null $class Qualified name of the class declaring a method; null for functions and anonymous classes.
+     * @param int|null $causeLine Line of the statement that is not supported, when one is known.
      */
     public function __construct(
         public string $name,
@@ -24,6 +25,7 @@ final readonly class VerificationResult
         public string $message,
         public ?string $counterexample = null,
         public ?string $class = null,
+        public ?int $causeLine = null,
     ) {}
 
     /**
@@ -34,7 +36,7 @@ final readonly class VerificationResult
      */
     public function inClass(?string $class): self
     {
-        return new self($this->name, $this->line, $this->status, $this->message, $this->counterexample, $class);
+        return new self($this->name, $this->line, $this->status, $this->message, $this->counterexample, $class, $this->causeLine);
     }
 
     /**
