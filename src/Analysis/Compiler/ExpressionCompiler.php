@@ -98,7 +98,8 @@ class ExpressionCompiler
     /**
      * Compiles an expression in the given variable scope; rules call it for every operand.
      *
-     * Callers compiling a whole expression use compileSideEffectFree(), or scan() it first.
+     * Callers compiling a whole expression use compileSideEffectFree(), or scan() it first. An operand whose value
+     * is bound under evaluatedName(), because it was evaluated before a later effect, takes that value.
      *
      * @param Expr $node PHP expression node.
      * @param array<string, ExpressionData> $variables Symbolic value of each initialized variable.
@@ -107,9 +108,21 @@ class ExpressionCompiler
      */
     public function compile(Expr $node, array $variables): ExpressionData
     {
-        $expression = $this->ruleFor($node)->compile($node, $variables, $this);
+        $expression = $variables[self::evaluatedName($node)] ?? $this->ruleFor($node)->compile($node, $variables, $this);
 
         return $this->limits->allowsExpression($expression) ? $expression : throw self::sizeLimitExceeded();
+    }
+
+    /**
+     * Names the binding of an operand's value once evaluated, so that later effects in the same expression do not
+     * change it.
+     *
+     * @param Expr $node Operand node.
+     * @return string Name that is not a valid PHP variable name.
+     */
+    public static function evaluatedName(Expr $node): string
+    {
+        return '@' . spl_object_id($node);
     }
 
     /**

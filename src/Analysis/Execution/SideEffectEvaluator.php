@@ -175,8 +175,10 @@ final class SideEffectEvaluator
 
         if (UpdateValueRule::isUpdate($node)) {
             $assigns = $node instanceof Expr\Assign || $node instanceof Expr\AssignOp;
+            $offsets = $assigns && $scan->updatesIn($node->expr) > 0 ? self::offsetsOf($node->var) : [];
 
-            return (!$assigns || $this->walk($node->expr, $scan, $state, $results, $obligations))
+            return $this->holdAll($offsets, $state, $results, $obligations)
+                && (!$assigns || $this->walk($node->expr, $scan, $state, $results, $obligations))
                 && $this->apply($node, $state, $results, $obligations);
         }
 
@@ -186,13 +188,78 @@ final class SideEffectEvaluator
             throw new UnsupportedException("Unsupported update or call in {$node->getType()}: its rule declares no unconditional evaluation of that operand.");
         }
 
-        foreach ($operands as $operand) {
-            if (!$this->walk($operand, $scan, $state, $results, $obligations)) {
+        foreach ($operands as $index => $operand) {
+            $later = array_sum(array_map($scan->updatesIn(...), array_slice($operands, $index + 1)));
+            if (!$this->walk($operand, $scan, $state, $results, $obligations) || ($later > 0 && !$this->hold($operand, $state, $results, $obligations))) {
                 return false;
             }
         }
 
         return !$call || $this->call($node, $state, $results, $obligations);
+    }
+
+    /**
+     * Binds an operand's value in the current state, before later operands' effects change the object state it reads.
+     *
+     * @param Expr $operand Evaluated operand.
+     * @param SymbolicStateData $state State, binding the value under ExpressionCompiler::evaluatedName().
+     * @param list<string> $results Names of bound results.
+     * @param ProofObligationCollector $obligations Collector receiving safety and initialization obligations.
+     * @return bool False when the path reads an undefined variable.
+     */
+    private function hold(Expr $operand, SymbolicStateData &$state, array &$results, ProofObligationCollector $obligations): bool
+    {
+        $name = ExpressionCompiler::evaluatedName($operand);
+        if (array_key_exists($name, $state->variables)) {
+            return true;
+        }
+
+        $value = $this->compileScanned($operand, $state, $obligations);
+        if ($value === null) {
+            return false;
+        }
+
+        $results[] = $name;
+        $state = $state->withPath($obligations->assumeSafe($state->path, $value))->withVariable($name, $value->withoutSafety());
+
+        return true;
+    }
+
+    /**
+     * Binds several operands' values in order.
+     *
+     * @param list<Expr> $operands Operands evaluated before the next effect.
+     * @param SymbolicStateData $state State, binding each value.
+     * @param list<string> $results Names of bound results.
+     * @param ProofObligationCollector $obligations Collector receiving safety and initialization obligations.
+     * @return bool False when the path reads an undefined variable.
+     */
+    private function holdAll(array $operands, SymbolicStateData &$state, array &$results, ProofObligationCollector $obligations): bool
+    {
+        foreach ($operands as $operand) {
+            if (!$this->hold($operand, $state, $results, $obligations)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Lists the offsets of an element target, outermost first, which PHP evaluates before the assigned expression.
+     *
+     * @param Expr $target Assigned variable, element or property.
+     * @return list<Expr> Offsets; appends have none.
+     */
+    private static function offsetsOf(Expr $target): array
+    {
+        $offsets = [];
+        while ($target instanceof Expr\ArrayDimFetch) {
+            $offsets = $target->dim === null ? $offsets : [$target->dim, ...$offsets];
+            $target = $target->var;
+        }
+
+        return $offsets;
     }
 
     /**

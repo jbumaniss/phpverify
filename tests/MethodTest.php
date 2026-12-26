@@ -486,6 +486,94 @@ final class MethodTest extends TestCase
         self::assertSame(4, $other($c, $c));
     }
 
+    private const string ORDER = <<<'PHP'
+        final class Account
+        {
+            public int $balance = 10;
+            #[\PHPVerify\Modifies('$this->balance')]
+            #[\PHPVerify\Ensures('$this->balance === 0 && $result === 0')]
+            public function reset(): int { $this->balance = 0; return 0; }
+            #[\PHPVerify\Requires('$v >= 0 && $v <= 100')]
+            #[\PHPVerify\Modifies('$this->balance')]
+            #[\PHPVerify\Ensures('$this->balance === $v && $result === 0')]
+            public function set(int $v): int { $this->balance = $v; return 0; }
+        }
+        final class Tag
+        {
+            #[\PHPVerify\Requires('$n >= 0 && $n <= 100')]
+            #[\PHPVerify\Ensures('$this->n === $n')]
+            public function __construct(public readonly int $n) {}
+            #[\PHPVerify\Requires('$k >= 0 && $k <= 100 && $this->n >= 0 && $this->n <= 100')]
+            #[\PHPVerify\Ensures('$result === $this->n + $k')]
+            public function plus(int $k): int { return $this->n + $k; }
+        }
+        final class Holder
+        {
+            public Tag $tag;
+            #[\PHPVerify\Ensures('$this->tag->n === 10')]
+            public function __construct() { $this->tag = new Tag(10); }
+            #[\PHPVerify\Modifies('$this->tag')]
+            #[\PHPVerify\Ensures('$this->tag->n === 5 && $result === 0')]
+            public function swap(): int { $this->tag = new Tag(5); return 0; }
+        }
+        final class Pair
+        {
+            #[\PHPVerify\Ensures('$this->x === $x && $this->y === $y')]
+            public function __construct(public readonly int $x, public readonly int $y) {}
+        }
+        #[\PHPVerify\Requires('$x >= 0 && $x <= 1000 && $y >= 0 && $y <= 1000')]
+        #[\PHPVerify\Ensures('$result === 100 * $x + $y')]
+        function two(int $x, int $y): int { return 100 * $x + $y; }
+        PHP;
+
+    /**
+     * PHP reads a property when its operand is evaluated, so a later call in the same expression must not change
+     * the value read; the stale value, read after the later calls, must not verify.
+     */
+    #[DataProvider('evaluationOrders')]
+    public function testPropertyReadsKeepTheirEvaluationState(string $returnType, string $body, string $value, string $stale): void
+    {
+        $function = static fn (string $expected): string => self::ORDER . "\n#[\\PHPVerify\\Ensures('\$result === {$expected}')]\nfunction order(): {$returnType} { {$body} }";
+
+        $correct = $this->resultOf($function($value), 'order');
+        $wrong = $this->resultOf($function($stale), 'order');
+
+        self::assertSame(VerificationStatus::Verified, $correct->status, $correct->message);
+        self::assertNotSame(VerificationStatus::Verified, $wrong->status, $wrong->message);
+    }
+
+    #[DataProvider('evaluationOrders')]
+    public function testEvaluationOrdersAgreeWithPhp(string $returnType, string $body, string $value, string $stale): void
+    {
+        $namespace = 'PHPVerifyOrderRun' . bin2hex(random_bytes(4));
+        $classes = preg_replace('/#\[[^\n]*\]\n/', '', self::ORDER) ?? self::fail('No classes.');
+        // The classes and bodies are fixed test data; a fresh namespace keeps each run's declarations distinct.
+        eval("namespace {$namespace}; {$classes} function order(): {$returnType} { {$body} }");
+
+        $actual = var_export(("\\{$namespace}\\order")(), true);
+
+        self::assertSame($value, $actual);
+        self::assertNotSame($stale, $actual);
+    }
+
+    /**
+     * @return iterable<string, array{string, string, string, string}>
+     */
+    public static function evaluationOrders(): iterable
+    {
+        yield 'read before a call in the same expression' => ['int', '$a = new Account(); return ($a->balance + 0) + $a->reset();', '10', '0'];
+        yield 'plain read before a call' => ['int', '$a = new Account(); return $a->balance + $a->reset();', '10', '0'];
+        yield 'read after a call' => ['int', '$a = new Account(); return $a->reset() + $a->balance;', '0', '10'];
+        yield 'argument read before a later argument call' => ['int', '$a = new Account(); return two($a->balance, $a->reset());', '1000', '0'];
+        yield 'constructor argument read before a later argument call' => ['int', '$a = new Account(); $p = new Pair($a->balance, $a->reset()); return $p->x;', '10', '0'];
+        yield 'reads between several calls' => ['int', '$a = new Account(); return $a->set(3) + $a->balance + $a->set(4) + $a->balance;', '7', '8'];
+        yield 'read through an alias before a call' => ['int', '$a = new Account(); $b = $a; return ($b->balance + 0) + $a->reset();', '10', '0'];
+        yield 'nested call between reads' => ['int', '$a = new Account(); return two($a->balance + two(0, $a->reset()), $a->balance);', '1000', '0'];
+        yield 'conditional read before a later call' => ['bool', '$a = new Account(); return ($a->reset() === 0 && $a->balance === 0) === ($a->set(7) === 0);', 'true', 'false'];
+        yield 'element offset read before the assigned call' => ['bool', '$a = new Account(); /** @var array<int, int> $arr */ $arr = []; $arr[$a->balance] = $a->reset(); return \\array_key_exists(10, $arr);', 'true', 'false'];
+        yield 'receiver read through a property before an argument call' => ['int', '$h = new Holder(); return $h->tag->plus($h->swap());', '10', '5'];
+    }
+
     public function testFrameResolverCanBeReplaced(): void
     {
         $parser = (new ParserFactory())->createForHostVersion();
