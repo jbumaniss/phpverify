@@ -11,7 +11,10 @@ use PhpParser\Parser;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Contract\Data\ContractsData;
 use PHPVerify\Contract\Enum\ContractKindEnum;
+use PHPVerify\Contract\Data\FrameTargetData;
 use PHPVerify\Ensures;
+use PHPVerify\Invariant;
+use PHPVerify\Modifies;
 use PHPVerify\Requires;
 
 /**
@@ -53,6 +56,7 @@ class ContractReader
         return $this->contracts(
             $this->expressionsOf($function, ContractKindEnum::Requires),
             $this->expressionsOf($function, ContractKindEnum::Ensures),
+            array_map($this->frameTarget(...), $this->expressionsOf($function, ContractKindEnum::Modifies)),
         );
     }
 
@@ -64,11 +68,23 @@ class ContractReader
      * @return list<string> Contract expressions in PHP syntax.
      * @throws UnsupportedException When a matching attribute has no single literal string.
      */
-    private function expressionsOf(Stmt\Function_|Stmt\ClassMethod $function, ContractKindEnum $kind): array
+    private function expressionsOf(Stmt\Function_|Stmt\ClassMethod|Stmt\Class_ $function, ContractKindEnum $kind): array
     {
         $matching = array_filter($this->attributes($function), fn (Node\Attribute $attribute): bool => $this->kindOf($attribute) === $kind);
 
         return array_values(array_map($this->expressionOf(...), $matching));
+    }
+
+    /**
+     * Reads and parses the invariants a class declares.
+     *
+     * @param Stmt\Class_ $class Class declaration.
+     * @return list<Expr> Invariant expressions over `$this`.
+     * @throws UnsupportedException When an invariant is not one literal expression.
+     */
+    public function invariants(Stmt\Class_ $class): array
+    {
+        return array_map($this->parse(...), $this->expressionsOf($class, ContractKindEnum::Invariant));
     }
 
     /**
@@ -98,6 +114,8 @@ class ContractReader
         return [
             strtolower(Requires::class) => ContractKindEnum::Requires,
             strtolower(Ensures::class) => ContractKindEnum::Ensures,
+            strtolower(Modifies::class) => ContractKindEnum::Modifies,
+            strtolower(Invariant::class) => ContractKindEnum::Invariant,
         ];
     }
 
@@ -108,7 +126,7 @@ class ContractReader
      */
     protected function argumentNames(): array
     {
-        return ['expression'];
+        return ['expression', 'target'];
     }
 
     /**
@@ -116,14 +134,29 @@ class ContractReader
      *
      * @param list<string> $requires Precondition expressions.
      * @param list<string> $ensures Postcondition expressions.
+     * @param list<FrameTargetData> $modifies Declared modification targets.
      * @return ContractsData Contract set.
      * @throws UnsupportedException When no postcondition exists.
      */
-    private function contracts(array $requires, array $ensures): ContractsData
+    private function contracts(array $requires, array $ensures, array $modifies): ContractsData
     {
         return $ensures === []
             ? throw new UnsupportedException('At least one postcondition is required.')
-            : new ContractsData($requires, $ensures);
+            : new ContractsData($requires, $ensures, $modifies);
+    }
+
+    /**
+     * Parses a modification target: `$name` or `$name->property`.
+     *
+     * @param string $target Target as written in the attribute.
+     * @return FrameTargetData Parsed target.
+     * @throws UnsupportedException For any other form.
+     */
+    protected function frameTarget(string $target): FrameTargetData
+    {
+        return preg_match('/^\$([a-zA-Z_]\w*)(?:->([a-zA-Z_]\w*))?$/D', trim($target), $match) === 1
+            ? new FrameTargetData($match[1], ($match[2] ?? '') === '' ? null : $match[2])
+            : throw new UnsupportedException("Unsupported modification target {$target}: write \$name or \$name->property.");
     }
 
     /**
@@ -132,7 +165,7 @@ class ContractReader
      * @param Stmt\Function_|Stmt\ClassMethod $function Function declaration.
      * @return list<Node\Attribute> Attributes in source order.
      */
-    private function attributes(Stmt\Function_|Stmt\ClassMethod $function): array
+    private function attributes(Stmt\Function_|Stmt\ClassMethod|Stmt\Class_ $function): array
     {
         return array_merge(...array_map(static fn (Node\AttributeGroup $group): array => $group->attrs, $function->attrGroups));
     }

@@ -9,12 +9,15 @@ use PhpParser\Node\Expr;
 use PhpParser\Node\Expr\BinaryOp;
 use PhpParser\Node\Scalar;
 use PHPVerify\Analysis\Call\CallResolverInterface;
+use PHPVerify\Analysis\Call\ObjectCallResolverInterface;
 use PHPVerify\Analysis\Compiler\EvaluationOrderInterface;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Compiler\Rule\CallResultRule;
+use PHPVerify\Analysis\Compiler\Rule\PropertyFetchRule;
 use PHPVerify\Analysis\Compiler\Rule\UpdateValueRule;
 use PHPVerify\Analysis\Data\EvaluationData;
 use PHPVerify\Analysis\Data\ExpressionData;
+use PHPVerify\Analysis\Data\PropertyModelData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Data\UpdateScanData;
 use PHPVerify\Analysis\Enum\InitializationEnum;
@@ -24,6 +27,7 @@ use PHPVerify\Analysis\Smt\PhpArraySmt;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\ArrayType;
 use PHPVerify\Analysis\Type\NullType;
+use PHPVerify\Analysis\Type\ObjectType;
 use PHPVerify\Analysis\Type\OffsetWritableInterface;
 
 /**
@@ -77,6 +81,7 @@ final class SideEffectEvaluator
     {
         $scan = $this->compiler->scan($expression);
         $this->assertOrderIndependent($scan);
+        $this->assertPropertyWritesStandAlone($expression, $scan);
 
         $results = [];
         if (!$this->walk($expression, $scan, $state, $results, $obligations)) {
@@ -170,8 +175,10 @@ final class SideEffectEvaluator
 
         if (UpdateValueRule::isUpdate($node)) {
             $assigns = $node instanceof Expr\Assign || $node instanceof Expr\AssignOp;
+            $offsets = $assigns && $scan->updatesIn($node->expr) > 0 ? self::offsetsOf($node->var) : [];
 
-            return (!$assigns || $this->walk($node->expr, $scan, $state, $results, $obligations))
+            return $this->holdAll($offsets, $state, $results, $obligations)
+                && (!$assigns || $this->walk($node->expr, $scan, $state, $results, $obligations))
                 && $this->apply($node, $state, $results, $obligations);
         }
 
@@ -181,13 +188,78 @@ final class SideEffectEvaluator
             throw new UnsupportedException("Unsupported update or call in {$node->getType()}: its rule declares no unconditional evaluation of that operand.");
         }
 
-        foreach ($operands as $operand) {
-            if (!$this->walk($operand, $scan, $state, $results, $obligations)) {
+        foreach ($operands as $index => $operand) {
+            $later = array_sum(array_map($scan->updatesIn(...), array_slice($operands, $index + 1)));
+            if (!$this->walk($operand, $scan, $state, $results, $obligations) || ($later > 0 && !$this->hold($operand, $state, $results, $obligations))) {
                 return false;
             }
         }
 
         return !$call || $this->call($node, $state, $results, $obligations);
+    }
+
+    /**
+     * Binds an operand's value in the current state, before later operands' effects change the object state it reads.
+     *
+     * @param Expr $operand Evaluated operand.
+     * @param SymbolicStateData $state State, binding the value under ExpressionCompiler::evaluatedName().
+     * @param list<string> $results Names of bound results.
+     * @param ProofObligationCollector $obligations Collector receiving safety and initialization obligations.
+     * @return bool False when the path reads an undefined variable.
+     */
+    private function hold(Expr $operand, SymbolicStateData &$state, array &$results, ProofObligationCollector $obligations): bool
+    {
+        $name = ExpressionCompiler::evaluatedName($operand);
+        if (array_key_exists($name, $state->variables)) {
+            return true;
+        }
+
+        $value = $this->compileScanned($operand, $state, $obligations);
+        if ($value === null) {
+            return false;
+        }
+
+        $results[] = $name;
+        $state = $state->withPath($obligations->assumeSafe($state->path, $value))->withVariable($name, $value->withoutSafety());
+
+        return true;
+    }
+
+    /**
+     * Binds several operands' values in order.
+     *
+     * @param list<Expr> $operands Operands evaluated before the next effect.
+     * @param SymbolicStateData $state State, binding each value.
+     * @param list<string> $results Names of bound results.
+     * @param ProofObligationCollector $obligations Collector receiving safety and initialization obligations.
+     * @return bool False when the path reads an undefined variable.
+     */
+    private function holdAll(array $operands, SymbolicStateData &$state, array &$results, ProofObligationCollector $obligations): bool
+    {
+        foreach ($operands as $operand) {
+            if (!$this->hold($operand, $state, $results, $obligations)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Lists the offsets of an element target, outermost first, which PHP evaluates before the assigned expression.
+     *
+     * @param Expr $target Assigned variable, element or property.
+     * @return list<Expr> Offsets; appends have none.
+     */
+    private static function offsetsOf(Expr $target): array
+    {
+        $offsets = [];
+        while ($target instanceof Expr\ArrayDimFetch) {
+            $offsets = $target->dim === null ? $offsets : [$target->dim, ...$offsets];
+            $target = $target->var;
+        }
+
+        return $offsets;
     }
 
     /**
@@ -215,12 +287,17 @@ final class SideEffectEvaluator
             $arguments[] = $value->withoutSafety();
         }
 
-        $instance = $calls->instantiate($call, $arguments);
+        $instance = $calls instanceof ObjectCallResolverInterface && $state->heap !== null
+            ? $calls->instantiateIn($call, $arguments, $state)
+            : $calls->instantiate($call, $arguments);
+        $obligations->add(ObligationEnum::FrameCondition, SmtBuilder::and($state->path, $instance->precondition, SmtBuilder::not($instance->framed)));
+        $obligations->add(ObligationEnum::ClassInvariant, SmtBuilder::and($state->path, SmtBuilder::not($instance->invariants)));
         $path = $obligations->assumeEstablished(ObligationEnum::CalleePrecondition, $state->path, $instance->precondition);
         $results[] = UpdateValueRule::resultName($call);
         $state = $state
             ->withPath(SmtBuilder::and($path, $instance->assumption))
             ->withVariable(UpdateValueRule::resultName($call), $instance->result);
+        $state = $instance->heap === null ? $state : $state->withHeap($instance->heap);
 
         return true;
     }
@@ -252,6 +329,10 @@ final class SideEffectEvaluator
     private function apply(Expr $update, SymbolicStateData &$state, array &$results, ProofObligationCollector $obligations): bool
     {
         $this->budget->spend();
+        if ($update->var instanceof Expr\PropertyFetch) {
+            return $this->writeProperty($update, $update->var, $state, $results, $obligations);
+        }
+
         $target = $this->target($update);
         $assigned = match (true) {
             $update instanceof Expr\Assign => $update->expr,
@@ -278,6 +359,89 @@ final class SideEffectEvaluator
             ->withVariable(UpdateValueRule::resultName($update), $previous?->withoutSafety() ?? $value->withoutSafety());
 
         return true;
+    }
+
+    /**
+     * Stores a value into a property of an object, as a whole-property assignment.
+     *
+     * The property's set visibility must admit the analysed code, whether or not the object is new. The write is safe
+     * where the receiver is not null and a readonly property is still uninitialized. The object
+     * must be new or declared by the function's modification targets, and a guarded property keeps its refinement,
+     * so that objects of trusted classes stay well-formed at every step.
+     *
+     * @param Expr $update Assignment whose assigned expression has been evaluated.
+     * @param Expr\PropertyFetch $target Assigned property.
+     * @param SymbolicStateData $state State, advanced past the write.
+     * @param list<string> $results Names of bound update results.
+     * @param ProofObligationCollector $obligations Collector receiving safety and initialization obligations.
+     * @return bool False when the path reads an undefined variable.
+     * @throws UnsupportedException For compound updates, element writes, inaccessible or restricted properties, or values of another type.
+     */
+    private function writeProperty(Expr $update, Expr\PropertyFetch $target, SymbolicStateData &$state, array &$results, ProofObligationCollector $obligations): bool
+    {
+        if (!$update instanceof Expr\Assign || !$target->name instanceof Node\Identifier) {
+            throw new UnsupportedException('Only plain assignments to named properties are supported.');
+        }
+
+        $receiver = $this->compileScanned($target->var, $state, $obligations);
+        $value = $this->compileScanned($update->expr, $state, $obligations);
+        if ($receiver === null || $value === null) {
+            return false;
+        }
+
+        $heap = $state->heap ?? throw new UnsupportedException('Unsupported property write: object state is not available.');
+        $property = PropertyFetchRule::writableProperty($receiver, $target->name->toString(), $this->compiler);
+        $this->assertInvariantWritable($receiver, $property, $target);
+        $reference = PropertyFetchRule::reference($receiver);
+        $stored = $value->convertTo($property->type);
+        $obligations->add(ObligationEnum::FrameCondition, SmtBuilder::and($state->path, $reference->safe, SmtBuilder::not($this->compiler->heaps()->allows($reference->term, $property))));
+        if (!$property->externallyMutable) {
+            $obligations->add(ObligationEnum::PropertyRefinement, SmtBuilder::and($state->path, SmtBuilder::not($property->refinement($stored->term))));
+        }
+
+        $writable = $property->readonly ? SmtBuilder::not($heap->isInitialized($property, $reference->term)) : SmtBuilder::true();
+        $write = $stored->withSafety(SmtBuilder::and($reference->safe, $writable));
+        $results[] = UpdateValueRule::resultName($update);
+        $state = $state
+            ->withPath($obligations->assumeSafe($state->path, $write))
+            ->withHeap($heap->withStored($property, $reference->term, $stored->term))
+            ->withVariable(UpdateValueRule::resultName($update), $stored->withoutSafety());
+
+        return true;
+    }
+
+    /**
+     * Requires a property an invariant reads to be written through `$this`, so that only a method running on an object
+     * can break its invariant, which that method re-establishes before returning or calling out.
+     *
+     * @param ExpressionData $receiver Receiver of the write.
+     * @param PropertyModelData $property Written property.
+     * @param Expr\PropertyFetch $target Written property access.
+     * @throws UnsupportedException When the property is constrained and the receiver is not `$this`.
+     */
+    private function assertInvariantWritable(ExpressionData $receiver, PropertyModelData $property, Expr\PropertyFetch $target): void
+    {
+        $class = ObjectType::of($receiver->sort)?->model();
+        $self = $target->var instanceof Expr\Variable && $target->var->name === 'this';
+        if ($class !== null && $class->constrains($property->name) && !$self) {
+            throw new UnsupportedException("Unsupported write to {$property->slot()}: a property an invariant reads can only be written through \$this.");
+        }
+    }
+
+    /**
+     * Rejects property writes nested in larger expressions, whose other operands PHP may evaluate before or after the write.
+     *
+     * @param Expr $expression Evaluated expression.
+     * @param UpdateScanData $scan Its scan.
+     * @throws UnsupportedException When a property write is not the whole expression or its assigned expression writes a property.
+     */
+    private function assertPropertyWritesStandAlone(Expr $expression, UpdateScanData $scan): void
+    {
+        foreach ($scan->updates as [$update]) {
+            if (UpdateValueRule::isUpdate($update) && ($update->var ?? null) instanceof Expr\PropertyFetch && $update !== $expression) {
+                throw new UnsupportedException('Unsupported property write inside a larger expression: write the property in its own statement.');
+            }
+        }
     }
 
     /**

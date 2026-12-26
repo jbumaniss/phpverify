@@ -9,6 +9,9 @@ use PhpParser\Node\Stmt;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
+use PHPVerify\Analysis\Type\NullType;
+use PHPVerify\Analysis\Type\ClassModelsInterface;
+use PHPVerify\Contract\Data\DeclaredTypeData;
 use PHPVerify\Contract\Data\SignatureData;
 use PHPVerify\Contract\PhpDoc\PhpDocReader;
 use PHPVerify\Contract\Policy\SymbolNamingPolicy;
@@ -23,10 +26,34 @@ class SignatureReader
      * @param SymbolNamingPolicy $naming Shared symbol and result names.
      */
     public function __construct(
-        private readonly TypeMapper $types = new TypeMapper(),
+        private TypeMapper $types = new TypeMapper(),
         private readonly SymbolNamingPolicy $naming = new SymbolNamingPolicy(),
         private readonly PhpDocReader $documentation = new PhpDocReader(),
     ) {}
+
+    /**
+     * Returns the type mapper, which class registries share to map property types.
+     *
+     * @return TypeMapper Type mapper.
+     */
+    public function types(): TypeMapper
+    {
+        return $this->types;
+    }
+
+    /**
+     * Returns a copy that maps class names to the object types of the given classes.
+     *
+     * @param ClassModelsInterface $classes Classes of the analysed source.
+     * @return static Reader resolving class types.
+     */
+    public function withClasses(ClassModelsInterface $classes): static
+    {
+        $copy = clone $this;
+        $copy->types = $this->types->withClasses($classes);
+
+        return $copy;
+    }
 
     /**
      * Returns the shared naming policy.
@@ -49,9 +76,26 @@ class SignatureReader
     public function read(Stmt\Function_|Stmt\ClassMethod $function, IntegerSemanticsInterface $integers): SignatureData
     {
         $this->assertSupported($function, $integers);
+
+        return $this->readDeclaration($function, $integers);
+    }
+
+    /**
+     * Reads the signature of a declaration that need not have a body, such as an interface method whose contract
+     * implementations are checked against.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Function or method declaration.
+     * @param IntegerSemanticsInterface $integers Program integer semantics that define the parameter domains.
+     * @return SignatureData Symbolic signature.
+     * @throws UnsupportedException When a type or parameter is outside the supported subset.
+     */
+    public function readDeclaration(Stmt\Function_|Stmt\ClassMethod $function, IntegerSemanticsInterface $integers): SignatureData
+    {
         $doc = $function->getDocComment()?->getText();
         $documented = $this->documentation->parameters($doc);
-        $returnDeclaration = $this->types->declared($function->returnType, $this->documentation->returnType($doc));
+        $returnDeclaration = self::isConstructor($function)
+            ? new DeclaredTypeData(new NullType())
+            : $this->types->declared($function->returnType, $this->documentation->returnType($doc));
         $returnSort = $returnDeclaration->type;
         $parameters = [];
         $symbols = [];
@@ -76,14 +120,24 @@ class SignatureReader
      *
      * @param Stmt\Function_|Stmt\ClassMethod $function Function declaration.
      * @param IntegerSemanticsInterface $integers Program integer semantics.
-     * @throws UnsupportedException For abstract, by-reference or instance methods, or an unsupported host.
+     * @throws UnsupportedException For abstract or by-reference functions, or an unsupported host.
      */
     protected function assertSupported(Stmt\Function_|Stmt\ClassMethod $function, IntegerSemanticsInterface $integers): void
     {
-        $instanceMethod = $function instanceof Stmt\ClassMethod && !$function->isStatic();
-        if (!$integers->isSupportedByHost() || $function->byRef || $function->stmts === null || $instanceMethod) {
-            throw new UnsupportedException('Only concrete, non-reference functions and static methods on 64-bit PHP are supported.');
+        if (!$integers->isSupportedByHost() || $function->byRef || $function->stmts === null) {
+            throw new UnsupportedException('Only concrete, non-reference functions and methods on 64-bit PHP are supported.');
         }
+    }
+
+    /**
+     * Tells whether a declaration is a constructor, whose signature has no return type and whose result is null.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Function or method declaration.
+     * @return bool True for `__construct` methods.
+     */
+    public static function isConstructor(Stmt\Function_|Stmt\ClassMethod $function): bool
+    {
+        return $function instanceof Stmt\ClassMethod && !$function->isStatic() && $function->name->toLowerString() === '__construct';
     }
 
     /**

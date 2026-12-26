@@ -47,6 +47,7 @@ readonly class SourceVerifier
         foreach ($this->calleesFirst($annotated, $scope) as $function) {
             $scope->record($function, $this->functions->verify($function, $scope));
         }
+        $this->functions->settle($scope, $annotated);
 
         return array_map(
             static fn (Stmt\Function_|Stmt\ClassMethod $function): VerificationResult => $scope->result($function) ?? throw new \LogicException('Declaration was not verified.'),
@@ -65,7 +66,7 @@ readonly class SourceVerifier
     }
 
     /**
-     * Orders annotated declarations so that every annotated callee precedes its callers.
+     * Orders annotated declarations so that every annotated callee, and every constructor a declaration relies on, precedes its callers.
      *
      * Declarations on a call cycle keep an order in which some callee is still unverified when its caller
      * is verified, so recursive calls give unknown.
@@ -84,7 +85,8 @@ readonly class SourceVerifier
             }
 
             $visited[spl_object_id($function)] = true;
-            foreach ($scope->declarations()->callees($function) as $callee) {
+            $callees = [...$scope->declarations()->callees($function), ...$scope->classes()->constructorsUsedBy($function), ...$scope->classes()->methodsCalledBy($function)];
+            foreach ($callees as $callee) {
                 if ($this->functions->hasContract($callee)) {
                     $visit($callee);
                 }

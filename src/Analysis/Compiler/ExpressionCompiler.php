@@ -22,6 +22,7 @@ use PHPVerify\Analysis\Compiler\Rule\IntegerLiteralRule;
 use PHPVerify\Analysis\Compiler\Rule\IssetRule;
 use PHPVerify\Analysis\Compiler\Rule\NullConstantRule;
 use PHPVerify\Analysis\Compiler\Rule\OffsetReadRule;
+use PHPVerify\Analysis\Compiler\Rule\PropertyFetchRule;
 use PHPVerify\Analysis\Compiler\Rule\ShortCircuitRule;
 use PHPVerify\Analysis\Compiler\Rule\StrictEqualityRule;
 use PHPVerify\Analysis\Compiler\Rule\StringLiteralRule;
@@ -29,10 +30,12 @@ use PHPVerify\Analysis\Compiler\Rule\UnaryMinusRule;
 use PHPVerify\Analysis\Compiler\Rule\UpdateValueRule;
 use PHPVerify\Analysis\Compiler\Rule\VariableReadRule;
 use PHPVerify\Analysis\Data\ExpressionData;
+use PHPVerify\Analysis\Data\PropertyModelData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Data\UpdateScanData;
 use PHPVerify\Analysis\Enum\InitializationEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
+use PHPVerify\Analysis\Heap\HeapScope;
 use PHPVerify\Analysis\Policy\AnalysisLimitsPolicy;
 use PHPVerify\Analysis\Policy\FunctionCallPolicy;
 use PHPVerify\Analysis\Policy\VariablePolicy;
@@ -56,6 +59,7 @@ class ExpressionCompiler
      * @param AnalysisLimitsPolicy $limits Analysis limits; the single authority for expression size and exploration steps.
      * @param FunctionCallPolicy $functions Policy deciding which function or static method a call certainly invokes.
      * @param BuiltinFunctionRegistry $builtins Supported built-in global functions.
+     * @param HeapScope $heaps Heap services of the current analysis; share it with the contract compiler.
      */
     public function __construct(
         private readonly IntegerSemanticsInterface $integers = new BoundedIntegerSemantics(),
@@ -64,6 +68,7 @@ class ExpressionCompiler
         private readonly AnalysisLimitsPolicy $limits = new AnalysisLimitsPolicy(),
         private readonly FunctionCallPolicy $functions = new FunctionCallPolicy(),
         private readonly BuiltinFunctionRegistry $builtins = new BuiltinFunctionRegistry(),
+        private readonly HeapScope $heaps = new HeapScope(),
     ) {
         $this->rules = $rules ?? $this->defaultRules();
     }
@@ -93,7 +98,8 @@ class ExpressionCompiler
     /**
      * Compiles an expression in the given variable scope; rules call it for every operand.
      *
-     * Callers compiling a whole expression use compileSideEffectFree(), or scan() it first.
+     * Callers compiling a whole expression use compileSideEffectFree(), or scan() it first. An operand whose value
+     * is bound under evaluatedName(), because it was evaluated before a later effect, takes that value.
      *
      * @param Expr $node PHP expression node.
      * @param array<string, ExpressionData> $variables Symbolic value of each initialized variable.
@@ -102,9 +108,21 @@ class ExpressionCompiler
      */
     public function compile(Expr $node, array $variables): ExpressionData
     {
-        $expression = $this->ruleFor($node)->compile($node, $variables, $this);
+        $expression = $variables[self::evaluatedName($node)] ?? $this->ruleFor($node)->compile($node, $variables, $this);
 
         return $this->limits->allowsExpression($expression) ? $expression : throw self::sizeLimitExceeded();
+    }
+
+    /**
+     * Names the binding of an operand's value once evaluated, so that later effects in the same expression do not
+     * change it.
+     *
+     * @param Expr $node Operand node.
+     * @return string Name that is not a valid PHP variable name.
+     */
+    public static function evaluatedName(Expr $node): string
+    {
+        return '@' . spl_object_id($node);
     }
 
     /**
@@ -120,7 +138,7 @@ class ExpressionCompiler
         $outer = $this->scope;
         $this->scope = $state;
         try {
-            return $compilation();
+            return $this->heaps->within($state->heap, $compilation, $state->path);
         } finally {
             $this->scope = $outer;
         }
@@ -234,6 +252,38 @@ class ExpressionCompiler
     }
 
     /**
+     * Returns the heap services shared by program and contract compilation.
+     *
+     * @return HeapScope Heap services of the current analysis.
+     */
+    public function heaps(): HeapScope
+    {
+        return $this->heaps;
+    }
+
+    /**
+     * Tells whether compiled code may read a property, as PHP's visibility rules decide for the analysed class.
+     *
+     * @param PropertyModelData $property Read property.
+     * @return bool True when the read is allowed.
+     */
+    public function allowsRead(PropertyModelData $property): bool
+    {
+        return $this->heaps->mayRead($property);
+    }
+
+    /**
+     * Tells whether compiled code may write a property, as PHP's visibility rules decide for the analysed class.
+     *
+     * @param PropertyModelData $property Written property.
+     * @return bool True when the write is allowed.
+     */
+    public function allowsWrite(PropertyModelData $property): bool
+    {
+        return $this->heaps->mayWrite($property);
+    }
+
+    /**
      * Tells whether a node is a call that its evaluation must apply through a call resolver.
      *
      * Every call form (function, method and static calls, object creation and first-class callables) is such
@@ -319,6 +369,7 @@ class ExpressionCompiler
             new IntegerDivisionRule(),
             new BuiltinFunctionRule($this->functions, $this->builtins),
             new OffsetReadRule(),
+            new PropertyFetchRule(),
             new ComparisonRule(),
             new UpdateValueRule(),
             new CallResultRule(),

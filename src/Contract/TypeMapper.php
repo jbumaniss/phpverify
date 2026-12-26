@@ -9,6 +9,7 @@ use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Type\ArrayType;
 use PHPVerify\Analysis\Type\ByteStringType;
+use PHPVerify\Analysis\Type\ClassModelsInterface;
 use PHPVerify\Analysis\Type\NullableType;
 use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Contract\Data\DeclaredTypeData;
@@ -32,7 +33,23 @@ class TypeMapper
     /**
      * @param PhpDocTypeParser $documentation Parser of PHPDoc types, which give array element types.
      */
+    private ?ClassModelsInterface $classes = null;
+
     public function __construct(private readonly PhpDocTypeParser $documentation = new PhpDocTypeParser()) {}
+
+    /**
+     * Returns a copy that maps class names to the object types of the given classes.
+     *
+     * @param ClassModelsInterface $classes Classes of the analysed source.
+     * @return static Mapper resolving class types.
+     */
+    public function withClasses(ClassModelsInterface $classes): static
+    {
+        $copy = clone $this;
+        $copy->classes = $classes;
+
+        return $copy;
+    }
 
     /**
      * Returns the declared type of a parameter or return value from its native type and PHPDoc type.
@@ -83,13 +100,16 @@ class TypeMapper
      *
      * @param Node|null $type Declared type node.
      * @return TypeInterface Mapped type.
-     * @throws UnsupportedException When the type is not a mapped name.
+     * @throws UnsupportedException When the type is not a mapped name or a supported class of the analysed source.
      */
     protected function named(?Node $type): TypeInterface
     {
+        if ($type instanceof Node\Name && $this->classes !== null) {
+            return $this->classes->objectType($type);
+        }
         $name = $type instanceof Node\Identifier ? $type->toLowerString() : null;
 
-        return $this->sorts()[$name] ?? throw new UnsupportedException('Only int, bool, string and array types, optionally nullable, are supported.');
+        return $this->sorts()[$name] ?? throw new UnsupportedException('Only int, bool, string, array and final class types, optionally nullable, are supported.');
     }
 
     /**
