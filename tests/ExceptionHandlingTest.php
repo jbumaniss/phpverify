@@ -127,10 +127,66 @@ final class ExceptionHandlingTest extends TestCase
         yield 'loop inside finally' => [$ensures('$result === 1'), 'try { return 1; } finally { /** @invariant true @variant 0 */ while (true) { break; } }', $verified];
         yield 'break out of two loops runs finally' => [$ensures('$result === 5'), '$y = 0; $i = 0; /** @invariant $i === 0 && $y === 0 @variant 1 - $i */ while ($i < 1) { /** @invariant $i === 0 && $y === 0 @variant 1 */ while (true) { try { break 2; } finally { $y = 5; } } } return $y;', $verified];
         yield 'variables changed in finally are havocked by loops' => [$ensures('$result === 0'), '$i = 0; $n = 0; /** @invariant 0 <= $i && $i <= 3 @variant 3 - $i */ while ($i < 3) { try { $i++; } finally { $n = 1; } } return $n;', $unknown, 'Postconditions do not follow from the loop invariants.'];
-        yield 'variables changed by an overridden return are havocked by loops' => [$ensures('$result === 0'), '$i = 0; $n = 0; /** @invariant 0 <= $i && $i <= 3 @variant 3 - $i */ while ($i < 3) { $i++; try { try { return $n = 1; } finally { throw new Low(); } } catch (Low) { } } return $n;', $unknown];
+        yield 'variables changed by an overridden return are havocked by loops' => [$ensures('$result === 0'), '$i = 0; $n = 0; /** @invariant 0 <= $i && $i <= 3 @variant 3 - $i */ while ($i < 3) { $i++; try { try { return $n = 1; } finally { throw new Low(); } } catch (Low) { } } return $n;', $unknown, 'Postconditions do not follow from the loop invariants.'];
         yield 'runtime error in finally' => [$ensures('true'), 'try { return 1; } finally { $y = \intdiv(1, $x); }', $unknown, 'Cannot establish operation safety.'];
         yield 'unsupported operation before finally' => [$ensures('$result === 1'), 'try { echo $x; } finally { return 1; }', $unknown, 'Unsupported statement'];
         yield 'paths multiplied by finally stay within the step limit' => [$ensures('true'), str_repeat('try { any($x); } catch (\Exception) { } finally { $y = 1; } ', 12) . 'return 1;', $unknown, 'limit'];
+    }
+
+    public function testInvariantHoldsForAnObjectWhoseMethodThrew(): void
+    {
+        $source = '<?php ' . self::SOURCE . <<<'PHP'
+            #[\PHPVerify\Invariant('$this->count >= 0')]
+            final class Counter
+            {
+                private int $count;
+
+                #[\PHPVerify\Ensures('true')]
+                public function __construct() { $this->count = 0; }
+
+                #[\PHPVerify\Ensures('$result === $this->count')]
+                public function count(): int { return $this->count; }
+
+                #[\PHPVerify\Modifies('$this->count')]
+                #[\PHPVerify\Ensures('true')]
+                #[\PHPVerify\Throws(Low::class)]
+                public function add(int $x): void { $this->count = 1; positive($x); }
+            }
+
+            #[\PHPVerify\Modifies('$counter')]
+            #[\PHPVerify\Ensures('$result >= 0')]
+            function subject(Counter $counter, int $x): int { try { $counter->add($x); } catch (Low) { return $counter->count(); } return 0; }
+            PHP;
+        $results = array_column((new SourceVerifier(new Z3Solver(getenv('PHPVERIFY_Z3') ?: 'z3')))->verify($source), null, 'name');
+
+        self::assertSame(VerificationStatus::Verified, $results['subject']->status, $results['subject']->message);
+    }
+
+    public function testNamesResolveInTheirNamespace(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            namespace App;
+
+            use PHPVerify\{Ensures, Throws};
+            use RuntimeException as Failure;
+
+            final class Low extends \DomainException {}
+
+            #[Ensures('$x > 0')] #[Throws(Low::class)]
+            function own(int $x): void { if ($x <= 0) { throw new Low(); } }
+
+            #[Ensures('$result === 1')]
+            function imported(): int { try { throw new Failure(); } catch (Failure) { return 1; } }
+
+            #[Ensures('$result === 1')]
+            function unimported(): int { try { throw new Low(); } catch (Exception) { return 0; } catch (\Exception) { return 1; } }
+            PHP;
+        $results = array_column((new SourceVerifier(new Z3Solver(getenv('PHPVERIFY_Z3') ?: 'z3')))->verify($source), null, 'name');
+
+        self::assertSame(VerificationStatus::Verified, $results['App\\own']->status, $results['App\\own']->message);
+        self::assertSame(VerificationStatus::Verified, $results['App\\imported']->status, $results['App\\imported']->message);
+        self::assertStringContainsString('Unsupported exception class App\Exception', $results['App\\unimported']->message);
     }
 
     #[DataProvider('states')]

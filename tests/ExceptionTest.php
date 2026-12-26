@@ -5,11 +5,20 @@ declare(strict_types=1);
 namespace PHPVerify\Tests;
 
 use PhpParser\Node\Name;
+use PhpParser\Node\Stmt;
+use PhpParser\ParserFactory;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use PHPVerify\Analysis\Data\CompletionData;
+use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
+use PHPVerify\Analysis\Execution\ExecutionContextInterface;
+use PHPVerify\Analysis\Execution\ExecutionEngine;
+use PHPVerify\Analysis\Execution\StatementHandlerInterface;
 use PHPVerify\Analysis\Type\ThrowableType;
+use PHPVerify\Contract\ClassRegistry;
 use PHPVerify\Contract\ThrowableRegistry;
+use PHPVerify\FunctionVerifier;
 use PHPVerify\Solver\Z3Solver;
 use PHPVerify\SourceVerifier;
 use PHPVerify\VerificationStatus;
@@ -312,6 +321,65 @@ final class ExceptionTest extends TestCase
         self::assertNull($exact->matching('rangeexception'));
         self::assertSame($exact, $exact->without('rangeexception'));
         self::assertNull($exact->without('exception'));
+    }
+
+    public function testCustomRegistrySupportsFurtherExceptions(): void
+    {
+        $parser = (new ParserFactory())->createForNewestSupportedVersion();
+        $solver = new Z3Solver(getenv('PHPVERIFY_Z3') ?: 'z3');
+        $functions = new readonly class ($parser, $solver) extends FunctionVerifier {
+            protected function classes(array $nodes): ClassRegistry
+            {
+                return new class ($nodes) extends ClassRegistry {
+                    public function throwables(): ThrowableRegistry
+                    {
+                        return new class ([]) extends ThrowableRegistry {
+                            protected function parents(): array
+                            {
+                                return [...parent::parents(), 'reflectionexception' => 'exception'];
+                            }
+                        };
+                    }
+                };
+            }
+        };
+        $source = "<?php #[\\PHPVerify\\Ensures('\$result === 1')] function f(): int { try { throw new \\ReflectionException(); } catch (\\Exception) { return 1; } }";
+
+        self::assertSame(VerificationStatus::Unknown, (new SourceVerifier($solver, $parser))->verify($source)[0]->status);
+        self::assertSame(VerificationStatus::Verified, (new SourceVerifier($solver, $parser, $functions))->verify($source)[0]->status);
+    }
+
+    public function testCustomHandlerCompletesThroughEnclosingConstructs(): void
+    {
+        $parser = (new ParserFactory())->createForNewestSupportedVersion();
+        $solver = new Z3Solver(getenv('PHPVERIFY_Z3') ?: 'z3');
+        $handler = new class () implements StatementHandlerInterface {
+            public function supports(Stmt $statement): bool
+            {
+                return $statement instanceof Stmt\Echo_;
+            }
+
+            public function execute(Stmt $statement, SymbolicStateData $state, ExecutionContextInterface $context): array
+            {
+                $context->completions()->complete(CompletionData::throw($state, ThrowableType::exactly('runtimeexception', $context->throwables())));
+
+                return [];
+            }
+        };
+        $engine = new class ($handler) extends ExecutionEngine {
+            public function __construct(private readonly StatementHandlerInterface $handler)
+            {
+                parent::__construct();
+            }
+
+            protected function defaultHandlers(): array
+            {
+                return [$this->handler, ...parent::defaultHandlers()];
+            }
+        };
+        $source = "<?php #[\\PHPVerify\\Ensures('\$result === 2')] function f(): int { \$y = 0; try { echo 1; } catch (\\RuntimeException) { \$y = 1; } finally { \$y = \$y + 1; } return \$y; }";
+
+        self::assertSame(VerificationStatus::Verified, (new SourceVerifier($solver, $parser, new FunctionVerifier($parser, $solver, engine: $engine)))->verify($source)[0]->status);
     }
 
     public function testRelativeExceptionNameIsUnsupported(): void
