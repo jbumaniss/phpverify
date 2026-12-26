@@ -188,7 +188,7 @@ readonly class FunctionVerifier
         $postconditions = $this->postconditionViolations($execution, $ensured);
 
         $abstractions = array_keys(array_filter([
-            'the callee contracts' => $callResults !== [],
+            'the callee contracts' => $calls?->hasAbstracted() === true,
             'the loop invariants' => $loops->hasAbstracted(),
             'the state of supplied objects' => $this->readsSuppliedObjects($signature),
         ]));
@@ -742,7 +742,7 @@ readonly class FunctionVerifier
     private function ensured(SignatureData $signature, ContractsData $contracts, ExecutionResultData $execution, ?ExpressionData $object = null): array
     {
         return array_map(function (ReturnPointData $return) use ($signature, $contracts, $object): ExpressionData {
-            $scope = [...$signature->parameters, $this->signatures->naming()->resultVariable() => $return->value];
+            $scope = $signature->withResult($signature->parameters, $this->signatures->naming()->resultVariable(), $return->value);
             $scope = $object === null ? $scope : [...$scope, 'this' => $object];
             $ensures = $this->contractCompiler->heaps()->within($return->heap, fn (): ExpressionData => $this->clauses($contracts->ensures, $scope), $return->path);
 

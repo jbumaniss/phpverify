@@ -10,6 +10,7 @@ use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
 use PHPVerify\Analysis\Type\NullType;
+use PHPVerify\Analysis\Type\VoidType;
 use PHPVerify\Analysis\Type\ClassModelsInterface;
 use PHPVerify\Contract\Data\DeclaredTypeData;
 use PHPVerify\Contract\Data\SignatureData;
@@ -93,9 +94,11 @@ class SignatureReader
     {
         $doc = $function->getDocComment()?->getText();
         $documented = $this->documentation->parameters($doc);
-        $returnDeclaration = self::isConstructor($function)
-            ? new DeclaredTypeData(new NullType())
-            : $this->types->declared($function->returnType, $this->documentation->returnType($doc));
+        $returnDeclaration = match (true) {
+            self::isConstructor($function) => new DeclaredTypeData(new NullType()),
+            self::returnsNothing($function) => new DeclaredTypeData(new VoidType()),
+            default => $this->types->declared($function->returnType, $this->documentation->returnType($doc)),
+        };
         $returnSort = $returnDeclaration->type;
         $parameters = [];
         $symbols = [];
@@ -138,6 +141,17 @@ class SignatureReader
     public static function isConstructor(Stmt\Function_|Stmt\ClassMethod $function): bool
     {
         return $function instanceof Stmt\ClassMethod && !$function->isStatic() && $function->name->toLowerString() === '__construct';
+    }
+
+    /**
+     * Tells whether a declaration has the return type `void`, which is not the type of any parameter or property.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Function or method declaration.
+     * @return bool True for void functions.
+     */
+    private static function returnsNothing(Stmt\Function_|Stmt\ClassMethod $function): bool
+    {
+        return $function->returnType instanceof Node\Identifier && $function->returnType->toLowerString() === 'void';
     }
 
     /**

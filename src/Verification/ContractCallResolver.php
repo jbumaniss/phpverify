@@ -25,6 +25,7 @@ use PHPVerify\Analysis\Type\ArrayType;
 use PHPVerify\Analysis\Type\NullableType;
 use PHPVerify\Analysis\Type\ObjectType;
 use PHPVerify\Analysis\Type\TypeInterface;
+use PHPVerify\Analysis\Type\VoidType;
 use PHPVerify\Contract\ContractReader;
 use PHPVerify\Contract\Data\SignatureData;
 use PHPVerify\Contract\SignatureReader;
@@ -45,6 +46,8 @@ final class ContractCallResolver implements ObjectCallResolverInterface
 {
     /** @var array<string, string> */
     private array $symbols = [];
+
+    private bool $abstracted = false;
 
     /**
      * @param VerificationScope $scope Declarations and results of the source.
@@ -112,8 +115,8 @@ final class ContractCallResolver implements ObjectCallResolverInterface
         $requires = $this->heaps->within($before, fn (): ExpressionData => ($this->clauses)($contracts->requires, $bound), $state->path);
         $frame = $this->frames->resolve($contracts->modifies, $bound, $before->next);
         [$after, $changed] = $this->observable($frame, $signature) ? $this->effects($frame, $before) : [$before, SmtBuilder::true()];
-        $result = new ExpressionData($signature->returnSort, $this->fresh($signature->returnSort->smtSort()));
-        $ensures = $this->heaps->within($after, fn (): ExpressionData => ($this->clauses)($contracts->ensures, [...$bound, $this->signatures->naming()->resultVariable() => $result]), $state->path);
+        $result = $this->result($signature);
+        $ensures = $this->heaps->within($after, fn (): ExpressionData => ($this->clauses)($contracts->ensures, $signature->withResult($bound, $this->signatures->naming()->resultVariable(), $result)), $state->path);
         $present = $receiver === null || !$receiver->sort instanceof NullableType ? SmtBuilder::true() : SmtBuilder::not($receiver->sort->nullness($receiver->term));
         $passed = array_values($bound);
 
@@ -212,16 +215,14 @@ final class ContractCallResolver implements ObjectCallResolverInterface
         $name = $this->scope->result($callee)?->name ?? $callee->name->toString();
         $this->assertNoObjects($signature, $name);
         $scope = $this->parameters($signature, $arguments, $name);
-        $symbol = $this->signatures->naming()->callResultSymbol(count($this->symbols) + 1);
-        $this->symbols[$symbol] = $signature->returnSort->smtSort();
-        $result = new ExpressionData($signature->returnSort, $symbol);
+        $result = $this->result($signature);
         $requires = ($this->clauses)($contracts->requires, $scope);
-        $ensures = ($this->clauses)($contracts->ensures, [...$scope, $this->signatures->naming()->resultVariable() => $result]);
+        $ensures = ($this->clauses)($contracts->ensures, $signature->withResult($scope, $this->signatures->naming()->resultVariable(), $result));
 
         return new CallInstanceData(
             SmtBuilder::and($signature->refinement($scope), $requires->safe, $requires->term),
             $result,
-            SmtBuilder::and($signature->returnSort->domain($symbol, $this->integers), $signature->returnRefinement($symbol), $ensures->safe, $ensures->term),
+            SmtBuilder::and($signature->returnSort->domain($result->term, $this->integers), $signature->returnRefinement($result->term), $ensures->safe, $ensures->term),
         );
     }
 
@@ -330,6 +331,29 @@ final class ContractCallResolver implements ObjectCallResolverInterface
         $value = ($this->constant)($property->default ?? throw new \LogicException('No default.'))->convertTo($property->type);
 
         return $value->isSafe() ? $value->term : throw new UnsupportedException("Unsupported default of {$property->slot()}.");
+    }
+
+    /**
+     * Introduces the result of a call, which its contract abstracts even when it has no value.
+     *
+     * @param SignatureData $signature Callee signature.
+     * @return ExpressionData Fresh constant of the return type, or the void value.
+     */
+    private function result(SignatureData $signature): ExpressionData
+    {
+        $this->abstracted = true;
+
+        return $signature->returnSort instanceof VoidType ? VoidType::value() : new ExpressionData($signature->returnSort, $this->fresh($signature->returnSort->smtSort()));
+    }
+
+    /**
+     * Tells whether some call was replaced by its callee's contract, so that a violation is only a candidate.
+     *
+     * @return bool True once a call was abstracted.
+     */
+    public function hasAbstracted(): bool
+    {
+        return $this->abstracted || $this->symbols !== [];
     }
 
     /**

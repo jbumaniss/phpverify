@@ -1,0 +1,72 @@
+<?php
+
+declare(strict_types=1);
+
+namespace PHPVerify\Analysis\Data;
+
+use PHPVerify\Analysis\Enum\CompletionEnum;
+use PHPVerify\Analysis\Enum\JumpEnum;
+
+/**
+ * One abrupt completion of a statement: how control leaves it, the state there and the value it carries.
+ */
+final readonly class CompletionData
+{
+    /**
+     * @param CompletionEnum $kind How control leaves the statement.
+     * @param SymbolicStateData $state State at the completion; its path includes the safety of the carried value.
+     * @param ExpressionData|null $value Returned value or thrown exception; null for break and continue.
+     * @param int $levels Number of enclosing loops a break or continue still leaves; zero for the others.
+     */
+    private function __construct(
+        public CompletionEnum $kind,
+        public SymbolicStateData $state,
+        public ?ExpressionData $value = null,
+        public int $levels = 0,
+    ) {}
+
+    /**
+     * Creates the completion of a return statement.
+     *
+     * @param SymbolicStateData $state State after evaluating the returned value.
+     * @param ExpressionData $value Returned value; the void value when the function returns none.
+     * @return self Return completion.
+     */
+    public static function return(SymbolicStateData $state, ExpressionData $value): self
+    {
+        return new self(CompletionEnum::Return, $state, $value);
+    }
+
+    /**
+     * Creates the completion of a break or continue statement.
+     *
+     * @param JumpEnum $jump Kind of jump.
+     * @param int $levels Number of enclosing loops it leaves, at least one.
+     * @param SymbolicStateData $state State at the statement.
+     * @return self Jump completion.
+     */
+    public static function jump(JumpEnum $jump, int $levels, SymbolicStateData $state): self
+    {
+        return new self($jump === JumpEnum::Break ? CompletionEnum::Break : CompletionEnum::Continue, $state, null, $levels);
+    }
+
+    /**
+     * Tells whether the completion leaves enclosing loops.
+     *
+     * @return bool True for break and continue.
+     */
+    public function isJump(): bool
+    {
+        return $this->kind === CompletionEnum::Break || $this->kind === CompletionEnum::Continue;
+    }
+
+    /**
+     * Returns the jump after leaving one enclosing loop.
+     *
+     * @return self Jump with one level less.
+     */
+    public function outward(): self
+    {
+        return new self($this->kind, $this->state, $this->value, $this->levels - 1);
+    }
+}

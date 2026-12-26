@@ -9,10 +9,10 @@ use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
 use PHPVerify\Analysis\Data\EvaluationData;
 use PHPVerify\Analysis\Data\ExpressionData;
-use PHPVerify\Analysis\Data\ReturnPointData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Analysis\Exception\UnsupportedException;
+use PHPVerify\Analysis\Execution\Completion\CompletionStack;
 use PHPVerify\Analysis\Execution\Loop\LoopContext;
 use PHPVerify\Analysis\Heap\HeapScope;
 use PHPVerify\Analysis\Policy\AnalysisLimitsPolicy;
@@ -27,7 +27,7 @@ interface ExecutionContextInterface
      *
      * @param list<Stmt> $statements Statements to execute.
      * @param list<SymbolicStateData> $states States entering the first statement.
-     * @return list<SymbolicStateData> States leaving the last statement without returning.
+     * @return list<SymbolicStateData> States leaving the last statement that complete normally.
      */
     public function walk(array $statements, array $states): array;
 
@@ -72,11 +72,13 @@ interface ExecutionContextInterface
     public function obligations(): ProofObligationCollector;
 
     /**
-     * Records a reachable return.
+     * Returns the enclosing constructs that receive returns, breaks and continues.
      *
-     * @param ReturnPointData $return Return path and value.
+     * A handler ending a path sends its completion here, so that every enclosing construct sees it.
+     *
+     * @return CompletionStack Shared completion stack.
      */
-    public function addReturn(ReturnPointData $return): void;
+    public function completions(): CompletionStack;
 
     /**
      * Returns the declared return sort of the function.

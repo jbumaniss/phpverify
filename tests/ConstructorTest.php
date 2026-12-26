@@ -255,7 +255,7 @@ final class ConstructorTest extends TestCase
             }
             PHP, $unknown, 'write the property in its own statement'];
 
-        yield 'explicit return is not supported' => [<<<'PHP'
+        yield 'explicit return without a value' => [<<<'PHP'
             final class Returning
             {
                 private int $a = 0;
@@ -263,7 +263,17 @@ final class ConstructorTest extends TestCase
                 #[\PHPVerify\Ensures('true')]
                 public function __construct() { return; }
             }
-            PHP, $unknown];
+            PHP, $verified];
+
+        yield 'early return leaving a property uninitialized' => [<<<'PHP'
+            final class Returning
+            {
+                private int $a;
+
+                #[\PHPVerify\Ensures('true')]
+                public function __construct(bool $skip) { if ($skip) { return; } $this->a = 1; }
+            }
+            PHP, $unknown, 'Cannot establish property initialization.'];
 
         yield 'creating an inner object' => [self::MONEY . <<<'PHP'
             final class Wallet

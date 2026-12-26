@@ -9,15 +9,18 @@ use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
 use PHPVerify\Analysis\Call\CallResolverInterface;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
+use PHPVerify\Analysis\Data\CompletionData;
 use PHPVerify\Analysis\Data\EvaluationData;
 use PHPVerify\Analysis\Data\ExecutionResultData;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\HeapData;
-use PHPVerify\Analysis\Data\ReturnPointData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Enum\ObligationEnum;
 use PHPVerify\Analysis\Type\TypeInterface;
+use PHPVerify\Analysis\Type\VoidType;
 use PHPVerify\Analysis\Exception\UnsupportedException;
+use PHPVerify\Analysis\Execution\Completion\CompletionStack;
+use PHPVerify\Analysis\Execution\Completion\FunctionFrame;
 use PHPVerify\Analysis\Execution\Loop\LoopContext;
 use PHPVerify\Analysis\Heap\HeapScope;
 use PHPVerify\Analysis\Loop\LoopContractResolverInterface;
@@ -28,8 +31,9 @@ use PHPVerify\Analysis\Policy\AnalysisLimitsPolicy;
  */
 final class ControlFlowExecutor implements ExecutionContextInterface
 {
-    /** @var list<ReturnPointData> */
-    private array $returns = [];
+    private readonly FunctionFrame $function;
+
+    private readonly CompletionStack $completions;
 
     private ProofObligationCollector $obligations;
 
@@ -62,10 +66,12 @@ final class ControlFlowExecutor implements ExecutionContextInterface
         ?LoopContractResolverInterface $loops = null,
         private readonly ?HeapData $heap = null,
     ) {
+        $this->function = new FunctionFrame();
+        $this->completions = new CompletionStack($this->function);
         $this->obligations = new ProofObligationCollector();
         $this->budget = new ExplorationBudget($limits->maxSteps());
         $this->effects = new SideEffectEvaluator($compiler, $this->budget, $calls);
-        $this->loops = new LoopContext($compiler->integers(), $loops);
+        $this->loops = new LoopContext($compiler->integers(), $loops, $this->completions);
     }
 
     /**
@@ -78,10 +84,24 @@ final class ControlFlowExecutor implements ExecutionContextInterface
     public function analyse(array $statements): ExecutionResultData
     {
         foreach ($this->walk($statements, [SymbolicStateData::entry($this->parameters, $this->heap)]) as $state) {
-            $this->obligations->add(ObligationEnum::ReturnCoverage, $state->path);
+            $this->end($state);
         }
 
-        return new ExecutionResultData($this->returns, $this->obligations);
+        return new ExecutionResultData($this->function->returns(), $this->obligations);
+    }
+
+    /**
+     * Ends a path that reaches the end of the body: a void function returns there, any other must not reach it.
+     *
+     * @param SymbolicStateData $state State after the last statement.
+     */
+    private function end(SymbolicStateData $state): void
+    {
+        if ($this->returnSort instanceof VoidType) {
+            $this->completions->complete(CompletionData::return($state, VoidType::value()));
+        } else {
+            $this->obligations->add(ObligationEnum::ReturnCoverage, $state->path);
+        }
     }
 
     /** @inheritDoc */
@@ -124,9 +144,9 @@ final class ControlFlowExecutor implements ExecutionContextInterface
     }
 
     /** @inheritDoc */
-    public function addReturn(ReturnPointData $return): void
+    public function completions(): CompletionStack
     {
-        $this->returns[] = $return;
+        return $this->completions;
     }
 
     /** @inheritDoc */

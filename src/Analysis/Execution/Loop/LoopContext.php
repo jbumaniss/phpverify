@@ -4,10 +4,14 @@ declare(strict_types=1);
 
 namespace PHPVerify\Analysis\Execution\Loop;
 
+use PHPVerify\Analysis\Data\CompletionData;
 use PHPVerify\Analysis\Data\LoopBodyData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Enum\JumpEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
+use PHPVerify\Analysis\Execution\Completion\CompletionStack;
+use PHPVerify\Analysis\Execution\Completion\FunctionFrame;
+use PHPVerify\Analysis\Execution\Completion\LoopFrame;
 use PHPVerify\Analysis\Loop\LoopContractResolverInterface;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
 
@@ -16,17 +20,20 @@ use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
  */
 final class LoopContext
 {
-    /** @var list<array{breaks: list<SymbolicStateData>, continues: list<SymbolicStateData>}> */
-    private array $frames = [];
+    private readonly CompletionStack $completions;
 
     /**
      * @param IntegerSemanticsInterface $integers Program integer semantics constraining iteration constants.
      * @param LoopContractResolverInterface|null $contracts Loop contracts; null makes loops unsupported.
+     * @param CompletionStack|null $completions Completion stack of the body; null keeps a separate one for the loops alone.
      */
     public function __construct(
         private readonly IntegerSemanticsInterface $integers,
         private readonly ?LoopContractResolverInterface $contracts = null,
-    ) {}
+        ?CompletionStack $completions = null,
+    ) {
+        $this->completions = $completions ?? new CompletionStack(new FunctionFrame());
+    }
 
     /**
      * Returns the loop contracts of the body.
@@ -57,14 +64,10 @@ final class LoopContext
      */
     public function body(\Closure $walk): LoopBodyData
     {
-        $this->frames[] = ['breaks' => [], 'continues' => []];
-        try {
-            $ends = $walk();
-        } finally {
-            $frame = array_pop($this->frames);
-        }
+        $loop = new LoopFrame();
+        $ends = $this->completions->within($loop, $walk);
 
-        return new LoopBodyData([...$ends, ...$frame['continues']], $frame['breaks']);
+        return new LoopBodyData([...$ends, ...$loop->continues()], $loop->breaks());
     }
 
     /**
@@ -77,12 +80,12 @@ final class LoopContext
      */
     public function jump(JumpEnum $jump, int $levels, SymbolicStateData $state): void
     {
-        $index = count($this->frames) - $levels;
-        if ($levels < 1 || $index < 0) {
+        $loops = $this->completions->loops();
+        if ($levels < 1 || $levels > $loops) {
             $name = strtolower($jump->name);
-            throw new UnsupportedException("Unsupported {$name} {$levels}: only " . count($this->frames) . ' enclosing loop' . (count($this->frames) === 1 ? '.' : 's.'));
+            throw new UnsupportedException("Unsupported {$name} {$levels}: only {$loops} enclosing loop" . ($loops === 1 ? '.' : 's.'));
         }
 
-        $this->frames[$index][$jump === JumpEnum::Break ? 'breaks' : 'continues'][] = $state;
+        $this->completions->complete(CompletionData::jump($jump, $levels, $state));
     }
 }

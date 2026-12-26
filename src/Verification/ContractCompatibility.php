@@ -16,6 +16,7 @@ use PHPVerify\Analysis\Heap\HeapScope;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\TypeInterface;
+use PHPVerify\Analysis\Type\VoidType;
 use PHPVerify\Contract\ContractReader;
 use PHPVerify\Contract\Data\ContractsData;
 use PHPVerify\Contract\Data\SignatureData;
@@ -84,7 +85,7 @@ class ContractCompatibility
     {
         [$scope, $signature] = $this->bind($abstract, $implementation);
         $result = $this->converted($return->value, $signature->returnSort, $abstract);
-        $ensures = $this->heaps->within($return->heap, fn (): ExpressionData => ($this->clauses)($this->contracts->read($abstract)->ensures, [...$scope, $this->signatures->naming()->resultVariable() => $result]), $return->path);
+        $ensures = $this->heaps->within($return->heap, fn (): ExpressionData => ($this->clauses)($this->contracts->read($abstract)->ensures, $signature->withResult($scope, $this->signatures->naming()->resultVariable(), $result)), $return->path);
         $ensured = SmtBuilder::and($signature->returnRefinement($result->term), $ensures->safe, $ensures->term);
 
         return SmtBuilder::and($return->path, $this->precondition($abstract, $implementation, $entry), SmtBuilder::not($ensured));
@@ -182,6 +183,10 @@ class ContractCompatibility
      */
     private function converted(ExpressionData $value, TypeInterface $type, Stmt\ClassMethod $abstract): ExpressionData
     {
+        if ($type instanceof VoidType && $value->sort instanceof VoidType) {
+            return $value;
+        }
+
         try {
             return $value->convertTo($type);
         } catch (UnsupportedException) {
