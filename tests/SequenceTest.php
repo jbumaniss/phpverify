@@ -218,6 +218,15 @@ final class SequenceTest extends GeneratedTestsTestCase
         self::assertSame(['No C object can be constructed: the constructor does not accept the arguments.'], $plan->notes);
     }
 
+    public function testPreconditionsAreNotMetByAnUnknownNextKey(): void
+    {
+        $plans = $this->plansOf('/** @return array<int, int> */ #[Ensures(\'\count($result) === 0\')] function blank(): array { $xs = []; $xs[20] = 1; unset($xs[20]); return $xs; } final class C { /** @var array<int, int> */ private array $xs; private int $n; #[Ensures(\'$this->xs === [7] && $this->n === 0\')] public function __construct() { $this->xs = [7]; $this->n = 0; } #[Modifies(\'$this->xs\')] #[Ensures(\'\count($this->xs) === 0\')] public function clear(): void { $this->xs = blank(); } #[Requires(\'\count($this->xs) === 0 && \PHPVerify\nextKey($this->xs) === 0\')] #[Modifies(\'$this->n\')] #[Ensures(\'$this->n === 1\')] public function mark(): void { $xs = $this->xs; $xs[] = 5; $this->n = \array_key_exists(0, $xs) ? 1 : 2; } #[Ensures(\'$result === $this->n\')] public function n(): int { return $this->n; } #[Requires(\'\count($this->xs) === 0 && \PHPVerify\nextKey($this->xs) === 0\')] #[Ensures(\'$result === 1\')] public function fresh(): int { $xs = $this->xs; $xs[] = 5; return \array_key_exists(0, $xs) ? 1 : 2; } }');
+
+        self::assertSame(['$this = new \C()' => 'returns 0'], self::outcomes($plans['C::n']));
+        self::assertSame([], $plans['C::fresh']->cases);
+        self::assertContains('Some states after C::clear() were not explored: the value of property $xs is not established.', $plans['C::fresh']->notes);
+    }
+
     public function testEqualStatesAreUsedOnce(): void
     {
         $plan = $this->plansOf('final class Lamp { private bool $on; #[Ensures(\'$this->on === false\')] public function __construct() { $this->on = false; } #[Modifies(\'$this\')] #[Ensures(\'$this->on === !\PHPVerify\old($this->on)\')] public function toggle(): void { $this->on = !$this->on; } #[Ensures(\'$result === $this->on\')] public function on(): bool { return $this->on; } }')['Lamp::on'];

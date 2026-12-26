@@ -140,8 +140,18 @@ final class StructuredInputTest extends GeneratedTestsTestCase
         yield 'constructor needing its own class' => ['final class C { #[Ensures(\'true\')] public function __construct(public C $c) {} }' . $use, ['No C object can be constructed: No C object can be constructed: No C object can be constructed: No C object can be constructed: objects are nested more than 3 deep.']];
         yield 'null remains for nullable parameters' => ['final class C { public function __construct() {} } #[Ensures(\'$result === 1\')] function f(?C $c): int { return 1; }', ['No C object can be constructed: the class has no verified public constructor.'], 1];
         yield 'constructor calling a function that leaves the state open' => ['#[Ensures(\'$result > 0\')] function g(): int { return 1; } final class C { public int $n; #[Ensures(\'$this->n > 0\')] public function __construct() { $this->n = g(); } }' . $use, ['No C object can be constructed: the value of property $n is not established.']];
+        yield 'constructor leaving the next key of an array open' => ['/** @return array<int, int> */ #[Ensures(\'\count($result) === 0\')] function blank(): array { $xs = []; $xs[20] = 1; unset($xs[20]); return $xs; } final class C { /** @var array<int, int> */ private array $xs; #[Ensures(\'\count($this->xs) === 0\')] public function __construct() { $this->xs = blank(); } }' . $use, ['No C object can be constructed: the value of property $xs is not established.']];
+        yield 'constructor leaving the next key of a nested array open' => ['/** @return array<int, int> */ #[Ensures(\'\count($result) === 0\')] function blank(): array { $xs = []; $xs[20] = 1; unset($xs[20]); return $xs; } final class C { /** @var array<int, array<int, int>> */ private array $xs; #[Ensures(\'\count($this->xs) === 1\')] public function __construct() { $this->xs = [blank()]; } }' . $use, ['No C object can be constructed: the value of property $xs is not established.']];
         yield 'constructor that may throw' => ['#[Ensures(\'true\')] #[Throws(\LogicException::class)] function g(): int { return 1; } final class C { #[Ensures(\'true\')] #[Throws(\LogicException::class)] public function __construct() { g(); } }' . $use, ['No C object can be constructed: the constructor may throw.']];
         yield 'uninitialized property' => ['final class C { public int $n; #[Ensures(\'true\')] public function __construct() {} }' . $use, ['No C object can be constructed: the class has no verified public constructor.']];
+    }
+
+    public function testPreconditionsAreNotMetByAnUnknownNextKey(): void
+    {
+        $plan = $this->plansOf('/** @return array<int, int> */ #[Ensures(\'\count($result) === 0\')] function blank(): array { $xs = []; $xs[20] = 1; unset($xs[20]); return $xs; } final class C { /** @var array<int, int> */ private array $xs; #[Ensures(\'\count($this->xs) === 0\')] public function __construct() { $this->xs = blank(); } #[Requires(\'\count($this->xs) === 0 && \PHPVerify\nextKey($this->xs) === 0\')] #[Ensures(\'$result === 1\')] public function fresh(): int { $xs = $this->xs; $xs[] = 5; return \array_key_exists(0, $xs) ? 1 : 2; } }')['C::fresh'];
+
+        self::assertSame([], $plan->cases);
+        self::assertSame(['No C object can be constructed: the value of property $xs is not established.'], $plan->notes);
     }
 
     public function testLargeAndObjectResultsAreNotCompared(): void

@@ -79,6 +79,22 @@ final class GenerationSolverTest extends TestCase
         $solver->check([], 'true');
     }
 
+    public function testAnUndecidedFormulaIsNotAskedAgainOnceTheTimeIsOver(): void
+    {
+        $now = 0.0;
+        $asked = 0;
+        $solver = new GenerationSolver(self::answering(static function () use (&$now, &$asked): SolverStatus {
+            ++$asked;
+            $now += 5.0;
+
+            return SolverStatus::Unknown;
+        }), new GenerationLimitsPolicy(seconds: 5), static function () use (&$now): float { return $now; });
+
+        self::assertSame(SolverStatus::Unknown, $solver->check(['v_heap.c1.n' => '(Array Int Int)'], 'true')->status);
+        self::assertSame(1, $asked);
+        self::assertFalse($solver->hasDecided());
+    }
+
     /**
      * Creates a solver with given answers.
      *

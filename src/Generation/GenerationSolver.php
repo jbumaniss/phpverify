@@ -80,7 +80,8 @@ final class GenerationSolver
      *
      * Constants for the state of objects are bound in the formula, so that they are no part of the model: Z3 may never
      * finish writing out their values, which nothing reads. Z3 sometimes decides only one of the two forms, so a formula
-     * left undecided is asked once more with these constants declared, which counts as a further query.
+     * left undecided is asked once more with these constants declared, which counts as a further query and is left out
+     * once the time is over.
      *
      * @param array<string, string> $symbols SMT sort by constant name.
      * @param string $formula Boolean SMT term.
@@ -93,13 +94,13 @@ final class GenerationSolver
             $this->leaveOpen();
             throw new GenerationLimitException("The limit of {$this->limit} solver queries was reached.");
         }
-        if ($this->now() - $this->started >= $this->limits->maxSeconds()) {
+        if ($this->isOver()) {
             $this->leaveOpen();
             throw new GenerationLimitException("The limit of {$this->limits->maxSeconds()} seconds was reached.");
         }
         $heap = array_filter($symbols, static fn (string $sort): bool => str_starts_with($sort, '(Array Int '));
         $result = $this->solver->check(array_diff_key($symbols, $heap), SmtBuilder::exists($heap, $formula));
-        if ($result->status === SolverStatus::Unknown && $heap !== [] && $this->calls < $this->limit) {
+        if ($result->status === SolverStatus::Unknown && $heap !== [] && $this->calls < $this->limit && !$this->isOver()) {
             ++$this->calls;
             $result = $this->solver->check($symbols, $formula);
         }
@@ -124,6 +125,16 @@ final class GenerationSolver
     public function isSatisfiable(array $symbols, string $formula): bool
     {
         return $this->check($symbols, $formula)->status === SolverStatus::Satisfiable;
+    }
+
+    /**
+     * Tells whether the time for the current function is over.
+     *
+     * @return bool True when no further query may be asked.
+     */
+    private function isOver(): bool
+    {
+        return $this->now() - $this->started >= $this->limits->maxSeconds();
     }
 
     /**

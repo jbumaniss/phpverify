@@ -10,6 +10,7 @@ use PHPVerify\Analysis\Data\PropertyModelData;
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Smt\PhpArraySmt;
 use PHPVerify\Analysis\Smt\SmtBuilder;
+use PHPVerify\Analysis\Type\ArrayType;
 use PHPVerify\Analysis\Type\NullableType;
 use PHPVerify\Analysis\Type\ObjectType;
 use PHPVerify\Generation\Data\InputData;
@@ -232,7 +233,7 @@ final readonly class StateEstablisher
      * @param string $condition State the call leaves.
      * @param ExpressionData $term Value of the property.
      * @param ValueInterface|null $previous Value at the call, which is tried first.
-     * @return ValueInterface Value; for arrays with the next key where that is certain too.
+     * @return ValueInterface Value, with the next key of every array.
      * @throws UnestablishedException When it is not certain.
      * @throws GenerationLimitException When a limit is exceeded.
      */
@@ -241,18 +242,38 @@ final readonly class StateEstablisher
         if ($previous !== null && !$this->values->isPossible($symbols, SmtBuilder::and($condition, SmtBuilder::not($previous->equals($term))))) {
             return $previous;
         }
-        $value = $this->values->establish($symbols, $condition, $term);
+
+        return $this->withNextKeys($symbols, $condition, $term, $this->values->establish($symbols, $condition, $term));
+    }
+
+    /**
+     * Completes an established value with the next key of every array in it.
+     *
+     * Contracts and appends depend on these keys, which the elements do not tell: a state without them could satisfy
+     * a precondition the real object violates.
+     *
+     * @param array<string, string> $symbols SMT sort by constant name.
+     * @param string $condition State the call leaves.
+     * @param ExpressionData $term Term having the value.
+     * @param ValueInterface $value Established value.
+     * @return ValueInterface Complete value.
+     * @throws UnestablishedException When a next key is not certain.
+     * @throws GenerationLimitException When a limit is exceeded.
+     */
+    private function withNextKeys(array $symbols, string $condition, ExpressionData $term, ValueInterface $value): ValueInterface
+    {
         if (!$value instanceof ArrayValue) {
             return $value;
         }
         $array = $term->sort instanceof NullableType ? $term->sort->withoutNull($term) : $term;
-        try {
-            $next = $this->values->establish($symbols, $condition, new ExpressionData(SortEnum::Int, PhpArraySmt::next($array->term)));
-        } catch (UnestablishedException) {
-            return $value;
+        $type = $array->sort instanceof ArrayType ? $array->sort : throw new \LogicException('Not an array.');
+        $next = $this->values->establish($symbols, $condition, new ExpressionData(SortEnum::Int, PhpArraySmt::next($array->term)));
+        $elements = [];
+        foreach (array_keys($value->elements) as $position => $key) {
+            $elements[$key] = $this->withNextKeys($symbols, $condition, new ExpressionData($type->value, PhpArraySmt::valueAt($array->term, (string) $position)), $value->elements[$key]);
         }
 
-        return new ArrayValue($value->elements, $next instanceof ScalarValue && is_int($next->value) ? $next->value : null);
+        return new ArrayValue($elements, $next instanceof ScalarValue && is_int($next->value) ? $next->value : throw new \LogicException('Not a key.'));
     }
 
     /**
