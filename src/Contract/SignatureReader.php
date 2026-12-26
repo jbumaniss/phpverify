@@ -14,6 +14,7 @@ use PHPVerify\Analysis\Type\NullType;
 use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Analysis\Type\VoidType;
 use PHPVerify\Analysis\Type\ClassModelsInterface;
+use PHPVerify\Analysis\Type\EnumModelsInterface;
 use PHPVerify\Contract\Data\DeclaredTypeData;
 use PHPVerify\Contract\Data\SignatureData;
 use PHPVerify\Contract\PhpDoc\PhpDocReader;
@@ -59,6 +60,20 @@ class SignatureReader
     }
 
     /**
+     * Returns a copy that maps enum names to the types of the given enums.
+     *
+     * @param EnumModelsInterface $enums Enums of the analysed source.
+     * @return static Reader resolving enum types.
+     */
+    public function withEnums(EnumModelsInterface $enums): static
+    {
+        $copy = clone $this;
+        $copy->types = $this->types->withEnums($enums);
+
+        return $copy;
+    }
+
+    /**
      * Returns the shared naming policy.
      *
      * @return SymbolNamingPolicy Symbol and result names.
@@ -96,10 +111,11 @@ class SignatureReader
     {
         $doc = $function->getDocComment()?->getText();
         $documented = $this->documentation->parameters($doc);
+        $types = $function instanceof Stmt\ClassMethod ? $this->types->within($function) : $this->types;
         $returnDeclaration = match (true) {
             self::isConstructor($function) => new DeclaredTypeData(new NullType()),
             self::returnsNothing($function) => new DeclaredTypeData(new VoidType()),
-            default => $this->types->declared($function->returnType, $this->documentation->returnType($doc)),
+            default => $types->declared($function->returnType, $this->documentation->returnType($doc)),
         };
         $returnSort = $returnDeclaration->type;
         $parameters = [];
@@ -110,7 +126,7 @@ class SignatureReader
 
         foreach ($function->params as $parameter) {
             $name = $this->parameterName($parameter, $parameters);
-            $declarations[$name] = $this->types->declared($parameter->type, $documented[$name] ?? null);
+            $declarations[$name] = $types->declared($parameter->type, $documented[$name] ?? null);
             $sort = $declarations[$name]->type;
             $symbol = $this->naming->symbolFor($name);
             $parameters[$name] = new ExpressionData($sort, $symbol);

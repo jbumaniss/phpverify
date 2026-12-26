@@ -17,6 +17,8 @@ use PHPVerify\Analysis\Compiler\Rule\CoalesceRule;
 use PHPVerify\Analysis\Compiler\Rule\ComparisonRule;
 use PHPVerify\Analysis\Compiler\Rule\ConcatRule;
 use PHPVerify\Analysis\Compiler\Rule\EmptyRule;
+use PHPVerify\Analysis\Compiler\Rule\EnumCaseRule;
+use PHPVerify\Analysis\Compiler\Rule\EnumStaticCallRule;
 use PHPVerify\Analysis\Compiler\Rule\IntegerDivisionRule;
 use PHPVerify\Analysis\Compiler\Rule\IntegerLiteralRule;
 use PHPVerify\Analysis\Compiler\Rule\IssetRule;
@@ -65,6 +67,7 @@ class ExpressionCompiler
      * @param FunctionCallPolicy $functions Policy deciding which function or static method a call certainly invokes.
      * @param BuiltinFunctionRegistry $builtins Supported built-in global functions.
      * @param HeapScope $heaps Heap services of the current analysis; share it with the contract compiler.
+     * @param EnumScope $enums Enums the current analysis may name; share it with the contract compiler.
      */
     public function __construct(
         private readonly IntegerSemanticsInterface $integers = new BoundedIntegerSemantics(),
@@ -74,6 +77,7 @@ class ExpressionCompiler
         private readonly FunctionCallPolicy $functions = new FunctionCallPolicy(),
         private readonly BuiltinFunctionRegistry $builtins = new BuiltinFunctionRegistry(),
         private readonly HeapScope $heaps = new HeapScope(),
+        private readonly EnumScope $enums = new EnumScope(),
     ) {
         $this->rules = $rules ?? $this->defaultRules();
     }
@@ -281,6 +285,16 @@ class ExpressionCompiler
     }
 
     /**
+     * Returns the enums shared by program and contract compilation.
+     *
+     * @return EnumScope Enums of the current analysis.
+     */
+    public function enums(): EnumScope
+    {
+        return $this->enums;
+    }
+
+    /**
      * Tells whether compiled code may read a property, as PHP's visibility rules decide for the analysed class.
      *
      * @param PropertyModelData $property Read property.
@@ -374,6 +388,7 @@ class ExpressionCompiler
             new ArrayLiteralRule(),
             new BooleanConstantRule(),
             new NullConstantRule(),
+            new EnumCaseRule(),
             new IssetRule($this->variables),
             new EmptyRule($this->variables),
             new CoalesceRule(),
@@ -390,6 +405,7 @@ class ExpressionCompiler
             new ConcatRule(),
             new IntegerDivisionRule(),
             new BuiltinFunctionRule($this->functions, $this->builtins),
+            new EnumStaticCallRule($this->enums, $this->functions),
             new OffsetReadRule(),
             new PropertyFetchRule(),
             new ComparisonRule(),

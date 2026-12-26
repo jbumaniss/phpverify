@@ -6,16 +6,22 @@ namespace PHPVerify;
 
 use PhpParser\Error;
 use PhpParser\Node;
+use PhpParser\Node\FunctionLike;
 use PhpParser\Node\Stmt;
 use PhpParser\NodeFinder;
 use PhpParser\NodeTraverser;
 use PhpParser\NodeVisitor\NameResolver;
 use PhpParser\Parser;
 use PhpParser\ParserFactory;
+use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Project\Data\FileResultData;
 use PHPVerify\Project\Data\SourceFileData;
+use PHPVerify\Project\Data\VerifiedDeclarationData;
+use PHPVerify\Project\Data\VerifiedFileData;
+use PHPVerify\Project\Data\VerifiedProjectData;
 use PHPVerify\Project\DeclarationIndex;
 use PHPVerify\Solver\Solver;
+use PHPVerify\Verification\Data\ExplorationData;
 use PHPVerify\Verification\VerificationScope;
 
 /**
@@ -47,7 +53,7 @@ readonly class SourceVerifier
     {
         $nodes = $this->parse($source);
 
-        return $this->resultsOf($nodes, $this->verifyNodes($nodes));
+        return (new VerifiedFileData('', $this->declarationsOf($nodes, $this->verifyNodes($nodes))))->results()->results;
     }
 
     /**
@@ -61,6 +67,17 @@ readonly class SourceVerifier
      */
     public function verifyProject(iterable $files): array
     {
+        return array_map(static fn (VerifiedFileData $file): FileResultData => $file->results(), $this->verifiedProject($files)->files);
+    }
+
+    /**
+     * Verifies several files like {@see verifyProject()} and keeps their declarations, so that verified ones can be explored.
+     *
+     * @param iterable<SourceFileData> $files Files of the project.
+     * @return VerifiedProjectData Declarations and results per file, in the given order.
+     */
+    public function verifiedProject(iterable $files): VerifiedProjectData
+    {
         $parsed = [];
         $outcomes = [];
         foreach ($files as $file) {
@@ -73,10 +90,25 @@ readonly class SourceVerifier
         }
         $scope = $this->verifyNodes((new DeclarationIndex($parsed))->nodes());
 
-        return array_map(
-            fn (array $outcome): FileResultData => new FileResultData($outcome[0], $outcome[1] === null ? [] : $this->resultsOf($parsed[$outcome[1]], $scope), $outcome[2]),
+        return new VerifiedProjectData(array_map(
+            fn (array $outcome): VerifiedFileData => new VerifiedFileData($outcome[0], $outcome[1] === null ? [] : $this->declarationsOf($parsed[$outcome[1]], $scope), $outcome[2]),
             $outcomes,
-        );
+        ), $scope);
+    }
+
+    /**
+     * Explores the symbolic paths of a verified declaration.
+     *
+     * @param VerifiedDeclarationData $declaration Declaration of $project.
+     * @param VerifiedProjectData $project Verified project.
+     * @return ExplorationData Paths of the declaration.
+     * @throws UnsupportedException When the declaration is not verified or cannot be explored.
+     */
+    public function explore(VerifiedDeclarationData $declaration, VerifiedProjectData $project): ExplorationData
+    {
+        return $declaration->result->status === VerificationStatus::Verified
+            ? $this->functions->explore($declaration->function, $project->scope)
+            : throw new UnsupportedException("{$declaration->result->declaration()} is not verified.");
     }
 
     /**
@@ -102,24 +134,35 @@ readonly class SourceVerifier
     }
 
     /**
-     * Lists the results of the annotated declarations among nodes, naming the class of each method.
+     * Lists the annotated declarations among nodes with their results, naming the class of each method.
      *
      * @param list<Node> $nodes Name-resolved top-level nodes.
      * @param VerificationScope $scope Scope holding the results.
-     * @return list<VerificationResult> Results in source order.
+     * @return list<VerifiedDeclarationData> Declarations in source order.
      */
-    private function resultsOf(array $nodes, VerificationScope $scope): array
+    private function declarationsOf(array $nodes, VerificationScope $scope): array
     {
-        $classes = [];
-        foreach ((new NodeFinder())->findInstanceOf($nodes, Stmt\ClassLike::class) as $class) {
+        $finder = new NodeFinder();
+        $classes = $nested = [];
+        foreach ($finder->findInstanceOf($nodes, FunctionLike::class) as $outer) {
+            foreach ($finder->findInstanceOf($outer->getStmts() ?? [], FunctionLike::class) as $inner) {
+                $nested[spl_object_id($inner)] = true;
+            }
+        }
+        foreach ($finder->findInstanceOf($nodes, Stmt\ClassLike::class) as $class) {
             foreach ($class->getMethods() as $method) {
-                $classes[spl_object_id($method)] = $class->namespacedName?->toString();
+                $classes[spl_object_id($method)] = $class;
             }
         }
 
         return array_map(
-            static fn (Stmt\Function_|Stmt\ClassMethod $function): VerificationResult => ($scope->result($function) ?? throw new \LogicException('Declaration was not verified.'))
-                ->inClass($classes[spl_object_id($function)] ?? null),
+            static fn (Stmt\Function_|Stmt\ClassMethod $function): VerifiedDeclarationData => new VerifiedDeclarationData(
+                $function,
+                $classes[spl_object_id($function)] ?? null,
+                ($scope->result($function) ?? throw new \LogicException('Declaration was not verified.'))
+                    ->inClass(($classes[spl_object_id($function)] ?? null)?->namespacedName?->toString()),
+                isset($nested[spl_object_id($function)]),
+            ),
             $this->annotated($nodes),
         );
     }

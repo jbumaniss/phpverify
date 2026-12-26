@@ -4,8 +4,12 @@ declare(strict_types=1);
 
 namespace PHPVerify\Runner\Enum;
 
+use PHPVerify\Runner\Data\ProblemData;
+use PHPVerify\Runner\Report\GenerationReporterInterface;
+use PHPVerify\Runner\Report\JsonGenerationReporter;
 use PHPVerify\Runner\Report\JsonReporter;
 use PHPVerify\Runner\Report\ReporterInterface;
+use PHPVerify\Runner\Report\TextGenerationReporter;
 use PHPVerify\Runner\Report\TextReporter;
 
 /**
@@ -27,5 +31,29 @@ enum ReportFormat: string
             self::Text => new TextReporter(),
             self::Json => new JsonReporter(),
         };
+    }
+
+    /**
+     * Creates the reporter of test generation for this format.
+     *
+     * @return GenerationReporterInterface Reporter.
+     */
+    public function generationReporter(): GenerationReporterInterface
+    {
+        return match ($this) {
+            self::Text => new TextGenerationReporter(),
+            self::Json => new JsonGenerationReporter(),
+        };
+    }
+
+    /**
+     * Describes a format that does not exist.
+     *
+     * @param string $format Requested format.
+     * @return ProblemData Problem naming the available formats.
+     */
+    public static function unknown(string $format): ProblemData
+    {
+        return new ProblemData("Unknown report format \"{$format}\"; use " . implode(' or ', array_column(self::cases(), 'value')) . '.');
     }
 }

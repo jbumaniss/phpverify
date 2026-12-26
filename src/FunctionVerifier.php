@@ -27,6 +27,8 @@ use PHPVerify\Analysis\Heap\HeapScope;
 use PHPVerify\Analysis\Semantics\MathematicalIntegerSemantics;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\ObjectType;
+use PHPVerify\Analysis\Type\TypeInterface;
+use PHPVerify\Analysis\Type\VoidType;
 use PHPVerify\Contract\ClassRegistry;
 use PHPVerify\Contract\ContractReader;
 use PHPVerify\Contract\LoopContractReader;
@@ -42,7 +44,10 @@ use PHPVerify\Verification\ContractCallResolver;
 use PHPVerify\Verification\ContractCompatibility;
 use PHPVerify\Verification\ContractLoopResolver;
 use PHPVerify\Verification\Data\ConstructionData;
+use PHPVerify\Verification\Data\ExplorationData;
 use PHPVerify\Verification\Data\ObligationViolationData;
+use PHPVerify\Verification\Data\ReturnPathData;
+use PHPVerify\Verification\Data\ThrowPathData;
 use PHPVerify\Verification\DeclarationRegistry;
 use PHPVerify\Verification\ExceptionalContract;
 use PHPVerify\Verification\InvariantChecker;
@@ -88,6 +93,7 @@ readonly class FunctionVerifier
             functions: $this->engine->functions(),
             builtins: $this->engine->builtins(),
             heaps: $this->engine->heaps(),
+            enums: $this->engine->enums(),
         );
         $this->obligations = $obligations ?? new ObligationChecker($solver);
     }
@@ -157,10 +163,56 @@ readonly class FunctionVerifier
      */
     protected function verifySupported(Stmt\Function_|Stmt\ClassMethod $function, ?VerificationScope $scope = null): VerificationResult
     {
+        $exploration = $this->explored($function, $scope, false);
+        $violation = $this->obligations->firstViolation($exploration->symbols, $exploration->precondition, $exploration->obligations);
+
+        if ($violation !== null) {
+            return $this->violationResult($function, $violation);
+        }
+
+        $postconditions = SmtBuilder::or($this->violations($exploration->returns), $this->violations($exploration->throws));
+        $outcome = $this->outcome($function, $this->solver->check($exploration->symbols, SmtBuilder::and($exploration->precondition, $postconditions)), $exploration->abstractions);
+        $scope?->rely($function, array_merge(...array_map(static fn (HeapScope $heaps): array => $heaps->relied(), $this->heapScopes())));
+
+        return $outcome;
+    }
+
+    /**
+     * Explores the symbolic paths of a function without deciding whether its contract holds on them.
+     *
+     * Conclusions about executions may be drawn from the paths only for a declaration the scope records as verified.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Annotated function declaration.
+     * @param VerificationScope|null $scope Source declarations and verified callees, or null.
+     * @return ExplorationData Paths with the results the contract admits on them.
+     * @throws UnsupportedException When any stage leaves the supported subset.
+     */
+    public function explore(Stmt\Function_|Stmt\ClassMethod $function, ?VerificationScope $scope = null): ExplorationData
+    {
+        return $this->explored($function, $scope, true);
+    }
+
+    /**
+     * Explores a function and compiles its contracts on every path.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Annotated function declaration.
+     * @param VerificationScope|null $scope Source declarations and verified callees, or null.
+     * @param bool $admission Whether to compile which results the contract admits besides the returned ones.
+     * @return ExplorationData Explored paths.
+     * @throws UnsupportedException When any stage leaves the supported subset.
+     */
+    private function explored(Stmt\Function_|Stmt\ClassMethod $function, ?VerificationScope $scope, bool $admission): ExplorationData
+    {
         $this->engine->size()->begin();
-        $signatures = $scope === null ? $this->signatures : $this->signatures->withClasses($scope->classes());
+        $signatures = $scope === null ? $this->signatures : $this->signatures->withEnums($scope->classes()->enums())->withClasses($scope->classes());
+        $self = $function instanceof Stmt\ClassMethod ? $scope?->declarations()->classOf($function) : null;
+        $this->engine->enums()->begin($scope?->classes()->enums(), $self);
+        $this->contractCompiler->enums()->begin($scope?->classes()->enums(), $self);
         $entry = $this->beginHeap($function, $scope);
         $signature = $this->withReceiver($signatures->read($function, $this->engine->integers()), $function, $scope);
+        if ($admission) {
+            $this->describeReachable(array_values(array_map(static fn (ExpressionData $parameter): TypeInterface => $parameter->sort, $signature->parameters)));
+        }
         foreach ($signature->defaults as $name => $default) {
             $this->constant($default)->convertTo($signature->parameters[$name]->sort);
         }
@@ -186,16 +238,13 @@ readonly class FunctionVerifier
             $this->recordConstruction($execution, $construction);
             $precondition = SmtBuilder::and($precondition, $construction->fact);
         }
+        $result = $admission && !$signature->returnSort instanceof VoidType && $construction === null
+            ? new ExpressionData($signature->returnSort, $this->signatures->naming()->symbolFor($this->signatures->naming()->resultVariable()))
+            : null;
+        $admitted = $result === null ? [] : $this->admitted($signature, $contracts, $execution, $result);
         $callResults = $calls?->symbols() ?? [];
-        $symbols = [...$signature->symbols, ...$this->heapSymbols(), ...$callResults, ...$loops->symbols()];
+        $symbols = [...$signature->symbols, ...$this->heapSymbols(), ...$callResults, ...$loops->symbols(), ...($result === null ? [] : [$result->term => $result->sort->smtSort()])];
         $precondition = SmtBuilder::and($precondition, $this->heapFacts());
-        $violation = $this->obligations->firstViolation($symbols, $precondition, $execution->obligations);
-
-        if ($violation !== null) {
-            return $this->violationResult($function, $violation);
-        }
-
-        $postconditions = SmtBuilder::or($this->violations($execution->returns, $ensured), $this->violations($execution->throws, $thrown));
 
         $abstractions = array_keys(array_filter([
             'the callee contracts' => $calls?->hasAbstracted() === true,
@@ -203,14 +252,23 @@ readonly class FunctionVerifier
             'the state of supplied objects' => $this->readsSuppliedObjects($signature),
         ]));
 
-        $outcome = $this->outcome($function, $this->solver->check($symbols, SmtBuilder::and($precondition, $postconditions)), $abstractions);
-        $scope?->rely($function, array_merge(...array_map(static fn (HeapScope $heaps): array => $heaps->relied(), $this->heapScopes())));
-
-        return $outcome;
+        return new ExplorationData(
+            $signature,
+            $symbols,
+            $precondition,
+            array_map(static fn (ReturnPointData $point, ExpressionData $condition, ?string $admits): ReturnPathData => new ReturnPathData($point, $condition, $admits), $execution->returns, $ensured, $admitted === [] ? array_fill(0, count($ensured), null) : $admitted),
+            array_map(static fn (ThrowPointData $point, ExpressionData $condition): ThrowPathData => new ThrowPathData($point, $condition, $exceptional->declared($point->exception)), $execution->throws, $thrown),
+            $execution->obligations,
+            $entry,
+            $abstractions,
+            $result,
+            $construction?->object,
+        );
     }
 
     /**
-     * Adds the receiver of an instance method as the variable `this`: an existing object of the method's class.
+     * Adds the receiver of an instance method as the variable `this`: an existing object of the method's class, or a
+     * case of its enum.
      *
      * @param SignatureData $signature Signature of the declared parameters.
      * @param Stmt\Function_|Stmt\ClassMethod $function Function declaration.
@@ -225,7 +283,7 @@ readonly class FunctionVerifier
         }
 
         $key = $scope?->declarations()->classOf($function) ?? throw new UnsupportedException('Unsupported instance method: its class is not part of a verified source.');
-        $type = $scope->classes()->objectType(new Node\Name\FullyQualified($scope->classes()->model($key)->name));
+        $type = $scope->classes()->enums()->find($key) ?? $scope->classes()->objectType(new Node\Name\FullyQualified($scope->classes()->model($key)->name));
         $symbol = $this->signatures->naming()->receiverSymbol();
 
         return new SignatureData(
@@ -272,7 +330,7 @@ readonly class FunctionVerifier
      */
     protected function callResolver(VerificationScope $scope, Stmt\Function_|Stmt\ClassMethod $function, SignatureReader $signatures): ContractCallResolver
     {
-        return new ContractCallResolver($scope, $function, $signatures, $this->contracts, $this->engine->integers(), $this->clauses(...), $this->contractCompiler->heaps(), $this->constant(...), $this->frameResolver(), $this->invariants(), $this->engine->size());
+        return new ContractCallResolver($scope, $function, $signatures, $this->contracts, $this->engine->integers(), $this->clauses(...), $this->contractCompiler->heaps(), $this->constant(...), $this->frameResolver(), $this->invariants(), $this->engine->size(), $this->engine->enums(), $this->engine->functions());
     }
 
     /**
@@ -612,6 +670,23 @@ readonly class FunctionVerifier
     }
 
     /**
+     * Introduces the state of all objects reachable from parameters, whether or not the function uses it.
+     *
+     * @param list<TypeInterface> $types Types of parameters or properties.
+     * @param array<string, true> $known Classes introduced already.
+     */
+    private function describeReachable(array $types, array &$known = []): void
+    {
+        foreach (array_filter(array_map(ObjectType::of(...), $types)) as $type) {
+            if (!isset($known[$type->key])) {
+                $known[$type->key] = true;
+                array_map(static fn (HeapScope $heaps) => $heaps->touch($type->model()), $this->heapScopes());
+                $this->describeReachable(array_values(array_map(static fn (PropertyModelData $property): TypeInterface => $property->type, $type->model()->properties)), $known);
+            }
+        }
+    }
+
+    /**
      * Collects the solver constants object state introduced.
      *
      * @return array<string, string> Constant name mapped to its SMT sort.
@@ -835,6 +910,24 @@ readonly class FunctionVerifier
     }
 
     /**
+     * Builds, for each return, the condition that the contract admits a result in the object state of that return.
+     *
+     * @param SignatureData $signature Symbolic signature.
+     * @param ContractsData $contracts Function contracts.
+     * @param ExecutionResultData $execution Explored body.
+     * @param ExpressionData $result Any value of the return type.
+     * @return list<string> Boolean SMT terms in the order of $execution->returns.
+     */
+    private function admitted(SignatureData $signature, ContractsData $contracts, ExecutionResultData $execution, ExpressionData $result): array
+    {
+        $returns = array_map(static fn (ReturnPointData $return): ReturnPointData => new ReturnPointData($return->path, $result, $return->heap), $execution->returns);
+        $conditions = $this->ensured($signature, $contracts, new ExecutionResultData($returns, $execution->obligations, []));
+        $domain = $result->sort->domain($result->term, $this->engine->integers());
+
+        return array_map(static fn (ExpressionData $condition): string => SmtBuilder::and($domain, $condition->safe, $condition->term), $conditions);
+    }
+
+    /**
      * Records each return path on which a postcondition may be undefined.
      *
      * @param ExecutionResultData $execution Explored body whose obligations receive the conditions.
@@ -850,19 +943,15 @@ readonly class FunctionVerifier
     /**
      * Builds the condition that some exit of the function violates the conditions imposed there.
      *
-     * @param list<ReturnPointData>|list<ThrowPointData> $exits Returns, or exceptions leaving the function.
-     * @param list<ExpressionData> $ensured Conditions per exit.
+     * @param list<ReturnPathData>|list<ThrowPathData> $exits Returns, or exceptions leaving the function.
      * @return string SMT disjunction of violating paths.
      */
-    private function violations(array $exits, array $ensured): string
+    private function violations(array $exits): string
     {
-        $violations = array_map(
-            static fn (ReturnPointData|ThrowPointData $exit, ExpressionData $condition): string => SmtBuilder::and($exit->path, SmtBuilder::not($condition->term)),
+        return SmtBuilder::or(...array_map(
+            static fn (ReturnPathData|ThrowPathData $exit): string => SmtBuilder::and($exit->point->path, SmtBuilder::not($exit->ensured->term)),
             $exits,
-            $ensured,
-        );
-
-        return SmtBuilder::or(...$violations);
+        ));
     }
 
     /**

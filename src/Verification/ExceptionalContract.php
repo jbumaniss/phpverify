@@ -25,6 +25,9 @@ final readonly class ExceptionalContract
     /** @var array<string, list<string>> */
     private array $conditions;
 
+    /** @var array<string, string> */
+    private array $names;
+
     /**
      * @param list<ThrowsClauseData> $clauses Declarations of the function.
      * @param ThrowableRegistry $classes Exception classes of the source.
@@ -34,11 +37,14 @@ final readonly class ExceptionalContract
      */
     public function __construct(array $clauses, private ThrowableRegistry $classes, private \Closure $compile, private HeapScope $heaps)
     {
-        $conditions = [];
+        $conditions = $names = [];
         foreach ($clauses as $clause) {
-            $conditions[$classes->matchable($clause->exception)][] = $clause->ensures;
+            $class = $classes->matchable($clause->exception);
+            $conditions[$class][] = $clause->ensures;
+            $names[$class] ??= $clause->exception->toString();
         }
         $this->conditions = $conditions;
+        $this->names = $names;
     }
 
     /**
@@ -50,6 +56,20 @@ final readonly class ExceptionalContract
     public function permits(ThrowableType $exception): bool
     {
         return array_filter(array_keys($this->conditions), static fn (string $class): bool => $exception->without($class) === null) !== [];
+    }
+
+    /**
+     * Returns the most specific declared class that certainly permits an exception.
+     *
+     * @param ThrowableType $exception What is known of its class.
+     * @return string|null Fully qualified class name as written, or null when none certainly permits it.
+     */
+    public function declared(ThrowableType $exception): ?string
+    {
+        $permitting = array_values(array_filter(array_keys($this->conditions), static fn (string $class): bool => $exception->without($class) === null));
+        usort($permitting, fn (string $left, string $right): int => $this->classes->isSubclass($left, $right) ? -1 : 1);
+
+        return $permitting === [] ? null : $this->names[$permitting[0]];
     }
 
     /**

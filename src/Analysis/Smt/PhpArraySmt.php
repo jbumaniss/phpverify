@@ -36,6 +36,42 @@ final class PhpArraySmt
     }
 
     /**
+     * Builds the list of the given values, as an array literal without keys creates it.
+     *
+     * @param list<string> $values SMT terms of the values in order.
+     * @param string $valueSort SMT sort of the values.
+     * @return string SMT term.
+     */
+    public static function listOf(array $values, string $valueSort): string
+    {
+        $entries = array_map(static fn (int $index, string $value): array => [self::intKey((string) $index), $value], array_keys($values), $values);
+
+        return self::literal($entries, $valueSort, $values === [] ? self::MIN : count($values));
+    }
+
+    /**
+     * Builds an array of given entries.
+     *
+     * @param list<array{string, string}> $entries Distinct keys as SMT terms of sort Key, and values, in order.
+     * @param string $valueSort SMT sort of the values.
+     * @param int $next Next key PHP would append with, `PHP_INT_MIN` before the first integer key.
+     * @return string SMT array term.
+     */
+    public static function literal(array $entries, string $valueSort, int $next): string
+    {
+        $keys = '((as const (Array Int Key)) (ikey 0))';
+        $stored = self::noValues($valueSort);
+        $positions = '((as const (Array Key Int)) (- 1))';
+        foreach ($entries as $index => [$key, $value]) {
+            $keys = SmtBuilder::apply('store', $keys, (string) $index, $key);
+            $stored = SmtBuilder::apply('store', $stored, (string) $index, $value);
+            $positions = SmtBuilder::apply('store', $positions, $key, (string) $index);
+        }
+
+        return self::make($valueSort, $keys, $stored, $positions, (string) count($entries), SmtBuilder::integer($next));
+    }
+
+    /**
      * Returns the sort of arrays whose values have a sort.
      *
      * @param string $valueSort SMT sort of the values.
@@ -206,6 +242,17 @@ final class PhpArraySmt
     }
 
     /**
+     * Returns the stored next key: the one PHP would append with, or `PHP_INT_MIN` before the first integer key.
+     *
+     * @param string $array SMT array term.
+     * @return string SMT integer term.
+     */
+    public static function next(string $array): string
+    {
+        return "(arr_next {$array})";
+    }
+
+    /**
      * Returns the int `$array[] = ...` uses as its key: the next free element, or 0 before any int key.
      *
      * @param string $array SMT array term.
@@ -336,6 +383,17 @@ final class PhpArraySmt
     }
 
     /**
+     * Builds the key of a string that PHP does not convert to an integer key.
+     *
+     * @param string $string SMT string term.
+     * @return string SMT term of sort Key.
+     */
+    public static function plainStringKey(string $string): string
+    {
+        return "(skey {$string})";
+    }
+
+    /**
      * Builds the condition that a key is an int key.
      *
      * @param string $key Key SMT term.
@@ -367,7 +425,7 @@ final class PhpArraySmt
                     SmtBuilder::apply('<=', $value, SmtBuilder::integer(self::MAX)),
                 ),
                 self::intKey($value),
-                "(skey {$s})",
+                self::plainStringKey($s),
             ));
         });
     }

@@ -13,11 +13,13 @@ use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\PropertyModelData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Smt\SmtBuilder;
+use PHPVerify\Analysis\Type\EnumType;
 use PHPVerify\Analysis\Type\NullableType;
 use PHPVerify\Analysis\Type\ObjectType;
 
 /**
- * Compiles reads of declared instance properties (`$object->property`) from the heap of the evaluated state.
+ * Compiles reads of declared instance properties (`$object->property`) from the heap of the evaluated state, and of
+ * the name and backing value of enum cases, which are constants of the case.
  *
  * The read is safe only where the receiver is not null, which PHP answers with a warning, and the property is
  * initialized, which PHP answers with an error. A safe read records what PHP guarantees about the value: it has
@@ -48,7 +50,7 @@ class PropertyFetchRule implements ExpressionRuleInterface, EvaluationOrderInter
     }
 
     /**
-     * Reads the property from the current heap.
+     * Reads the property from the current heap, or from the case.
      *
      * @param Expr $node Property read.
      * @param array<string, ExpressionData> $variables Symbolic value of each initialized variable.
@@ -60,6 +62,11 @@ class PropertyFetchRule implements ExpressionRuleInterface, EvaluationOrderInter
     {
         assert($node instanceof Expr\PropertyFetch && $node->name instanceof Identifier);
         $receiver = $compiler->compile($node->var, $variables);
+        $enum = EnumType::of($receiver->sort);
+        if ($enum !== null) {
+            return $enum->property(self::reference($receiver), $node->name->toString());
+        }
+
         $property = self::property($receiver, $node->name->toString(), $compiler);
         $heap = $compiler->heaps()->current() ?? throw new UnsupportedException("Unsupported read of \${$property->name}: object state is not available here.");
         $reference = self::reference($receiver);
@@ -119,8 +126,8 @@ class PropertyFetchRule implements ExpressionRuleInterface, EvaluationOrderInter
     /**
      * Returns the reference of a receiver, safe only where it is not null.
      *
-     * @param ExpressionData $receiver Object or nullable object value.
-     * @return ExpressionData Reference to an object.
+     * @param ExpressionData $receiver Object or enum case, or a nullable one.
+     * @return ExpressionData Reference to an object, or the case.
      */
     public static function reference(ExpressionData $receiver): ExpressionData
     {

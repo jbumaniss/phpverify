@@ -13,7 +13,7 @@ use PHPVerify\Analysis\Enum\VisibilityEnum;
 use PHPVerify\Analysis\Policy\FunctionCallPolicy;
 
 /**
- * Unconditionally declared functions and static methods of the name-resolved source, and the calls that certainly invoke them.
+ * Unconditionally declared functions and static methods of classes and enums of the name-resolved source, and the calls that certainly invoke them.
  *
  * Only top-level functions and the static methods of top-level classes are indexed; a name declared twice
  * is ambiguous and never resolved.
@@ -117,7 +117,7 @@ class DeclarationRegistry
         match (true) {
             $node instanceof Stmt\Namespace_ => array_map($this->index(...), $node->stmts),
             $node instanceof Stmt\Function_ && $node->namespacedName !== null => $this->addFunction($node->namespacedName->toLowerString(), $node),
-            $node instanceof Stmt\Class_ && $node->namespacedName !== null => $this->addClass($node->namespacedName->toLowerString(), $node),
+            ($node instanceof Stmt\Class_ || $node instanceof Stmt\Enum_) && $node->namespacedName !== null => $this->addClass($node->namespacedName->toLowerString(), $node),
             default => null,
         };
     }
@@ -134,12 +134,12 @@ class DeclarationRegistry
     }
 
     /**
-     * Records the methods of a class; only static methods can be resolved, but every method knows its class.
+     * Records the methods of a class or enum; only static methods can be resolved, but every method knows its class.
      *
      * @param string $class Lower-case fully qualified class name.
-     * @param Stmt\Class_ $declaration Class declaration.
+     * @param Stmt\Class_|Stmt\Enum_ $declaration Class or enum declaration.
      */
-    private function addClass(string $class, Stmt\Class_ $declaration): void
+    private function addClass(string $class, Stmt\Class_|Stmt\Enum_ $declaration): void
     {
         $ambiguous = array_key_exists($class, $this->methods);
         $this->methods[$class] ??= [];
