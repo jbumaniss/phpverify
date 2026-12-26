@@ -11,6 +11,7 @@ use PHPVerify\Analysis\Type\ArrayType;
 use PHPVerify\Analysis\Type\ByteStringType;
 use PHPVerify\Analysis\Type\ClassModelsInterface;
 use PHPVerify\Analysis\Type\EnumModelsInterface;
+use PHPVerify\Analysis\Type\EnumType;
 use PHPVerify\Analysis\Type\NullableType;
 use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Contract\Data\DeclaredTypeData;
@@ -35,10 +36,12 @@ class TypeMapper
 
     private ?EnumModelsInterface $enums = null;
 
+    private ?EnumType $self = null;
+
     /**
      * @param PhpDocTypeParser $documentation Parser of PHPDoc types, which give array element types.
      */
-    public function __construct(private readonly PhpDocTypeParser $documentation = new PhpDocTypeParser()) {}
+    public function __construct(private PhpDocTypeParser $documentation = new PhpDocTypeParser()) {}
 
     /**
      * Returns a copy that maps class names to the object types of the given classes.
@@ -64,6 +67,21 @@ class TypeMapper
     {
         $copy = clone $this;
         $copy->enums = $enums;
+        $copy->documentation = $this->documentation->withEnums($enums);
+
+        return $copy;
+    }
+
+    /**
+     * Returns a copy for the types of one method, in which `self` and `static` denote the enum declaring it.
+     *
+     * @param Node\Stmt\ClassMethod $method Method declaration.
+     * @return static Mapper; methods of classes keep relative names unsupported.
+     */
+    public function within(Node\Stmt\ClassMethod $method): static
+    {
+        $copy = clone $this;
+        $copy->self = $this->enums?->declaring($method);
 
         return $copy;
     }
@@ -121,7 +139,11 @@ class TypeMapper
      */
     protected function named(?Node $type): TypeInterface
     {
-        $enum = $type instanceof Node\Name ? $this->enums?->find($type->toLowerString()) : null;
+        $enum = match (true) {
+            !$type instanceof Node\Name => null,
+            in_array($type->toLowerString(), ['self', 'static'], true) => $this->self,
+            default => $this->enums?->find($type->toLowerString()),
+        };
         if ($enum !== null) {
             return $enum;
         }

@@ -23,6 +23,9 @@ class EnumRegistry implements EnumModelsInterface
     /** @var array<string, Stmt\Enum_|null> */
     private array $declarations = [];
 
+    /** @var array<int, string> */
+    private array $enumOfMethod = [];
+
     /** @var array<string, EnumType> */
     private array $types = [];
 
@@ -44,6 +47,57 @@ class EnumRegistry implements EnumModelsInterface
         }
 
         return $this->types[$key] ??= new EnumType($this->build($key, $this->declarations[$key] ?? throw new UnsupportedException("Unsupported enum {$key}: the enum is declared more than once.")));
+    }
+
+    /** @inheritDoc */
+    public function declaring(Stmt\ClassMethod $method): ?EnumType
+    {
+        $key = $this->enumOfMethod[spl_object_id($method)] ?? null;
+
+        return $key === null ? null : $this->find($key);
+    }
+
+    /**
+     * Returns the declaration of an enum.
+     *
+     * @param string $key Lower-case fully qualified name.
+     * @return Stmt\Enum_|null Declaration, or null when the source does not declare exactly one enum of that name.
+     */
+    public function declaration(string $key): ?Stmt\Enum_
+    {
+        return $this->declarations[$key] ?? null;
+    }
+
+    /**
+     * Returns the declaration of the enum declaring a method.
+     *
+     * @param Stmt\ClassMethod $method Method declaration.
+     * @return Stmt\Enum_|null Declaration, or null when no enum declared once declares it.
+     */
+    public function declarationOf(Stmt\ClassMethod $method): ?Stmt\Enum_
+    {
+        return $this->declaration($this->enumOfMethod[spl_object_id($method)] ?? '');
+    }
+
+    /**
+     * Lists the methods of a name that enums of the source declare.
+     *
+     * @param string $name Method name in any case.
+     * @return list<Stmt\ClassMethod> Methods of enums declared once.
+     */
+    public function methodsNamed(string $name): array
+    {
+        return array_values(array_filter(array_map(static fn (?Stmt\Enum_ $enum): ?Stmt\ClassMethod => $enum?->getMethod($name), $this->declarations)));
+    }
+
+    /**
+     * Tells whether the source declares no enum.
+     *
+     * @return bool True without enums.
+     */
+    public function isEmpty(): bool
+    {
+        return $this->declarations === [];
     }
 
     /**
@@ -132,6 +186,9 @@ class EnumRegistry implements EnumModelsInterface
         } elseif ($node instanceof Stmt\Enum_ && $node->namespacedName !== null) {
             $key = $node->namespacedName->toLowerString();
             $this->declarations[$key] = array_key_exists($key, $this->declarations) ? null : $node;
+            foreach ($node->getMethods() as $method) {
+                $this->enumOfMethod[spl_object_id($method)] = $key;
+            }
         }
     }
 }

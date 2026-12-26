@@ -8,6 +8,7 @@ use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
 use PHPVerify\Analysis\Call\ObjectCallResolverInterface;
+use PHPVerify\Analysis\Compiler\EnumScope;
 use PHPVerify\Analysis\Compiler\Rule\PropertyFetchRule;
 use PHPVerify\Analysis\Data\CallExceptionData;
 use PHPVerify\Analysis\Data\CallInstanceData;
@@ -22,6 +23,7 @@ use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\SymbolicSizeBudget;
 use PHPVerify\Analysis\Heap\FrameResolver;
 use PHPVerify\Analysis\Heap\HeapScope;
+use PHPVerify\Analysis\Policy\FunctionCallPolicy;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\ArrayType;
@@ -67,6 +69,8 @@ final class ContractCallResolver implements ObjectCallResolverInterface
      * @param HeapScope $heaps Heap services the contracts read object state through.
      * @param \Closure(Expr): ExpressionData $constant Compiles a constant expression, such as a property default.
      * @param SymbolicSizeBudget $size Budget charged for what the calls add to object state.
+     * @param EnumScope $enums Enums the caller may name.
+     * @param FunctionCallPolicy $positional Policy deciding whether arguments bind by position.
      */
     public function __construct(
         private readonly VerificationScope $scope,
@@ -80,6 +84,8 @@ final class ContractCallResolver implements ObjectCallResolverInterface
         private readonly FrameResolver $frames = new FrameResolver(),
         private readonly ?InvariantChecker $invariants = null,
         private readonly SymbolicSizeBudget $size = new SymbolicSizeBudget(),
+        private readonly EnumScope $enums = new EnumScope(),
+        private readonly FunctionCallPolicy $positional = new FunctionCallPolicy(),
     ) {}
 
     /**
@@ -100,7 +106,7 @@ final class ContractCallResolver implements ObjectCallResolverInterface
     /** @inheritDoc */
     public function instantiateIn(Expr $call, array $arguments, SymbolicStateData $state): CallInstanceData
     {
-        return $this->exception($call, $arguments)
+        return $this->builtin($call, $arguments)
             ?? ($call instanceof Expr\New_ ? $this->construct($call, $arguments, $state) : $this->invoke($call, $arguments, $state));
     }
 
@@ -181,24 +187,24 @@ final class ContractCallResolver implements ObjectCallResolverInterface
     }
 
     /**
-     * Resolves an instance method call through the receiver's class, which is final, so the call is bound statically.
+     * Resolves an instance method call through the receiver's class or enum, which is final, so the call is bound statically.
      *
      * @param Expr\MethodCall $call Instance method call.
      * @param list<ExpressionData> $operands Receiver, then the arguments.
      * @return array{Stmt\ClassMethod, ExpressionData, list<ExpressionData>} Verified method, receiver and arguments.
-     * @throws UnsupportedException When the receiver is not an object of a supported class or the method is not accessible.
+     * @throws UnsupportedException When the receiver is not an enum case or object of a supported class or the method is not accessible.
      */
     private function method(Expr\MethodCall $call, array $operands): array
     {
         $receiver = $operands[0] ?? throw new \LogicException('No receiver.');
-        $type = ObjectType::of($receiver->sort);
         $name = $call->name instanceof Node\Identifier ? $call->name->toString() : '';
-        $method = $type?->model()->method($name);
-        if ($type === null || $method === null || $method->isStatic() || SignatureReader::isConstructor($method) || !$this->scope->declarations()->accessible($method, $type->key, $this->caller)) {
+        $method = $this->scope->classes()->instanceMethod($receiver->sort, $name);
+        $class = $method === null ? null : $this->scope->declarations()->classOf($method);
+        if ($method === null || $class === null || !$this->scope->declarations()->accessible($method, $class, $this->caller)) {
             throw new UnsupportedException("Unsupported call to ->{$name}(): the receiver's class must declare an accessible instance method of that name.");
         }
 
-        return [$this->verified($method, $type->name() . '::' . $name), $receiver, array_slice($operands, 1)];
+        return [$this->verified($method, PropertyFetchRule::reference($receiver)->sort->name() . '::' . $name), $receiver, array_slice($operands, 1)];
     }
 
     /**
@@ -258,9 +264,9 @@ final class ContractCallResolver implements ObjectCallResolverInterface
     /** @inheritDoc */
     public function instantiate(Expr $call, array $arguments): CallInstanceData
     {
-        $exception = $this->exception($call, $arguments);
-        if ($exception !== null) {
-            return $exception;
+        $builtin = $this->builtin($call, $arguments);
+        if ($builtin !== null) {
+            return $builtin;
         }
         if ($call instanceof Expr\New_) {
             throw new UnsupportedException('Unsupported object creation: object state is not available.');
@@ -311,6 +317,51 @@ final class ContractCallResolver implements ObjectCallResolverInterface
         return $constructor === null
             ? $this->defaultConstruct($type, $arguments, $heap)
             : $this->contractConstruct($type, $this->verified($constructor, $class->name . '::__construct'), $arguments, $state, $heap);
+    }
+
+    /**
+     * Applies a call whose behaviour PHP defines exactly, without a contract.
+     *
+     * @param Expr $call Call node.
+     * @param list<ExpressionData> $arguments Evaluated arguments.
+     * @return CallInstanceData|null Exact call without effects on object state; null for calls of declared code.
+     * @throws UnsupportedException For arguments PHP rejects or converts.
+     */
+    private function builtin(Expr $call, array $arguments): ?CallInstanceData
+    {
+        return $this->exception($call, $arguments) ?? $this->enumFrom($call, $arguments);
+    }
+
+    /**
+     * Converts a backing value to its case, as `from()` of a backed enum does, throwing ValueError when there is none.
+     *
+     * @param Expr $call Call node.
+     * @param list<ExpressionData> $arguments Evaluated arguments.
+     * @return CallInstanceData|null Exact conversion; null for other calls.
+     * @throws UnsupportedException For a value of another type or arguments that do not bind to the parameter.
+     */
+    private function enumFrom(Expr $call, array $arguments): ?CallInstanceData
+    {
+        $enum = $call instanceof Expr\StaticCall && $call->class instanceof Node\Name && $call->name instanceof Node\Identifier && $call->name->toLowerString() === 'from'
+            ? $this->enums->named($call->class)
+            : null;
+        if (!$call instanceof Expr\StaticCall || $enum === null || $enum->model->backing === null) {
+            return null;
+        }
+        if (count($arguments) !== 1 || !$this->positional->bindsByPosition($call)) {
+            throw new UnsupportedException("Unsupported arguments of {$enum->name()}::from(): exactly one plain argument is supported.");
+        }
+
+        $throwables = $this->scope->classes()->throwables();
+        $case = $enum->caseOf($arguments[0]);
+        $missing = $case->sort->nullness($case->term);
+
+        return new CallInstanceData(
+            SmtBuilder::true(),
+            new ExpressionData($enum, SmtBuilder::nonNull($case->term)),
+            SmtBuilder::not($missing),
+            [new CallExceptionData(ThrowableType::exactly(strtolower(\ValueError::class), $throwables), $missing)],
+        );
     }
 
     /**

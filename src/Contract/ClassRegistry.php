@@ -13,7 +13,9 @@ use PHPVerify\Analysis\Data\PropertyModelData;
 use PHPVerify\Analysis\Enum\VisibilityEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Type\ClassModelsInterface;
+use PHPVerify\Analysis\Type\EnumType;
 use PHPVerify\Analysis\Type\ObjectType;
+use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Contract\PhpDoc\PhpDocReader;
 
 /**
@@ -63,13 +65,13 @@ class ClassRegistry implements ClassModelsInterface
     }
 
     /**
-     * Tells whether the source declares any class, so that analyses need a heap.
+     * Tells whether the source declares any class or enum, so that analyses need a heap to call their methods.
      *
-     * @return bool True when some class is declared.
+     * @return bool True when some class or enum is declared.
      */
     public function hasClasses(): bool
     {
-        return $this->declarations !== [];
+        return $this->declarations !== [] || !$this->enums->isEmpty();
     }
 
     /**
@@ -199,7 +201,7 @@ class ClassRegistry implements ClassModelsInterface
 
     /**
      * Lists the instance methods a function's calls may invoke: every method of a supported class with the name of
-     * a method call in its body, so that callers can verify them first.
+     * a method call in its body, and of enums, so that callers can verify them first.
      *
      * @param Stmt\Function_|Stmt\ClassMethod $function Function declaration.
      * @return list<Stmt\ClassMethod> Instance methods other than the function itself.
@@ -216,9 +218,26 @@ class ClassRegistry implements ClassModelsInterface
                     $methods[] = $method;
                 }
             }
+            $methods = [...$methods, ...array_filter($this->enums->methodsNamed($name), static fn (Stmt\ClassMethod $method): bool => $method !== $function && !$method->isStatic())];
         }
 
-        return $methods;
+        return array_values($methods);
+    }
+
+    /**
+     * Returns the instance method a call on a value of a type invokes; supported classes and enums are final.
+     *
+     * @param TypeInterface $receiver Type of the receiver, looking through a nullable type.
+     * @param string $name Method name in any case.
+     * @return Stmt\ClassMethod|null Method, or null when the type has no such method that is not static or a constructor.
+     * @throws UnsupportedException When objects of the receiver's class cannot be modelled.
+     */
+    public function instanceMethod(TypeInterface $receiver, string $name): ?Stmt\ClassMethod
+    {
+        $enum = EnumType::of($receiver);
+        $method = $enum === null ? ObjectType::of($receiver)?->model()->method($name) : $this->enums->declaration($enum->model->key)?->getMethod($name);
+
+        return $method === null || $method->isStatic() || SignatureReader::isConstructor($method) ? null : $method;
     }
 
     /**
@@ -336,7 +355,7 @@ class ClassRegistry implements ClassModelsInterface
 
     /**
      * Requires an invariant to read only `$this` and only properties no outside code changes and that hold no
-     * objects, so that only the object's own methods can break it.
+     * objects, so that only the object's own methods can break it. Constants of an enum case it holds may be read.
      *
      * @param Node\Expr $invariant Invariant expression.
      * @param array<string, PropertyModelData> $properties Properties of the class.
@@ -349,10 +368,15 @@ class ClassRegistry implements ClassModelsInterface
         $calls = $finder->find([$invariant], static fn (Node $node): bool => $node instanceof Node\Expr\CallLike && !$node instanceof Node\Expr\FuncCall);
         $old = $finder->find([$invariant], static fn (Node $node): bool => $node instanceof Node\Expr\FuncCall && $node->name instanceof Name && $node->name->toLowerString() === 'phpverify\\old');
         $fetches = $finder->find([$invariant], static fn (Node $node): bool => $node instanceof Node\Expr\PropertyFetch || $node instanceof Node\Expr\NullsafePropertyFetch);
-        $unsupported = array_filter($fetches, static function (Node $fetch) use ($properties): bool {
-            $property = $fetch instanceof Node\Expr\PropertyFetch && $fetch->var instanceof Node\Expr\Variable && $fetch->var->name === 'this' && $fetch->name instanceof Node\Identifier
-                ? $properties[$fetch->name->toString()] ?? null
-                : null;
+        $own = static fn (Node $fetch): ?PropertyModelData => $fetch instanceof Node\Expr\PropertyFetch && $fetch->var instanceof Node\Expr\Variable && $fetch->var->name === 'this' && $fetch->name instanceof Node\Identifier
+            ? $properties[$fetch->name->toString()] ?? null
+            : null;
+        $unsupported = array_filter($fetches, static function (Node $fetch) use ($own): bool {
+            $holder = $fetch instanceof Node\Expr\PropertyFetch ? $own($fetch->var) : null;
+            if ($holder !== null && EnumType::of($holder->type) !== null) {
+                return false;
+            }
+            $property = $own($fetch);
 
             return $property === null || $property->externallyMutable || ObjectType::of($property->type) !== null;
         });
@@ -467,17 +491,18 @@ class ClassRegistry implements ClassModelsInterface
     }
 
     /**
-     * Lists the interface methods declared in the source that a method implements, through the interfaces its class
-     * implements and the interfaces they extend.
+     * Lists the interface methods declared in the source that a method implements, through the interfaces its class or
+     * enum implements and the interfaces they extend.
      *
-     * @param Stmt\ClassMethod $method Method of a class.
+     * @param Stmt\ClassMethod $method Method of a class or enum.
      * @return list<Stmt\ClassMethod> Interface methods of the same name.
      * @throws UnsupportedException When an interface is declared more than once, so that its contracts are not certain.
      */
     public function implemented(Stmt\ClassMethod $method): array
     {
         $class = $this->classDeclaring($method);
-        $pending = array_map(static fn (Name $name): string => $name->toLowerString(), $class === null ? [] : ($this->declarations[$class]?->implements ?? []));
+        $declaration = $class === null ? $this->enums->declarationOf($method) : $this->declarations[$class];
+        $pending = array_map(static fn (Name $name): string => $name->toLowerString(), $declaration->implements ?? []);
         $seen = [];
         $methods = [];
         while ($pending !== []) {

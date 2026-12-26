@@ -36,6 +36,28 @@ final class PhpArraySmt
     }
 
     /**
+     * Builds the list of the given values, as an array literal without keys creates it.
+     *
+     * @param list<string> $values SMT terms of the values in order.
+     * @param string $valueSort SMT sort of the values.
+     * @return string SMT term.
+     */
+    public static function listOf(array $values, string $valueSort): string
+    {
+        $keys = '((as const (Array Int Key)) (ikey 0))';
+        $stored = self::noValues($valueSort);
+        $positions = '((as const (Array Key Int)) (- 1))';
+        foreach ($values as $index => $value) {
+            $key = self::intKey((string) $index);
+            $keys = SmtBuilder::apply('store', $keys, (string) $index, $key);
+            $stored = SmtBuilder::apply('store', $stored, (string) $index, $value);
+            $positions = SmtBuilder::apply('store', $positions, $key, (string) $index);
+        }
+
+        return self::make($valueSort, $keys, $stored, $positions, (string) count($values), SmtBuilder::integer($values === [] ? self::MIN : count($values)));
+    }
+
+    /**
      * Returns the sort of arrays whose values have a sort.
      *
      * @param string $valueSort SMT sort of the values.

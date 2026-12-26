@@ -6,20 +6,20 @@ namespace PHPVerify\Tests;
 
 use PhpParser\ParserFactory;
 use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\TestCase;
 use PHPVerify\Analysis\Compiler\ContractExpressionCompiler;
 use PHPVerify\Analysis\Semantics\MathematicalIntegerSemantics;
 use PHPVerify\FunctionVerifier;
-use PHPVerify\Project\Data\SourceFileData;
 use PHPVerify\Solver\Z3Solver;
 use PHPVerify\SourceVerifier;
 use PHPVerify\VerificationResult;
 use PHPVerify\VerificationStatus;
 
+require_once __DIR__ . '/ProjectTestCase.php';
+
 /**
  * Enum cases as finite, distinct types: identity, nullability, exhaustive matches and declarations across files.
  */
-final class EnumTest extends TestCase
+final class EnumTest extends ProjectTestCase
 {
     private const string ENUMS = <<<'PHP'
         enum Suit { case Hearts; case Spades; case Clubs; }
@@ -172,24 +172,8 @@ final class EnumTest extends TestCase
         if (!enum_exists("{$namespace}\\Status")) {
             eval("namespace {$namespace}; " . self::ENUMS);
         }
-        $function = eval("namespace {$namespace}; return static function ({$type} \$x): {$returns} { {$body} };");
         $inputs = [...("{$namespace}\\" . ltrim($type, '?'))::cases(), ...(str_starts_with($type, '?') ? [null] : [])];
-        $observed = array_map($function, $inputs);
-        $contract = static fn (array $results): string => implode(' && ', array_map(
-            static fn (mixed $input, mixed $result): string => '($x !== ' . var_export($input, true) . ' || $result === ' . var_export($result, true) . ')',
-            $inputs,
-            $results,
-        ));
-        $source = "<?php namespace {$namespace}; " . self::ENUMS;
-        foreach ([$observed, ...array_map(static fn (int $index): array => array_replace($observed, [$index => $observed[$index] + 1]), array_keys($inputs))] as $index => $results) {
-            $source .= " #[\\PHPVerify\\Ensures('{$contract($results)}')] function f{$index}({$type} \$x): {$returns} { {$body} }";
-        }
-
-        $results = array_values($this->resultsOf(['a' => $source]));
-        self::assertSame(VerificationStatus::Verified, $results[0]->status, $results[0]->message . json_encode($observed));
-        foreach (array_slice($results, 1) as $wrong) {
-            self::assertSame(VerificationStatus::Disproved, $wrong->status, $wrong->message);
-        }
+        $this->assertBehavesLikePhp($namespace, self::ENUMS, $type, $returns, $body, $inputs);
     }
 
     /**
@@ -285,25 +269,5 @@ final class EnumTest extends TestCase
             ],
             VerificationStatus::Verified,
         ];
-    }
-
-    /**
-     * Verifies files together.
-     *
-     * @param array<string, string> $files Source by path.
-     * @return array<string, VerificationResult> Results by qualified name.
-     */
-    private function resultsOf(array $files): array
-    {
-        $verifier = new SourceVerifier(new Z3Solver(getenv('PHPVERIFY_Z3') ?: 'z3'));
-        $results = [];
-        foreach ($verifier->verifyProject(array_map(static fn (string $path, string $source): SourceFileData => new SourceFileData($path, $source), array_keys($files), $files)) as $file) {
-            self::assertNull($file->error);
-            foreach ($file->results as $result) {
-                $results[($result->class === null ? '' : $result->class . '::') . $result->name] = $result;
-            }
-        }
-
-        return $results;
     }
 }

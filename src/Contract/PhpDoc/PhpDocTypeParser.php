@@ -10,6 +10,7 @@ use PHPVerify\Analysis\Smt\PhpArraySmt;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\ArrayType;
 use PHPVerify\Analysis\Type\ByteStringType;
+use PHPVerify\Analysis\Type\EnumModelsInterface;
 use PHPVerify\Analysis\Type\IntStringType;
 use PHPVerify\Analysis\Type\NullableType;
 use PHPVerify\Analysis\Type\TypeInterface;
@@ -20,11 +21,27 @@ use PHPVerify\Contract\Data\DeclaredTypeData;
  *
  * Supported are int, bool, string, `int|string` and its synonym array-key, `?T`, `T|null`, `list<T>`,
  * `non-empty-list<T>`, `array<T>`, `array<K, T>` and `non-empty-array<K, T>` with K one of int, string, array-key or
- * int|string. `int|string` declares any int or string, "5" included, not a stored key. Refinements of element types,
+ * int|string, and enums of the source written with their fully qualified name, as in `list<\App\Suit>`. `int|string` declares any int or string, "5" included, not a stored key. Refinements of element types,
  * as in `list<list<int>>`, are not assumed; refinements of the outer type are.
  */
 class PhpDocTypeParser
 {
+    private ?EnumModelsInterface $enums = null;
+
+    /**
+     * Returns a copy that supports fully qualified names of the given enums.
+     *
+     * @param EnumModelsInterface $enums Enums of the analysed source.
+     * @return static Parser resolving enum names.
+     */
+    public function withEnums(EnumModelsInterface $enums): static
+    {
+        $copy = clone $this;
+        $copy->enums = $enums;
+
+        return $copy;
+    }
+
     /**
      * Parses a type.
      *
@@ -148,7 +165,10 @@ class PhpDocTypeParser
             return $this->generic($token, $this->arguments($tokens, $position, $source), $source);
         }
 
+        $enum = str_starts_with($token, '\\') ? $this->enums?->find(substr($token, 1)) : null;
+
         return match (true) {
+            $enum !== null => new DeclaredTypeData($enum),
             $token === 'null' => $token,
             $token === 'array-key' => new DeclaredTypeData(new IntStringType()),
             isset($this->scalars()[$token]) => new DeclaredTypeData($this->scalars()[$token]),
@@ -229,7 +249,7 @@ class PhpDocTypeParser
      */
     private static function tokens(string $type): array
     {
-        preg_match_all('/[A-Za-z_][A-Za-z0-9_\-]*|[<>,|?]|\S/', $type, $matches);
+        preg_match_all('/\\\\?[A-Za-z_][A-Za-z0-9_\-]*(?:\\\\[A-Za-z_][A-Za-z0-9_]*)*|[<>,|?]|\S/', $type, $matches);
 
         return $matches[0];
     }

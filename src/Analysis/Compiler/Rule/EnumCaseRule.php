@@ -40,7 +40,7 @@ class EnumCaseRule implements ExpressionRuleInterface
     public function compile(Expr $node, array $variables, ExpressionCompiler $compiler): ExpressionData
     {
         assert($node instanceof Expr\ClassConstFetch && $node->class instanceof Name && $node->name instanceof Identifier);
-        $case = $compiler->enums()->named($node->class, $compiler->heaps()->scopeClass())?->case($node->name->toString());
+        $case = $compiler->enums()->named($node->class)?->case($node->name->toString());
 
         return $case ?? throw new UnsupportedException(
             "Unsupported expression: Expr_ClassConstFetch. {$node->class->toString()}::{$node->name->toString()} is not a case of an enum declared in the analysed source"

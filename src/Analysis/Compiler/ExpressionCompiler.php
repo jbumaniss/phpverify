@@ -18,6 +18,7 @@ use PHPVerify\Analysis\Compiler\Rule\ComparisonRule;
 use PHPVerify\Analysis\Compiler\Rule\ConcatRule;
 use PHPVerify\Analysis\Compiler\Rule\EmptyRule;
 use PHPVerify\Analysis\Compiler\Rule\EnumCaseRule;
+use PHPVerify\Analysis\Compiler\Rule\EnumStaticCallRule;
 use PHPVerify\Analysis\Compiler\Rule\IntegerDivisionRule;
 use PHPVerify\Analysis\Compiler\Rule\IntegerLiteralRule;
 use PHPVerify\Analysis\Compiler\Rule\IssetRule;
@@ -404,6 +405,7 @@ class ExpressionCompiler
             new ConcatRule(),
             new IntegerDivisionRule(),
             new BuiltinFunctionRule($this->functions, $this->builtins),
+            new EnumStaticCallRule($this->enums, $this->functions),
             new OffsetReadRule(),
             new PropertyFetchRule(),
             new ComparisonRule(),

@@ -160,8 +160,9 @@ readonly class FunctionVerifier
     {
         $this->engine->size()->begin();
         $signatures = $scope === null ? $this->signatures : $this->signatures->withEnums($scope->classes()->enums())->withClasses($scope->classes());
-        $this->engine->enums()->begin($scope?->classes()->enums());
-        $this->contractCompiler->enums()->begin($scope?->classes()->enums());
+        $self = $function instanceof Stmt\ClassMethod ? $scope?->declarations()->classOf($function) : null;
+        $this->engine->enums()->begin($scope?->classes()->enums(), $self);
+        $this->contractCompiler->enums()->begin($scope?->classes()->enums(), $self);
         $entry = $this->beginHeap($function, $scope);
         $signature = $this->withReceiver($signatures->read($function, $this->engine->integers()), $function, $scope);
         foreach ($signature->defaults as $name => $default) {
@@ -213,7 +214,8 @@ readonly class FunctionVerifier
     }
 
     /**
-     * Adds the receiver of an instance method as the variable `this`: an existing object of the method's class.
+     * Adds the receiver of an instance method as the variable `this`: an existing object of the method's class, or a
+     * case of its enum.
      *
      * @param SignatureData $signature Signature of the declared parameters.
      * @param Stmt\Function_|Stmt\ClassMethod $function Function declaration.
@@ -228,7 +230,7 @@ readonly class FunctionVerifier
         }
 
         $key = $scope?->declarations()->classOf($function) ?? throw new UnsupportedException('Unsupported instance method: its class is not part of a verified source.');
-        $type = $scope->classes()->objectType(new Node\Name\FullyQualified($scope->classes()->model($key)->name));
+        $type = $scope->classes()->enums()->find($key) ?? $scope->classes()->objectType(new Node\Name\FullyQualified($scope->classes()->model($key)->name));
         $symbol = $this->signatures->naming()->receiverSymbol();
 
         return new SignatureData(
@@ -275,7 +277,7 @@ readonly class FunctionVerifier
      */
     protected function callResolver(VerificationScope $scope, Stmt\Function_|Stmt\ClassMethod $function, SignatureReader $signatures): ContractCallResolver
     {
-        return new ContractCallResolver($scope, $function, $signatures, $this->contracts, $this->engine->integers(), $this->clauses(...), $this->contractCompiler->heaps(), $this->constant(...), $this->frameResolver(), $this->invariants(), $this->engine->size());
+        return new ContractCallResolver($scope, $function, $signatures, $this->contracts, $this->engine->integers(), $this->clauses(...), $this->contractCompiler->heaps(), $this->constant(...), $this->frameResolver(), $this->invariants(), $this->engine->size(), $this->engine->enums(), $this->engine->functions());
     }
 
     /**

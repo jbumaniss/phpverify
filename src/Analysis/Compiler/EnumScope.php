@@ -15,28 +15,31 @@ final class EnumScope
 {
     private ?EnumModelsInterface $enums = null;
 
+    private ?string $self = null;
+
     /**
      * Starts a new analysis.
      *
      * @param EnumModelsInterface|null $enums Enums of the analysed source; null when it is not known.
+     * @param string|null $self Lower-case fully qualified name of the class or enum whose code is analysed, which `self` denotes.
      */
-    public function begin(?EnumModelsInterface $enums): void
+    public function begin(?EnumModelsInterface $enums, ?string $self = null): void
     {
         $this->enums = $enums;
+        $this->self = $self;
     }
 
     /**
-     * Returns the enum a name certainly denotes.
+     * Returns the enum a name certainly denotes. Enums are final, so `static` is `self` in their code.
      *
      * @param Name $name Class name in an expression.
-     * @param string|null $self Lower-case name of the class whose code is analysed, which `self` denotes.
-     * @return EnumType|null Enum type, or null when the name is relative, not fully qualified or not an enum of the source.
+     * @return EnumType|null Enum type, or null when the name is not fully qualified or relative, or not an enum of the source.
      */
-    public function named(Name $name, ?string $self): ?EnumType
+    public function named(Name $name): ?EnumType
     {
         $key = match (true) {
             $name instanceof Name\FullyQualified => $name->toLowerString(),
-            $name->toLowerString() === 'self' => $self,
+            in_array($name->toLowerString(), ['self', 'static'], true) => $this->self,
             default => null,
         };
 
