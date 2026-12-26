@@ -23,9 +23,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `SideEffectEvaluator`'s constructor takes the `CompletionStack` before the call resolver, and `LoopContext`'s an optional one last. Migration: direct construction passes the stack of the analysed body.
 - A handler's `VariableEffectsInterface::modifiedVariables()` must include changes on paths ending in a completion, since an enclosing `try` may resume them. Migration: a custom handler that returns or throws lists the variables its expressions change; an omission inside a loop gives unknown.
 
+## [0.6.1] - 2026-12-26
+
+Soundness fix for 0.6.0. Upgrading is recommended for all users of 0.6.0; results that rely on named arguments of constructors or instance methods should be verified again.
+
 ### Fixed
 
-- Named and unpacked arguments of object creations and method calls give unknown. Version 0.6.0 bound named arguments by position, so it could verify a contract PHP breaks when the names reorder them. Function and static method calls were not affected.
+- Named and unpacked arguments of object creations and instance method calls give unknown. Version 0.6.0 bound named arguments by position, so it could verify a contract PHP breaks when the names reorder them, as in `new Range(max: 1, min: 2)`. Function and static method calls were not affected. Compatibility: calls with named arguments that 0.6.0 verified are now unknown; pass the arguments by position. `FunctionCallPolicy` gained `bindsByPosition()`; no existing signature changed.
 
 ## [0.6.0] - 2026-12-26
 
@@ -237,7 +241,8 @@ First experimental release. The verification engine is not yet independently val
 - A verified result covers only the specified contracts, typed inputs and supported model.
 - Public API and extension contracts may still change in 0.x minor releases; changes are documented here with migration notes.
 
-[Unreleased]: https://github.com/jbumaniss/phpverify/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/jbumaniss/phpverify/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/jbumaniss/phpverify/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/jbumaniss/phpverify/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/jbumaniss/phpverify/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/jbumaniss/phpverify/compare/v0.3.0...v0.4.0

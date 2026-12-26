@@ -346,6 +346,55 @@ final class MethodTest extends TestCase
             PHP, 'missing', $unknown, 'must declare an accessible instance method'];
     }
 
+    #[DataProvider('argumentForms')]
+    public function testArgumentsAreNeverBoundToOtherParametersThanInPhp(string $call, int $returned, int $byPosition, VerificationStatus $expected): void
+    {
+        $classes = <<<'PHP'
+            final class Form
+            {
+                #[\PHPVerify\Ensures('$this->x === $x')]
+                public function __construct(public readonly int $x, int $y) {}
+
+                #[\PHPVerify\Ensures('$result === $x')]
+                public function method(int $x, int $y): int { return $x; }
+
+                #[\PHPVerify\Ensures('$result === $x')]
+                public static function utility(int $x, int $y): int { return $x; }
+            }
+            PHP;
+        $client = "function client(): int { \$form = new Form(1, 2); return {$call}; }";
+        $namespace = 'ArgumentForms' . md5($call);
+        eval("namespace {$namespace}; {$classes} {$client}");
+
+        self::assertSame($returned, ("{$namespace}\\client")());
+        foreach (array_unique([$returned, $byPosition]) as $value) {
+            $status = $this->resultOf("{$classes}\n#[\\PHPVerify\\Ensures('\$result === {$value}')]\n{$client}", 'client')->status;
+
+            self::assertSame($expected, $status, "Result {$value}.");
+        }
+    }
+
+    /** @return iterable<string, array{string, int, int, VerificationStatus}> Call, PHP's result, the result of binding by position and the expected status. */
+    public static function argumentForms(): iterable
+    {
+        $forms = [
+            'positional' => ['1, 2', 1, 1, VerificationStatus::Verified],
+            'named in order' => ['x: 1, y: 2', 1, 1, VerificationStatus::Unknown],
+            'named and reordered' => ['y: 2, x: 1', 1, 2, VerificationStatus::Unknown],
+            'positional and named' => ['1, y: 2', 1, 1, VerificationStatus::Unknown],
+            'unpacked list' => ['...[1, 2]', 1, 1, VerificationStatus::Unknown],
+            'unpacked names' => ["...['y' => 2, 'x' => 1]", 1, 2, VerificationStatus::Unknown],
+            'positional and unpacked' => ['1, ...[2]', 1, 1, VerificationStatus::Unknown],
+            'unpacked and named' => ['...[1], y: 2', 1, 1, VerificationStatus::Unknown],
+        ];
+        $calls = ['constructor' => '(new Form(%s))->x', 'instance method' => '$form->method(%s)', 'static method' => 'Form::utility(%s)'];
+        foreach ($calls as $kind => $call) {
+            foreach ($forms as $form => [$arguments, $returned, $byPosition, $expected]) {
+                yield "{$kind}: {$form}" => [sprintf($call, $arguments), $returned, $byPosition, $expected];
+            }
+        }
+    }
+
     public function testCallsKeepReadonlyPropertiesAndWellFormedness(): void
     {
         $source = <<<'PHP'
