@@ -33,7 +33,8 @@ final class OperandOrder
     public static function assertIndependent(Expr $expression, UpdateScanData $scan): void
     {
         foreach ($scan->updates as [$update, $target, $own]) {
-            if ($target !== null && $scan->occurrences[$target] !== 1 + $own && self::conflicts($expression, $update, $target, $scan)) {
+            $containing = [];
+            if ($target !== null && $scan->occurrences[$target] !== 1 + $own && self::conflicts($expression, $update, $target, $scan, $containing)) {
                 throw new UnsupportedException("Unsupported evaluation order: \${$target} is updated and used elsewhere in the same expression.");
             }
         }
@@ -59,18 +60,21 @@ final class OperandOrder
      * @param Node $update Update expression.
      * @param string $target Variable it updates.
      * @param UpdateScanData $scan Scan of the whole expression.
+     * @param array<int, bool> $containing Whether each node inspected so far contains the update, by object id.
      * @return bool True when an occurrence outside the update is not separated from it.
      */
-    private static function conflicts(Node $node, Node $update, string $target, UpdateScanData $scan): bool
+    private static function conflicts(Node $node, Node $update, string $target, UpdateScanData $scan, array &$containing): bool
     {
         $decision = $scan->decision($node);
 
         return match (true) {
             $node === $update => false,
-            !self::contains($node, $update) => self::mentions($node, [$target]),
+            !self::contains($node, $update, $containing) => self::mentions($node, [$target]),
             default => self::any(
-                $decision === null ? ExpressionCompiler::children($node) : self::unsequenced($decision, $update),
-                static fn (Node $child): bool => self::conflicts($child, $update, $target, $scan),
+                $decision === null ? ExpressionCompiler::children($node) : self::unsequenced($decision, $update, $containing),
+                static function (Node $child) use ($update, $target, $scan, &$containing): bool {
+                    return self::conflicts($child, $update, $target, $scan, $containing);
+                },
             ),
         };
     }
@@ -80,11 +84,14 @@ final class OperandOrder
      *
      * @param DecisionData $decision Decision of the expression.
      * @param Node $update Update it contains.
+     * @param array<int, bool> $containing Whether each node inspected so far contains the update, by object id.
      * @return list<Expr> All operands and what the decision tests when an operand contains the update, otherwise the outcome containing it.
      */
-    private static function unsequenced(DecisionData $decision, Node $update): array
+    private static function unsequenced(DecisionData $decision, Node $update, array &$containing): array
     {
-        $contains = static fn (Expr $part): bool => self::contains($part, $update);
+        $contains = static function (Expr $part) use ($update, &$containing): bool {
+            return self::contains($part, $update, $containing);
+        };
         $operands = $decision->operands();
 
         return self::any($operands, $contains)
@@ -93,15 +100,19 @@ final class OperandOrder
     }
 
     /**
-     * Tells whether a node is another node or one of its descendants.
+     * Tells whether a node is another node or one of its descendants, searching each subtree once.
      *
      * @param Node $node Node to search.
      * @param Node $searched Node to find by identity.
+     * @param array<int, bool> $containing Answers found so far, by object id.
      * @return bool True when found.
      */
-    private static function contains(Node $node, Node $searched): bool
+    private static function contains(Node $node, Node $searched, array &$containing): bool
     {
-        return $node === $searched || self::any(ExpressionCompiler::children($node), static fn (Node $child): bool => self::contains($child, $searched));
+        return $containing[spl_object_id($node)] ??= $node === $searched
+            || self::any(ExpressionCompiler::children($node), static function (Node $child) use ($searched, &$containing): bool {
+                return self::contains($child, $searched, $containing);
+            });
     }
 
     /**

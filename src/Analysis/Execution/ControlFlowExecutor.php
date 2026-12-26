@@ -189,6 +189,12 @@ final class ControlFlowExecutor implements ExecutionContextInterface
     }
 
     /** @inheritDoc */
+    public function size(): SymbolicSizeBudget
+    {
+        return $this->size;
+    }
+
+    /** @inheritDoc */
     public function heaps(): HeapScope
     {
         return $this->compiler->heaps();

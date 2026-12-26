@@ -29,6 +29,20 @@ final class ConditionalFolder
      */
     public static function fold(DecisionData|OutcomeData $branch, array $variables, ExpressionCompiler $compiler): ?ExpressionData
     {
+        return self::branch($branch, $variables, $compiler);
+    }
+
+    /**
+     * Compiles one step or outcome, sharing one scope among all steps, since a copy for each would grow quadratically.
+     *
+     * @param DecisionData|OutcomeData $branch Step or outcome.
+     * @param array<string, ExpressionData> $variables Variable scope, unchanged on return.
+     * @param ExpressionCompiler $compiler Compiler for the operands.
+     * @return ExpressionData|null Value, or null when a type shows that the branch is never taken.
+     * @throws UnsupportedException When an operand is unsupported or the outcomes have no common type.
+     */
+    private static function branch(DecisionData|OutcomeData $branch, array &$variables, ExpressionCompiler $compiler): ?ExpressionData
+    {
         return $branch instanceof OutcomeData
             ? $branch->result($compiler->compile($branch->expression, $variables))
             : self::decide($branch, $variables, $compiler);
@@ -38,25 +52,34 @@ final class ConditionalFolder
      * Compiles a step: its operands once, then the branches its test may choose.
      *
      * @param DecisionData $decision Step.
-     * @param array<string, ExpressionData> $variables Variable scope.
+     * @param array<string, ExpressionData> $variables Variable scope, holding the operands only while the step is compiled.
      * @param ExpressionCompiler $compiler Compiler for the operands.
      * @return ExpressionData|null Value, or null when no branch is ever taken.
      * @throws UnsupportedException When an operand is unsupported or the branches have no common type.
      */
-    private static function decide(DecisionData $decision, array $variables, ExpressionCompiler $compiler): ?ExpressionData
+    private static function decide(DecisionData $decision, array &$variables, ExpressionCompiler $compiler): ?ExpressionData
     {
         $safe = SmtBuilder::true();
+        $held = [];
         foreach ($decision->evaluated as $operand) {
             $value = $compiler->compile($operand, $variables);
             $safe = SmtBuilder::and($safe, $value->safe);
-            $variables[ExpressionCompiler::evaluatedName($operand)] = $value->withoutSafety();
+            $name = ExpressionCompiler::evaluatedName($operand);
+            if (!isset($variables[$name])) {
+                $variables[$name] = $value->withoutSafety();
+                $held[] = $name;
+            }
         }
 
         $test = $compiler->compile($decision->test, $variables);
         $safe = SmtBuilder::and($safe, $test->safe);
         $truth = $test->truth();
-        $whenTrue = $truth === SmtBuilder::false() ? null : self::fold($decision->whenTrue, $variables, $compiler);
-        $whenFalse = $truth === SmtBuilder::true() ? null : self::fold($decision->whenFalse, $variables, $compiler);
+        $whenTrue = $truth === SmtBuilder::false() ? null : self::branch($decision->whenTrue, $variables, $compiler);
+        $whenFalse = $truth === SmtBuilder::true() ? null : self::branch($decision->whenFalse, $variables, $compiler);
+        foreach ($held as $name) {
+            unset($variables[$name]);
+        }
+
         $value = $whenTrue === null || $whenFalse === null
             ? $whenTrue ?? $whenFalse
             : self::select($truth, $whenTrue, $whenFalse, $compiler);

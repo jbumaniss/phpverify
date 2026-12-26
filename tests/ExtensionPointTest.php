@@ -711,6 +711,32 @@ final class ExtensionPointTest extends TestCase
         yield 'divisor is not zero' => ['$x !== 0', $body, VerificationStatus::Verified];
     }
 
+    #[DataProvider('operandsOfBothBranches')]
+    public function testOperandEvaluatedInBothBranchesKeepsItsSafetyObligation(string $precondition, VerificationStatus $expected): void
+    {
+        $source = "<?php #[\\PHPVerify\\Requires('{$precondition}')] #[\\PHPVerify\\Ensures('true')] function subject(int \$x): bool { return \$x > 5 && intdiv(1, \$x) > 0; }";
+
+        self::assertSame($expected, $this->verifyWith($source, $this->engineWithRules(prepend: [new EagerAndRule()]))->status);
+    }
+
+    public static function operandsOfBothBranches(): iterable
+    {
+        yield 'divisor may be zero' => ['true', VerificationStatus::Unknown];
+        yield 'divisor is not zero' => ['$x !== 0', VerificationStatus::Verified];
+    }
+
+    public function testDecisionListsStepsSharedByBranchesOnce(): void
+    {
+        $operands = array_map(static fn (int $value): Expr => new Scalar\Int_($value), range(1, 200));
+        $outcome = new OutcomeData(new Scalar\Int_(0));
+        $decision = array_reduce(array_reverse($operands), static fn (DecisionData|OutcomeData $next, Expr $operand): DecisionData => new DecisionData([$operand], $operand, $next, $next), $outcome);
+
+        self::assertInstanceOf(DecisionData::class, $decision);
+        self::assertSame($operands, $decision->operands());
+        self::assertSame([$outcome->expression], $decision->outcomes());
+        self::assertSame([...array_slice($operands, 1), $outcome->expression], $decision->conditional());
+    }
+
     public function testSideEffectFreeEvaluationRejectsUpdates(): void
     {
         $source = <<<'PHP'
@@ -1621,6 +1647,29 @@ final class DirectAndRule extends AbstractConditionalRule
     public function decision(Expr $node): DecisionData
     {
         return new DecisionData([], $node->left, new OutcomeData($node->right), new OutcomeData(new Expr\ConstFetch(new Name('false'))));
+    }
+}
+
+/**
+ * Test rule for `&&` evaluating the right operand whichever way the left one decides.
+ */
+final class EagerAndRule extends AbstractConditionalRule
+{
+    public function supports(Expr $node): bool
+    {
+        return $node instanceof BinaryOp\BooleanAnd;
+    }
+
+    public function decision(Expr $node): DecisionData
+    {
+        $false = new OutcomeData(new Expr\ConstFetch(new Name('false')));
+
+        return new DecisionData(
+            [$node->left],
+            $node->left,
+            new DecisionData([$node->right], $node->right, new OutcomeData($node->right), $false),
+            new DecisionData([$node->right], $node->right, $false, $false),
+        );
     }
 }
 

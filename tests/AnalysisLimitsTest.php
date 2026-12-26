@@ -57,6 +57,15 @@ final class AnalysisLimitsTest extends TestCase
         yield 'object state doubling with every call' => ["final class Log { public int \$n = 0; } #[\\PHPVerify\\Modifies('\$log->n')] {$ensures} function write(Log \$log): void { \$log->n = 1; } "
             . "#[\\PHPVerify\\Modifies('\$log->n')] {$ensures} function subject(Log \$log): void { " . str_repeat('write($log); ', 40) . '}'];
         yield 'long exceptional postcondition of many exceptions' => [self::exceptions($long)];
+
+        $cases = implode(' ', array_map(static fn (int $value): string => "case {$value}:", range(1, 2600)));
+        $elseifs = implode(' ', array_map(static fn (int $value): string => "elseif (\$x === {$value}) {}", range(1, 1500)));
+        $path = str_repeat("if (!({$long})) { return; } ", 15);
+        yield 'many empty cases' => ["{$ensures} function subject(int \$x): void { switch (\$x) { {$cases} } }"];
+        yield 'many cases after a long path' => ["{$ensures} function subject(int \$x): void { {$path} switch (\$x) { " . substr($cases, 0, 14000) . ' 0: } }'];
+        yield 'many elseif branches after a long path' => ["{$ensures} function subject(int \$x): void { {$path} if (\$x === 0) {} {$elseifs} }"];
+        yield 'many conditional updates after a long path' => ["{$ensures} function subject(int \$x): void { {$path} \$z = match (\$x) { " . implode(' ', array_map(static fn (int $value): string => "{$value} => \$y = {$value},", range(1, 200))) . ' default => 0 }; }'];
+        yield 'many returns after a long path' => ["{$ensures} function subject(int \$x): void { {$path} " . implode(' ', array_map(static fn (int $value): string => "if (\$x === {$value}) { return; }", range(1, 200))) . '}'];
     }
 
     #[DataProvider('branchingSources')]
@@ -88,9 +97,21 @@ final class AnalysisLimitsTest extends TestCase
         yield 'operands doubling the paths of one expression' => ['return ' . $repeat('($x > # ? f(#) : f(0))', 40, ' + ') . ';', $unknown];
         yield 'value doubling with every ternary' => ['$y = 1; ' . $repeat('$y = $x > # ? $y : $y - $y; ', 60) . 'return 1;', $unknown];
         yield 'deeply nested ternaries' => ['return ' . str_repeat('$x > 1 ? f(1) : (', 200) . '0' . str_repeat(')', 200) . ';', $verified];
+        yield 'many conditions without effects' => ['return match ($x) { ' . $repeat('#', 2500, ', ') . ' => 1, default => 0 };', $verified];
         yield 'many cases' => ['switch ($x) { ' . $repeat('case #: return #; ', 200) . '} return 0;', $verified];
         yield 'many cases falling through' => ['$y = 0; switch ($x) { ' . $repeat('case #: $y = #; ', 200) . '} return $y;', $unknown];
         yield 'many conditions with calls' => ['return match ($x) { ' . $repeat('f(#) => #, ', 400) . 'default => 0 };', $unknown];
+    }
+
+    public function testEvaluationOrderOfNestedConditionalsIsCheckedInQuadraticTime(): void
+    {
+        $body = 'return ' . str_repeat('$x > 1 ? ($y = 1) : (', 300) . '0' . str_repeat(')', 300) . ';';
+        $started = hrtime(true);
+
+        $result = $this->verify("#[\\PHPVerify\\Ensures('\$result >= 0')] function subject(int \$x): int { {$body} }", new AnalysisLimitsPolicy(steps: 1))['subject'];
+
+        self::assertStringContainsString('Control-flow exploration limit exceeded.', $result->message);
+        self::assertLessThan(10.0, (hrtime(true) - $started) / 1e9);
     }
 
     public function testEveryBranchSpendsAStep(): void

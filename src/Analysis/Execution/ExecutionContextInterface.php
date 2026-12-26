@@ -122,6 +122,14 @@ interface ExecutionContextInterface
     public function limits(): AnalysisLimitsPolicy;
 
     /**
+     * Returns the size budget of this body. A handler continuing a state on several branches reserves the path and
+     * condition of each further branch before building it.
+     *
+     * @return SymbolicSizeBudget Budget shared by everything the function accumulates.
+     */
+    public function size(): SymbolicSizeBudget;
+
+    /**
      * Returns the heap services of this body, through which annotations compiled outside the program compiler read object state.
      *
      * @return HeapScope Shared heap services.

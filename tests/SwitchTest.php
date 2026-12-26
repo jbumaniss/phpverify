@@ -77,6 +77,7 @@ final class SwitchTest extends PhpComparisonTestCase
         yield 'nullable and boolean' => ['return $x == false ? 1 : 2;', '?int', [null, 0, 1]];
         yield 'nullable and nullable' => ['return $x == maybe($x ?? 1) ? 1 : 2;', '?int', [null, -1, 0, 1]];
         yield 'string and null' => ['return $x == null ? 1 : 2;', 'string', ['', '0', 'a']];
+        yield 'null and string' => ['return null == $x ? 1 : 2;', 'string', ['', '0', 'a']];
         yield 'nullable string and null' => ['return $x == null ? 1 : 2;', '?string', [null, '', '0', 'a']];
         yield 'nullable string and empty string' => ['return $x == "" ? 1 : 2;', '?string', [null, '', '0', 'a']];
         yield 'string and boolean' => ['return $x == true ? 1 : 2;', 'string', ['', '0', '00', 'a']];
@@ -113,6 +114,8 @@ final class SwitchTest extends PhpComparisonTestCase
         yield 'too many levels' => [$unknown, 'Unsupported break 2: only 1 enclosing loops or switches.', 'switch ($x) { case 1: break 2; } return 1;'];
         yield 'falling into a missing return' => [$unknown, 'return', 'switch ($x) { case 1: return 1; default: }'];
         yield 'exhaustive switch' => [$verified, '', 'switch (true) { case $x > 0: return 1; case $x <= 0: return 2; }', '$result === ($x > 0 ? 1 : 2)'];
+        yield 'safety of the subject' => [$unknown, 'Cannot establish operation safety.', 'switch (\intdiv(6, $x)) { default: return 1; }'];
+        yield 'safety of the subject where the switch is reached' => [$verified, '', 'if ($x === 0) { return 1; } switch (\intdiv(6, $x)) { default: return 1; }'];
         yield 'safety of a case not entered' => [$verified, '', 'switch ($x) { case 0: return 0; default: return \intdiv(1, $x); }'];
         yield 'safety of a case fallen into' => [$unknown, 'Cannot establish operation safety.', 'switch ($x) { case 0: default: return \intdiv(1, $x); }'];
         yield 'loose comparison in a contract' => [$verified, '', 'return $x === 0 ? 1 : 0;', '$result == ($x == false)'];

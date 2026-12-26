@@ -46,6 +46,7 @@ class IfHandler implements StatementHandlerInterface, VariableEffectsInterface
                 foreach ($context->evaluations($branch->cond, $before) as $evaluation) {
                     $condition = $evaluation->value->requireSort(SortEnum::Bool);
                     $evaluated = $evaluation->state->withPath($context->obligations()->assumeSafe($evaluation->state->path, $condition));
+                    $context->size()->reserve(...($states === [] ? [] : [$evaluated->path, $condition->term]));
                     $states = [...$states, ...$context->walk($branch->stmts, [$evaluated->assuming($condition->term)])];
                     $failed[] = $evaluated->assuming(SmtBuilder::not($condition->term));
                 }

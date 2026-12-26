@@ -70,9 +70,12 @@ class SwitchHandler implements StatementHandlerInterface, VariableEffectsInterfa
         $dispatch = new SwitchDispatchNode($switch->cond, array_map(static fn (Stmt\Case_ $case): ?Expr => $case->cond, $switch->cases));
         foreach ($context->evaluations($dispatch, $state) as $evaluation) {
             $dispatched = $evaluation->state->withPath($context->obligations()->assumeSafe($evaluation->state->path, $evaluation->value));
+            $entered = false;
             foreach (array_keys($entries) as $position) {
                 $enters = self::enters($evaluation->value->term, $position);
                 if ($enters !== SmtBuilder::false()) {
+                    $context->size()->reserve(...($entered ? [$dispatched->path, $enters] : []));
+                    $entered = true;
                     $entries[$position][] = $dispatched->assuming($enters);
                 }
             }

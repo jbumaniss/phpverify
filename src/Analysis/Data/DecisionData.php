@@ -47,10 +47,7 @@ final readonly class DecisionData
      */
     public function operands(): array
     {
-        return self::distinct([
-            ...$this->evaluated,
-            ...array_merge(...array_map(static fn (DecisionData $step): array => $step->operands(), $this->steps())),
-        ]);
+        return self::distinct(array_merge(...array_map(static fn (DecisionData $step): array => $step->evaluated, $this->steps())));
     }
 
     /**
@@ -61,14 +58,16 @@ final readonly class DecisionData
      */
     public function outcomes(OutcomeEnum ...$kinds): array
     {
-        $expressions = array_map(static fn (DecisionData $step): array => $step->outcomes(...$kinds), $this->steps());
-        foreach ([$this->whenTrue, $this->whenFalse] as $branch) {
-            if ($branch instanceof OutcomeData && ($kinds === [] || in_array($branch->kind, $kinds, true))) {
-                $expressions[] = [$branch->expression];
+        $expressions = [];
+        foreach ($this->steps() as $step) {
+            foreach ([$step->whenTrue, $step->whenFalse] as $branch) {
+                if ($branch instanceof OutcomeData && ($kinds === [] || in_array($branch->kind, $kinds, true))) {
+                    $expressions[] = $branch->expression;
+                }
             }
         }
 
-        return self::distinct(array_merge(...$expressions));
+        return self::distinct($expressions);
     }
 
     /**
@@ -92,13 +91,23 @@ final readonly class DecisionData
     }
 
     /**
-     * Lists the steps directly below this one.
+     * Lists this step and every step below it, each once although several branches may continue with it.
      *
-     * @return list<DecisionData> Branches that decide further.
+     * @return list<DecisionData> Steps, each before those below it.
      */
     private function steps(): array
     {
-        return array_values(array_filter([$this->whenTrue, $this->whenFalse], static fn (DecisionData|OutcomeData $branch): bool => $branch instanceof self));
+        $steps = [];
+        $pending = [$this];
+        while ($pending !== []) {
+            $step = array_pop($pending);
+            if ($step instanceof self && !isset($steps[spl_object_id($step)])) {
+                $steps[spl_object_id($step)] = $step;
+                array_push($pending, $step->whenFalse, $step->whenTrue);
+            }
+        }
+
+        return array_values($steps);
     }
 
     /**
