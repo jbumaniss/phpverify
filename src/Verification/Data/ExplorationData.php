@@ -28,6 +28,7 @@ final readonly class ExplorationData
      * @param HeapData|null $entry Object state at entry; null where none is modelled.
      * @param list<string> $abstractions Descriptions of what approximates the function's behaviour; empty when the paths are exact.
      * @param ExpressionData|null $result Free constant of the return type, which the admitted conditions constrain; null unless requested or when nothing is returned.
+     * @param ExpressionData|null $constructed Object a constructor initializes, whose state is that of each path; null for other functions.
      */
     public function __construct(
         public SignatureData $signature,
@@ -39,5 +40,6 @@ final readonly class ExplorationData
         public ?HeapData $entry,
         public array $abstractions,
         public ?ExpressionData $result = null,
+        public ?ExpressionData $constructed = null,
     ) {}
 }

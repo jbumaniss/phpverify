@@ -22,7 +22,7 @@ use PHPVerify\SourceVerifier;
  */
 abstract class GeneratedTestsTestCase extends TestCase
 {
-    private const string USES = 'use PHPVerify\{Requires, Ensures, Throws, Invariant};';
+    private const string USES = 'use PHPVerify\{Requires, Ensures, Throws, Modifies, Invariant};';
 
     /**
      * Plans the tests of all declarations.

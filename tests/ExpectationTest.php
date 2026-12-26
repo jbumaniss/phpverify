@@ -138,7 +138,7 @@ final class ExpectationTest extends GeneratedTestsTestCase
             {
                 $result = $this->solver->check($variables, $formula);
 
-                return $result->model === null ? $result : new SolverResult($result->status, '((g!value 41))');
+                return $result->model === null ? $result : new SolverResult($result->status, '((g!value0 41))');
             }
         };
         $plan = $this->plansOf('#[Ensures(\'$result === 42\')] function f(): int { return 42; }', solver: $lying)['f'];

@@ -10,11 +10,12 @@ use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\ByteStringType;
 use PHPVerify\Analysis\Type\NullType;
+use PHPVerify\Analysis\Type\TypeInterface;
 
 /**
  * An int, bool or byte string, or null.
  */
-final readonly class ScalarValue implements ValueInterface
+final readonly class ScalarValue implements TermValueInterface
 {
     /**
      * @param int|bool|string|null $value PHP value.
@@ -24,6 +25,12 @@ final readonly class ScalarValue implements ValueInterface
     /** @inheritDoc */
     public function equals(ExpressionData $symbol, ?HeapData $heap = null): string
     {
+        return $symbol->sort->identical($symbol->term, $this->term($symbol->sort));
+    }
+
+    /** @inheritDoc */
+    public function term(TypeInterface $type): string
+    {
         $value = match (true) {
             $this->value === null => NullType::value(),
             is_int($this->value) => new ExpressionData(SortEnum::Int, SmtBuilder::integer($this->value)),
@@ -31,7 +38,7 @@ final readonly class ScalarValue implements ValueInterface
             default => new ExpressionData(new ByteStringType(), SmtBuilder::string($this->value)),
         };
 
-        return $symbol->sort->identical($symbol->term, $value->convertTo($symbol->sort)->term);
+        return $value->convertTo($type)->term;
     }
 
     /** @inheritDoc */

@@ -8,7 +8,7 @@ use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Smt\SmtBuilder;
-use PHPVerify\Generation\Data\LiteralsData;
+use PHPVerify\Generation\Data\MaterialData;
 use PHPVerify\Generation\Exception\GenerationLimitException;
 use PHPVerify\Generation\Policy\CandidateValuePolicy;
 use PHPVerify\Generation\Value\ScalarValue;
@@ -34,16 +34,16 @@ class WitnessFinder
      *
      * @param ExplorationData $exploration Explored function.
      * @param string $goal Boolean SMT condition the arguments must allow.
-     * @param LiteralsData $literals Literals of the function.
+     * @param MaterialData $material Literals and objects to use.
      * @param array<string, ValueInterface> $fixed Arguments already chosen.
      * @return array<string, ValueInterface>|null Value of every parameter in declaration order; null when none was found.
      * @throws UnsupportedException When a parameter's type has no candidates.
      * @throws GenerationLimitException When a limit is exceeded.
      */
-    public function find(ExplorationData $exploration, string $goal, LiteralsData $literals, array $fixed = []): ?array
+    public function find(ExplorationData $exploration, string $goal, MaterialData $material, array $fixed = []): ?array
     {
         $parameters = $exploration->signature->parameters;
-        $candidates = $this->candidatesFor(array_diff_key($parameters, $fixed), $literals);
+        $candidates = $this->candidatesFor(array_diff_key($parameters, $fixed), $material);
         $formula = SmtBuilder::and($exploration->precondition, $goal, ...$this->conditions($exploration, $fixed));
         $chosen = $this->uniformChoice($exploration, $formula, $candidates);
         foreach ($chosen === null ? $candidates : [] as $name => $values) {
@@ -62,15 +62,15 @@ class WitnessFinder
      * Lists the candidates of parameters.
      *
      * @param array<string, ExpressionData> $parameters Symbolic parameters.
-     * @param LiteralsData $literals Literals of the function.
+     * @param MaterialData $material Literals and objects to use.
      * @return array<string, list<ValueInterface>> Candidates by parameter name.
      * @throws UnsupportedException When a type has none.
      */
-    private function candidatesFor(array $parameters, LiteralsData $literals): array
+    private function candidatesFor(array $parameters, MaterialData $material): array
     {
         $candidates = [];
         foreach (array_keys($parameters) as $position => $name) {
-            $candidates[$name] = $this->candidates->representative($parameters[$name]->sort, $position, $literals);
+            $candidates[$name] = $this->candidates->representative($parameters[$name]->sort, $position, $material);
         }
 
         return $candidates;

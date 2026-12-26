@@ -16,6 +16,7 @@ use PHPVerify\Contract\ContractReader;
 use PHPVerify\FunctionVerifier;
 use PHPVerify\Generation\Data\InputData;
 use PHPVerify\Generation\Data\InputSelectionData;
+use PHPVerify\Generation\Data\MaterialData;
 use PHPVerify\Generation\GenerationSolver;
 use PHPVerify\Generation\InputGenerator;
 use PHPVerify\Generation\LiteralReader;
@@ -57,7 +58,7 @@ final class InputGeneratorTest extends TestCase
         ];
         yield 'literals and their neighbours' => [
             '#[\PHPVerify\Ensures(\'$result === ($x >= 18)\')] function f(int $x): bool { return $x >= 18; }',
-            ['$x = 3', '$x = 0', '$x = 1', '$x = -1', '$x = 18', '$x = 19', '$x = 17', '$x = \PHP_INT_MAX', '$x = \PHP_INT_MIN'],
+            ['$x = 3', '$x = 18', '$x = 19', '$x = 17', '$x = 0', '$x = 1', '$x = -1', '$x = \PHP_INT_MAX', '$x = \PHP_INT_MIN'],
         ];
         yield 'negative literals' => [
             '#[\PHPVerify\Ensures(\'true\')] function f(int $x): int { if ($x < -40) { return 1; } return 2; }',
@@ -77,7 +78,7 @@ final class InputGeneratorTest extends TestCase
         ];
         yield 'nullable inputs' => [
             '#[\PHPVerify\Ensures(\'true\')] function f(?int $x): int { return $x ?? 7; }',
-            ['$x = 3', '$x = null', '$x = 0'],
+            ['$x = 3', '$x = null', '$x = 7'],
         ];
         yield 'enum cases' => [
             'enum Suit { case Hearts; case Spades; case Clubs; } #[\PHPVerify\Ensures(\'true\')] function f(?Suit $s, bool $b): int { if ($b && $s === Suit::Clubs) { return 1; } return 2; }',
@@ -204,7 +205,7 @@ final class InputGeneratorTest extends TestCase
         $candidates = new CandidateValuePolicy();
 
         return (new InputGenerator($bounded, $limits, $candidates, new WitnessFinder($bounded, $candidates)))
-            ->generate($exploration, (new LiteralReader($contracts, $limits))->read($function));
+            ->generate($exploration, new MaterialData((new LiteralReader($contracts, $limits))->read($function)));
     }
 
     /**

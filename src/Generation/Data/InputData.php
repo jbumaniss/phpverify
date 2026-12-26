@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PHPVerify\Generation\Data;
 
 use PHPVerify\Analysis\Smt\SmtBuilder;
+use PHPVerify\Generation\Value\ObjectValue;
 use PHPVerify\Generation\Value\ValueInterface;
 use PHPVerify\Verification\Data\ExplorationData;
 
@@ -32,7 +33,33 @@ final readonly class InputData
             $conditions[] = $value->equals($exploration->signature->parameters[$name], $exploration->entry);
         }
 
-        return SmtBuilder::and(...$conditions);
+        return SmtBuilder::and(...$conditions, ...$this->identities($exploration));
+    }
+
+    /**
+     * Builds the conditions that every object is created anew: references to one object are equal, all others differ.
+     *
+     * @param ExplorationData $exploration Explored function.
+     * @return list<string> Boolean SMT terms.
+     */
+    private function identities(ExplorationData $exploration): array
+    {
+        $references = $conditions = [];
+        foreach ($this->values as $name => $value) {
+            if ($value instanceof ObjectValue && $exploration->entry !== null) {
+                array_push($references, ...$value->references($name, $exploration->signature->parameters[$name], $exploration->entry));
+            }
+        }
+        foreach ($references as $index => [$object, $class, $reference]) {
+            foreach (array_slice($references, $index + 1) as [$otherObject, $otherClass, $otherReference]) {
+                if ($class === $otherClass) {
+                    $same = SmtBuilder::apply('=', $reference, $otherReference);
+                    $conditions[] = $object === $otherObject ? $same : SmtBuilder::not($same);
+                }
+            }
+        }
+
+        return $conditions;
     }
 
     /**

@@ -6,12 +6,16 @@ namespace PHPVerify\Generation;
 
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Enum\SortEnum;
+use PHPVerify\Analysis\Smt\PhpArraySmt;
 use PHPVerify\Analysis\Smt\SmtBuilder;
+use PHPVerify\Analysis\Type\ArrayType;
 use PHPVerify\Analysis\Type\ByteStringType;
 use PHPVerify\Analysis\Type\EnumType;
 use PHPVerify\Analysis\Type\NullableType;
 use PHPVerify\Generation\Exception\GenerationLimitException;
 use PHPVerify\Generation\Exception\UnestablishedException;
+use PHPVerify\Generation\Policy\GenerationLimitsPolicy;
+use PHPVerify\Generation\Value\ArrayValue;
 use PHPVerify\Generation\Value\ScalarValue;
 use PHPVerify\Generation\Value\ValueInterface;
 use PHPVerify\Solver\SolverStatus;
@@ -25,14 +29,19 @@ final readonly class ValueEstablisher
 
     /**
      * @param GenerationSolver $solver Decides formulas within the limits.
-     * @param ModelReader $models Reads the value to confirm.
+     * @param GenerationLimitsPolicy $limits Most elements of a compared array.
+     * @param ModelReader $models Reads the values to confirm.
      */
-    public function __construct(private GenerationSolver $solver, private ModelReader $models = new ModelReader()) {}
+    public function __construct(
+        private GenerationSolver $solver,
+        private GenerationLimitsPolicy $limits = new GenerationLimitsPolicy(),
+        private ModelReader $models = new ModelReader(),
+    ) {}
 
     /**
      * Establishes a value.
      *
-     * The value of one model is only a proposal: it is returned when no other value is possible.
+     * Values of models are only proposals: the complete value is returned when no other one is possible.
      *
      * @param array<string, string> $symbols SMT sort by constant name.
      * @param string $condition Satisfiable Boolean SMT condition.
@@ -43,56 +52,95 @@ final readonly class ValueEstablisher
      */
     public function establish(array $symbols, string $condition, ExpressionData $term): ValueInterface
     {
-        return match (true) {
-            $term->sort instanceof NullableType => $this->nullable($symbols, $condition, $term, $term->sort),
-            $term->sort->equals(SortEnum::Int), $term->sort->equals(SortEnum::Bool), $term->sort->equals(new ByteStringType()), $term->sort instanceof EnumType => $this->scalar($symbols, $condition, $term),
-            default => throw new UnestablishedException("results of type {$term->sort->name()} are not compared"),
-        };
-    }
-
-    /**
-     * Establishes whether a nullable term is null, and its value otherwise.
-     *
-     * @param array<string, string> $symbols SMT sort by constant name.
-     * @param string $condition Boolean SMT condition.
-     * @param ExpressionData $term Nullable term.
-     * @param NullableType $type Its type.
-     * @return ValueInterface Value.
-     * @throws UnestablishedException When it is not established.
-     * @throws GenerationLimitException When a limit is exceeded.
-     */
-    private function nullable(array $symbols, string $condition, ExpressionData $term, NullableType $type): ValueInterface
-    {
-        $null = $type->nullness($term->term);
-        if ($this->isPossible($symbols, SmtBuilder::and($condition, $null))) {
-            $this->requireImpossible($symbols, SmtBuilder::and($condition, SmtBuilder::not($null)));
-
-            return new ScalarValue(null);
+        $value = $this->propose($symbols, $condition, $term);
+        if ($this->isPossible($symbols, SmtBuilder::and($condition, SmtBuilder::not($value->equals($term))))) {
+            throw new UnestablishedException('the contract does not determine the result');
         }
 
-        return $this->establish($symbols, $condition, $type->withoutNull($term));
+        return $value;
     }
 
     /**
-     * Establishes the value of a term one literal denotes.
+     * Finds a possible value.
      *
      * @param array<string, string> $symbols SMT sort by constant name.
      * @param string $condition Boolean SMT condition.
      * @param ExpressionData $term Term.
-     * @return ValueInterface Value.
-     * @throws UnestablishedException When it is not established.
+     * @return ValueInterface Value of some model, or parts of several ones when the term has more than one value.
+     * @throws UnestablishedException When none was found or the type is unsupported.
      * @throws GenerationLimitException When a limit is exceeded.
      */
-    private function scalar(array $symbols, string $condition, ExpressionData $term): ValueInterface
+    private function propose(array $symbols, string $condition, ExpressionData $term): ValueInterface
     {
-        $result = $this->solver->check([...$symbols, self::SYMBOL => $term->sort->smtSort()], SmtBuilder::and($condition, SmtBuilder::apply('=', self::SYMBOL, $term->term)));
-        $value = $result->status === SolverStatus::Satisfiable ? $this->models->read((string) $result->model, self::SYMBOL, $term->sort) : null;
-        if ($value === null) {
-            throw new UnestablishedException('the solver gave no readable value');
-        }
-        $this->requireImpossible($symbols, SmtBuilder::and($condition, SmtBuilder::not($value->equals($term))));
+        $type = $term->sort;
 
-        return $value;
+        return match (true) {
+            $type instanceof NullableType => $this->isPossible($symbols, SmtBuilder::and($condition, $type->nullness($term->term)))
+                ? new ScalarValue(null)
+                : $this->propose($symbols, $condition, $type->withoutNull($term)),
+            $type instanceof ArrayType => $this->proposeArray($symbols, $condition, $term, $type),
+            $type->equals(SortEnum::Int), $type->equals(SortEnum::Bool), $type->equals(new ByteStringType()), $type instanceof EnumType => $this->values($symbols, $condition, [$term])[0]
+                ?? throw new UnestablishedException('the solver gave no readable value'),
+            default => throw new UnestablishedException("results of type {$type->name()} are not compared"),
+        };
+    }
+
+    /**
+     * Finds a possible array.
+     *
+     * @param array<string, string> $symbols SMT sort by constant name.
+     * @param string $condition Boolean SMT condition.
+     * @param ExpressionData $term Array.
+     * @param ArrayType $type Its type.
+     * @return ArrayValue Array.
+     * @throws UnestablishedException When none was found or it is too large.
+     * @throws GenerationLimitException When a limit is exceeded.
+     */
+    private function proposeArray(array $symbols, string $condition, ExpressionData $term, ArrayType $type): ArrayValue
+    {
+        $size = $this->propose($symbols, $condition, new ExpressionData(SortEnum::Int, PhpArraySmt::count($term->term)));
+        $count = $size instanceof ScalarValue && is_int($size->value) ? $size->value : throw new \LogicException('Not a count.');
+        if ($count > $this->limits->maxElements()) {
+            throw new UnestablishedException("arrays of more than {$this->limits->maxElements()} elements are not compared");
+        }
+        $condition = SmtBuilder::and($condition, $size->equals(new ExpressionData(SortEnum::Int, PhpArraySmt::count($term->term))));
+        $elements = [];
+        for ($position = 0; $position < $count; ++$position) {
+            $key = PhpArraySmt::keyAt($term->term, (string) $position);
+            [$isInteger, $integer, $string] = $this->values($symbols, $condition, [
+                new ExpressionData(SortEnum::Bool, PhpArraySmt::isIntKey($key)),
+                new ExpressionData(SortEnum::Int, "(key_int {$key})"),
+                new ExpressionData(new ByteStringType(), "(key_str {$key})"),
+            ]);
+            $name = ($isInteger?->value === true ? $integer : $string)->value ?? throw new UnestablishedException('the solver gave no readable array key');
+            $elements[$name] = $this->propose($symbols, $condition, new ExpressionData($type->value, PhpArraySmt::valueAt($term->term, (string) $position)));
+        }
+
+        return new ArrayValue($elements);
+    }
+
+    /**
+     * Reads the values terms have in one model.
+     *
+     * @param array<string, string> $symbols SMT sort by constant name.
+     * @param string $condition Boolean SMT condition.
+     * @param list<ExpressionData> $terms Terms one literal denotes the values of.
+     * @return list<ValueInterface|null> Value of each term, or null where it is not readable.
+     * @throws GenerationLimitException When a limit is exceeded.
+     */
+    private function values(array $symbols, string $condition, array $terms): array
+    {
+        $equations = [];
+        foreach ($terms as $index => $term) {
+            $symbols[self::SYMBOL . $index] = $term->sort->smtSort();
+            $equations[] = SmtBuilder::apply('=', self::SYMBOL . $index, $term->term);
+        }
+        $result = $this->solver->check($symbols, SmtBuilder::and($condition, ...$equations));
+
+        return array_map(
+            fn (int $index): ?ValueInterface => $result->status === SolverStatus::Satisfiable ? $this->models->read((string) $result->model, self::SYMBOL . $index, $terms[$index]->sort) : null,
+            array_keys($terms),
+        );
     }
 
     /**
@@ -111,20 +159,5 @@ final readonly class ValueEstablisher
             SolverStatus::Unsatisfiable => false,
             SolverStatus::Unknown => throw new UnestablishedException('the solver did not decide the outcome'),
         };
-    }
-
-    /**
-     * Requires that a value differing from the proposed one is impossible.
-     *
-     * @param array<string, string> $symbols SMT sort by constant name.
-     * @param string $condition Condition of another value.
-     * @throws UnestablishedException When it is possible or undecided.
-     * @throws GenerationLimitException When a limit is exceeded.
-     */
-    private function requireImpossible(array $symbols, string $condition): void
-    {
-        if ($this->isPossible($symbols, $condition)) {
-            throw new UnestablishedException('the contract does not determine the result');
-        }
     }
 }

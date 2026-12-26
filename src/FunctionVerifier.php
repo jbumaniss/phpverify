@@ -27,6 +27,7 @@ use PHPVerify\Analysis\Heap\HeapScope;
 use PHPVerify\Analysis\Semantics\MathematicalIntegerSemantics;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\ObjectType;
+use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Analysis\Type\VoidType;
 use PHPVerify\Contract\ClassRegistry;
 use PHPVerify\Contract\ContractReader;
@@ -209,6 +210,9 @@ readonly class FunctionVerifier
         $this->contractCompiler->enums()->begin($scope?->classes()->enums(), $self);
         $entry = $this->beginHeap($function, $scope);
         $signature = $this->withReceiver($signatures->read($function, $this->engine->integers()), $function, $scope);
+        if ($admission) {
+            $this->describeReachable(array_values(array_map(static fn (ExpressionData $parameter): TypeInterface => $parameter->sort, $signature->parameters)));
+        }
         foreach ($signature->defaults as $name => $default) {
             $this->constant($default)->convertTo($signature->parameters[$name]->sort);
         }
@@ -258,6 +262,7 @@ readonly class FunctionVerifier
             $entry,
             $abstractions,
             $result,
+            $construction?->object,
         );
     }
 
@@ -662,6 +667,23 @@ readonly class FunctionVerifier
         $contract = $this->contractCompiler->heaps();
 
         return $program === $contract ? [$program] : [$program, $contract];
+    }
+
+    /**
+     * Introduces the state of all objects reachable from parameters, whether or not the function uses it.
+     *
+     * @param list<TypeInterface> $types Types of parameters or properties.
+     * @param array<string, true> $known Classes introduced already.
+     */
+    private function describeReachable(array $types, array &$known = []): void
+    {
+        foreach (array_filter(array_map(ObjectType::of(...), $types)) as $type) {
+            if (!isset($known[$type->key])) {
+                $known[$type->key] = true;
+                array_map(static fn (HeapScope $heaps) => $heaps->touch($type->model()), $this->heapScopes());
+                $this->describeReachable(array_values(array_map(static fn (PropertyModelData $property): TypeInterface => $property->type, $type->model()->properties)), $known);
+            }
+        }
     }
 
     /**

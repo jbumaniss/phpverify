@@ -6,12 +6,16 @@ namespace PHPVerify\Generation\Policy;
 
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
+use PHPVerify\Analysis\Type\ArrayType;
 use PHPVerify\Analysis\Type\ByteStringType;
 use PHPVerify\Analysis\Type\EnumType;
 use PHPVerify\Analysis\Type\NullableType;
+use PHPVerify\Analysis\Type\ObjectType;
 use PHPVerify\Analysis\Type\TypeInterface;
-use PHPVerify\Generation\Data\LiteralsData;
+use PHPVerify\Generation\Data\MaterialData;
+use PHPVerify\Generation\Value\ArrayValue;
 use PHPVerify\Generation\Value\EnumCaseValue;
+use PHPVerify\Generation\Value\ObjectValue;
 use PHPVerify\Generation\Value\ScalarValue;
 use PHPVerify\Generation\Value\ValueInterface;
 
@@ -27,14 +31,14 @@ class CandidateValuePolicy
      *
      * @param TypeInterface $type Parameter type.
      * @param int $position Position of the parameter, which rotates the values so that parameters differ from each other.
-     * @param LiteralsData $literals Literals of the function.
+     * @param MaterialData $material Literals and objects to use.
      * @return list<ValueInterface> Distinct candidates in order of preference.
      * @throws UnsupportedException For types without supported values.
      */
-    public function representative(TypeInterface $type, int $position, LiteralsData $literals): array
+    public function representative(TypeInterface $type, int $position, MaterialData $material): array
     {
         if ($type instanceof NullableType) {
-            return [...$this->representative($type->inner, $position, $literals), new ScalarValue(null)];
+            return $this->isUnavailable($type->inner, $material) ? [new ScalarValue(null)] : [...$this->representative($type->inner, $position, $material), new ScalarValue(null)];
         }
 
         $typical = match (true) {
@@ -42,28 +46,32 @@ class CandidateValuePolicy
             $type->equals(SortEnum::Bool) => self::scalars(self::rotate([true, false], $position)),
             $type->equals(new ByteStringType()) => self::scalars(self::rotate(['abc', 'hello', 'x', 'phpverify'], $position)),
             $type instanceof EnumType => self::rotate($this->cases($type), $position),
+            $type instanceof ArrayType => $this->arrays($type, $position, $material),
+            $type instanceof ObjectType => self::rotate($this->objects($type, $material), $position),
             default => throw new UnsupportedException("Inputs of type {$type->name()} cannot be generated."),
         };
 
-        return self::distinct([...$typical, ...$this->boundary($type, $literals)]);
+        return self::distinct([...$typical, ...$this->boundary($type, $material)]);
     }
 
     /**
      * Lists the values at which behaviour is likely to change.
      *
      * @param TypeInterface $type Parameter type.
-     * @param LiteralsData $literals Literals of the function.
+     * @param MaterialData $material Literals and objects to use.
      * @return list<ValueInterface> Distinct candidates in order of preference.
      * @throws UnsupportedException For types without supported values.
      */
-    public function boundary(TypeInterface $type, LiteralsData $literals): array
+    public function boundary(TypeInterface $type, MaterialData $material): array
     {
         return self::distinct(match (true) {
-            $type instanceof NullableType => [new ScalarValue(null), ...$this->boundary($type->inner, $literals)],
-            $type->equals(SortEnum::Int) => self::scalars([0, 1, -1, ...self::near($literals->integers), PHP_INT_MAX, PHP_INT_MIN]),
+            $type instanceof NullableType => [new ScalarValue(null), ...($this->isUnavailable($type->inner, $material) ? [] : $this->boundary($type->inner, $material))],
+            $type->equals(SortEnum::Int) => self::scalars([...self::near($material->literals->integers), 0, 1, -1, PHP_INT_MAX, PHP_INT_MIN]),
             $type->equals(SortEnum::Bool) => self::scalars([true, false]),
-            $type->equals(new ByteStringType()) => self::scalars(['', '0', ' ', ...$literals->strings, ...$this->lengths($literals->integers)]),
+            $type->equals(new ByteStringType()) => self::scalars([...$material->literals->strings, '', '0', ' ', ...$this->lengths($material->literals->integers)]),
             $type instanceof EnumType => $this->cases($type),
+            $type instanceof ArrayType => [ArrayValue::literal([]), ...$this->arrays($type, 0, $material), ...array_map(static fn (ValueInterface $value): ArrayValue => ArrayValue::literal([$value]), $this->boundary($type->value, $material))],
+            $type instanceof ObjectType => $this->objects($type, $material),
             default => throw new UnsupportedException("Inputs of type {$type->name()} cannot be generated."),
         });
     }
@@ -76,6 +84,69 @@ class CandidateValuePolicy
     protected function maxLength(): int
     {
         return 64;
+    }
+
+    /**
+     * Returns the most elements of a generated array.
+     *
+     * @return int Number of elements.
+     */
+    protected function maxElements(): int
+    {
+        return 8;
+    }
+
+    /**
+     * Lists arrays of typical elements: lists, and arrays with string keys for parameters that require them.
+     *
+     * @param ArrayType $type Array type.
+     * @param int $position Position of the parameter.
+     * @param MaterialData $material Literals and objects to use.
+     * @return list<ArrayValue> Arrays.
+     * @throws UnsupportedException When the element type has no supported values.
+     */
+    private function arrays(ArrayType $type, int $position, MaterialData $material): array
+    {
+        $elements = $this->representative($type->value, $position, $material);
+        $fill = static fn (array $keys): ArrayValue => ArrayValue::literal(array_combine($keys, array_map(static fn (int $index): ValueInterface => $elements[$index % count($elements)], array_keys($keys))));
+        $lengths = array_filter(self::near($material->literals->integers), fn (int $length): bool => $length > 2 && $length <= $this->maxElements());
+        $names = array_values(array_filter($material->literals->strings, static fn (string $name): bool => is_string(array_key_first([$name => true]))));
+
+        return [
+            $fill([0, 1]),
+            $fill([0]),
+            ArrayValue::literal(array_reverse($fill([0, 1])->elements)),
+            ArrayValue::literal([$elements[0], $elements[0]]),
+            ...array_map(static fn (int $length): ArrayValue => $fill(range(0, $length - 1)), array_values($lengths)),
+            $fill(['a', 'b']),
+            ...($names === [] ? [] : [$fill($names)]),
+            ...array_map(static fn (string $name): ArrayValue => $fill([$name]), $names),
+        ];
+    }
+
+    /**
+     * Lists the constructed objects of a class.
+     *
+     * @param ObjectType $type Class.
+     * @param MaterialData $material Literals and objects to use.
+     * @return list<ObjectValue> Objects.
+     * @throws UnsupportedException When there are none.
+     */
+    private function objects(ObjectType $type, MaterialData $material): array
+    {
+        return $material->objects[$type->key] ?? throw new UnsupportedException($material->obstacles[$type->key] ?? "Inputs of type {$type->name()} cannot be generated.");
+    }
+
+    /**
+     * Tells whether a type has no values because no object could be constructed.
+     *
+     * @param TypeInterface $type Type.
+     * @param MaterialData $material Literals and objects to use.
+     * @return bool True for classes without objects.
+     */
+    private function isUnavailable(TypeInterface $type, MaterialData $material): bool
+    {
+        return $type instanceof ObjectType && !isset($material->objects[$type->key]);
     }
 
     /**

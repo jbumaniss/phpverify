@@ -6,7 +6,9 @@ namespace PHPVerify\Generation;
 
 use PhpParser\Node\Stmt;
 use PhpParser\ParserFactory;
+use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
+use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Contract\ContractReader;
 use PHPVerify\Generation\Data\SkippedInputData;
 use PHPVerify\Generation\Data\TestCaseData;
@@ -28,8 +30,9 @@ final readonly class TestPlanner
 {
     /**
      * @param SourceVerifier $verifier Explores verified declarations.
-     * @param GenerationSolver $solver Solver whose limits apply to each declaration: once to its inputs and once to its expectations.
+     * @param GenerationSolver $solver Solver whose limits apply to each declaration: once to the objects it needs, once to its inputs and once to its expectations.
      * @param LiteralReader $literals Reads the literals of declarations.
+     * @param ObjectBuilder $objects Constructs the objects inputs need.
      * @param InputGenerator $inputs Selects inputs.
      * @param ExpectationOracle $oracle Establishes outcomes.
      */
@@ -37,6 +40,7 @@ final readonly class TestPlanner
         private SourceVerifier $verifier,
         private GenerationSolver $solver,
         private LiteralReader $literals,
+        private ObjectBuilder $objects,
         private InputGenerator $inputs,
         private ExpectationOracle $oracle,
     ) {}
@@ -60,13 +64,11 @@ final readonly class TestPlanner
     ): self {
         $bounded = new GenerationSolver($solver, $limits);
 
-        return new self(
-            $verifier,
-            $bounded,
-            new LiteralReader($contracts ?? new ContractReader((new ParserFactory())->createForHostVersion()), $limits),
-            new InputGenerator($bounded, $limits, $candidates, new WitnessFinder($bounded, $candidates)),
-            new ExpectationOracle(new ValueEstablisher($bounded)),
-        );
+        $literals = new LiteralReader($contracts ?? new ContractReader((new ParserFactory())->createForHostVersion()), $limits);
+        $inputs = new InputGenerator($bounded, $limits, $candidates, new WitnessFinder($bounded, $candidates));
+        $values = new ValueEstablisher($bounded, $limits);
+
+        return new self($verifier, $bounded, $literals, new ObjectBuilder($verifier, $literals, $inputs, $values, $limits), $inputs, new ExpectationOracle($values));
     }
 
     /**
@@ -86,7 +88,13 @@ final readonly class TestPlanner
         try {
             $exploration = $this->verifier->explore($declaration, $project);
             $this->solver->begin();
-            $selection = $this->inputs->generate($exploration, $this->literals->read($declaration->function, $project->scope->classes()->enums()));
+            $material = $this->objects->build(
+                array_values(array_map(static fn (ExpressionData $parameter): TypeInterface => $parameter->sort, $exploration->signature->parameters)),
+                $this->literals->read($declaration->function, $project->scope->classes()->enums()),
+                $project,
+            );
+            $this->solver->begin();
+            $selection = $this->inputs->generate($exploration, $material);
         } catch (UnsupportedException $exception) {
             return new TestPlanData($declaration, notes: [$exception->getMessage()]);
         }
@@ -99,7 +107,7 @@ final readonly class TestPlanner
             }
         }
 
-        return new TestPlanData($declaration, $cases, $skipped, $selection->notes);
+        return new TestPlanData($declaration, $cases, $skipped, [...array_values($material->obstacles), ...$selection->notes]);
     }
 
     /**
@@ -119,7 +127,6 @@ final readonly class TestPlanner
             $declaration->class instanceof Stmt\Trait_ => 'Methods of traits are not called directly.',
             $declaration->class?->namespacedName === null => 'Methods of anonymous classes cannot be called by name.',
             !$function->isPublic() => 'Only public methods can be called by a test.',
-            $function->name->toLowerString() === '__construct' => 'Constructors return nothing to compare.',
             default => null,
         };
     }

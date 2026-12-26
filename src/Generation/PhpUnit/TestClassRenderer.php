@@ -59,7 +59,7 @@ final readonly class TestClassRenderer
         $tests = 0;
         foreach ($plans as $plan) {
             foreach ($this->groups($plan->cases) as $suffix => $cases) {
-                $name = self::unused(TestClassNamer::studly($plan->declaration->function->name->toString()) . $suffix, $used);
+                $name = self::unused(TestClassNamer::studly(ltrim($plan->declaration->function->name->toString(), '_')) . $suffix, $used);
                 $methods[] = $this->testMethods($plan, $name, $cases);
                 $tests += count($cases);
             }
@@ -168,6 +168,7 @@ final readonly class TestClassRenderer
 
         return match (true) {
             $function instanceof Stmt\Function_ => '\\' . $function->namespacedName?->toString() . $arguments,
+            $function->name->toLowerString() === '__construct' => 'new \\' . $plan->declaration->class?->namespacedName?->toString() . $arguments,
             isset($names['this']) => "\${$names['this']}->{$function->name->toString()}{$arguments}",
             default => '\\' . $plan->declaration->class?->namespacedName?->toString() . "::{$function->name->toString()}{$arguments}",
         };
