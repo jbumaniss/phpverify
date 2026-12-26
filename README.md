@@ -92,6 +92,36 @@ All selected files are verified as one project: contracts, constructors and meth
 
 The result assumes that the declarations found are the ones the application loads: other files must not declare the same names, and `class_alias()` is not modelled. Results are reported per file through `SourceVerifier::verifyProject()`; `SourceVerifier::verify()` still analyses one source on its own. Memory grows with the project (40 to 75 MB for 2,000 small files, depending on their contents), so very large selections may need a higher `memory_limit`.
 
+### Generated tests
+
+```sh
+vendor/bin/phpverify generate-tests [--check] [--overwrite=FILE]... [--config=FILE] [--exclude=PATH]... [--format=text|json] [--] [<file-or-directory>...]
+```
+
+`generate-tests` verifies the selected files and writes ordinary PHPUnit tests with data providers for the verified declarations. `phpverify.json` names where they go; the namespace of the source is repeated below both:
+
+```json
+{
+    "paths": ["src"],
+    "tests": {"path": "tests/Contract", "namespace": "Tests\\Contract"}
+}
+```
+
+**The tests sample verified contracts; they are not a proof.** A proof covers every input of the supported model, the tests call the real code with a few. They show that the running program agrees with its contracts, and fail when a later change breaks one of the sampled outcomes. Inputs are chosen from the paths of the symbolic analysis, which abstracts calls and loops, so they claim no coverage of runtime paths.
+
+**Inputs** are chosen in a fixed order: one for each symbolic path that returns or throws where one is found, then boundary values of one parameter at a time (0, 1, -1, the integer limits, empty strings and arrays, `null`, every enum case, and literals of the function and its contracts with their neighbours). Every input satisfies the preconditions. Objects are created only with a public constructor that is itself verified, certainly returns for the chosen arguments, changes no object it is given and determines the value of every property. A state only later method calls reach, or a class without such a constructor, is reported and not fabricated.
+
+**Expected outcomes** are never obtained by running the code or evaluating a contract in PHP. A result is asserted only where the solver shows that the contract *and* every path of the function allow exactly one value for that input; an exception only where no path returns and all throw the same declared class. Whether an input returns or throws follows from the verified paths, not from the contract alone. Otherwise the input is skipped and the reason reported: `$result >= 0` alone, for example, determines no result. Results of type `int`, `bool`, `string`, enums, arrays of them and `null` are compared with `assertSame()`; objects and the effects of `void` methods and constructors are not.
+
+**Files.** Each class gets `<Class>ContractTest`, each function `<Name>FunctionContractTest`. A generated file states its source and carries a checksum, by which the command recognizes its own unedited files:
+
+- Handwritten files and generated files edited since are never changed; `--overwrite=FILE` replaces exactly the named one. Exclude the directory from code formatters, whose changes count as edits.
+- Nothing is written when a source cannot be read or parsed.
+- Generated files whose declarations are gone or no longer give tests are reported as obsolete, not deleted.
+- `--check` writes nothing and reports what is missing, outdated, edited or obsolete.
+
+Exit status: 0 when all files are as generated; 1 when some are not; 2 when a file cannot be read, parsed or written, or the configuration is invalid. A declaration that is not verified gets no tests, which is reported but does not change the exit status; use `verify` to enforce verification. Output is reproducible for the same source and solver. A query the solver does not decide within two seconds is skipped, so another Z3 version or a much slower machine can select other inputs. PHPUnit 10 or later must be installed by the project, and the tested code must be autoloadable.
+
 ### Laravel
 
 The `phpverify:verify` Artisan command takes the options of the standalone command and uses the same runner, `phpverify.json` and reports. Paths are relative to the application's base directory. The package is not auto-discovered; register it for the environments that need it in `App\Providers\AppServiceProvider`:
@@ -109,6 +139,7 @@ public function register(): void
 
 ```sh
 php artisan phpverify:verify app/Domain
+php artisan phpverify:generate-tests app/Domain
 ```
 
 ### Symfony
@@ -124,6 +155,7 @@ return [
 
 ```sh
 php bin/console phpverify:verify src/Domain
+php bin/console phpverify:generate-tests src/Domain
 ```
 
 `PHPVERIFY_Z3` must be set in the process environment: Symfony's `.env` files do not set it for `getenv()`.
@@ -142,7 +174,7 @@ Frameworks establish no facts: Laravel validation rules and Symfony constraints 
 
 ## Supported subset
 
-Concrete named functions, static methods and instance methods with `int`, `bool`, `string`, `array` or final class parameters and return types, optionally nullable (`?int`, `int|null`), or the return type `void`, where an array declares its element type in PHPDoc (see [Arrays](#arrays)) and classes are declared in the source (see [Objects](#objects)); literals, `null`, `isset()`, `empty()` and `??` of local variables, parameters, integer addition/subtraction/multiplication/negation, integer division and remainder, string literals without interpolation, concatenation (`.` and `.=`), string offsets (`$s[$i]`), array literals, element reads, writes, appends and `unset()`, the built-in functions `intdiv()`, `abs()`, `min()`, `max()`, `strlen()`, `str_contains()`, `str_starts_with()`, `str_ends_with()`, `count()`, `array_key_exists()`, `key_exists()` and `array_is_list()`, integer comparisons, strict equality of values of the same type or of a nullable type with `null` or its inner type, Boolean negation; `&&`, `||`, `??`, ternaries, `match` and supported loose comparisons `==` and `!=` (see [Conditional evaluation](#conditional-evaluation)); calls of annotated functions, static and instance methods of the analysed files, default parameter values, `new`, property reads and writes; return statements, `unset()` of local variables, if/elseif/else, `switch`, and `while`, `for`, `do`-`while` and `foreach` loops with `break` and `continue`, verified through declared invariants and termination measures (see [Loops](#loops)); `throw` statements and expressions, `try`, `catch` and `finally` (see [Exceptions](#exceptions)). A `void` function has no `$result`, and its call has no value: it only counts as false where a truth value is needed, as in `$x > 0 && save();`. Each reachable arithmetic intermediate must remain in the signed 64-bit integer range. No application code is executed.
+Concrete named functions, static methods and instance methods with `int`, `bool`, `string`, `array`, enum or final class parameters and return types, optionally nullable (`?int`, `int|null`), or the return type `void`, where an array declares its element type in PHPDoc (see [Arrays](#arrays)) and classes are declared in the source (see [Objects](#objects)); literals, `null`, `isset()`, `empty()` and `??` of local variables, parameters, integer addition/subtraction/multiplication/negation, integer division and remainder, string literals without interpolation, concatenation (`.` and `.=`), string offsets (`$s[$i]`), array literals, element reads, writes, appends and `unset()`, the built-in functions `intdiv()`, `abs()`, `min()`, `max()`, `strlen()`, `str_contains()`, `str_starts_with()`, `str_ends_with()`, `count()`, `array_key_exists()`, `key_exists()` and `array_is_list()`, integer comparisons, strict equality of values of the same type or of a nullable type with `null` or its inner type, Boolean negation; `&&`, `||`, `??`, ternaries, `match` and supported loose comparisons `==` and `!=` (see [Conditional evaluation](#conditional-evaluation)); calls of annotated functions, static and instance methods of the analysed files, default parameter values, `new`, property reads and writes; return statements, `unset()` of local variables, if/elseif/else, `switch`, and `while`, `for`, `do`-`while` and `foreach` loops with `break` and `continue`, verified through declared invariants and termination measures (see [Loops](#loops)); `throw` statements and expressions, `try`, `catch` and `finally` (see [Exceptions](#exceptions)). A `void` function has no `$result`, and its call has no value: it only counts as false where a truth value is needed, as in `$x > 0 && save();`. Each reachable arithmetic intermediate must remain in the signed 64-bit integer range. No application code is executed.
 
 Integer division follows PHP exactly where the result is an `int` and is never modelled as a float:
 
@@ -289,6 +321,31 @@ A `foreach` terminates without `@variant`: the entries not yet visited decrease.
 
 Not supported (always **unknown**): `goto`, inferred invariants or measures, lexicographic or other non-integer measures, and loops in functions verified without loop contracts.
 
+### Enums
+
+```php
+enum Status: string
+{
+    case Draft = 'draft';
+    case Paid = 'paid';
+
+    #[Ensures('$result === ($this === \Shop\Status::Paid)')]
+    public function isFinal(): bool
+    {
+        return match ($this) {
+            self::Draft => false,
+            self::Paid => true,
+        };
+    }
+}
+```
+
+Unit and backed enums declared in the source are types of their own with exactly the declared cases; they are neither objects with state nor integers. They are supported as parameters, return values, properties and array elements (`list<\Shop\Status>`), also nullable and across files. Supported are cases, `===` and `!==`, `match` (exhaustive without `default` when it names every case), `->name`, `->value`, `cases()` in declaration order, `from()`, which throws `ValueError` for a value of no case, `tryFrom()`, which returns `null` for it, and static and instance methods with contracts, including those of implemented [interfaces](#interfaces).
+
+In contracts and PHPDoc, write enum names fully qualified; `self` and `static` are rejected there. A counterexample shows a case as its position in the declaration, starting at 0.
+
+Always **unknown**: enums using traits, constants other than cases, `Status::class`, comparisons with `<` or loosely with Booleans, comparing an enum with a scalar or values of two different nullable enum types, `$status?->value`, `isset($status->value)`, `from()` in contracts, and arguments of `from()` and `tryFrom()` that are not of the backing type. As elsewhere, `if ($status === null)` does not make a nullable value usable as non-null in every construct; `??` does.
+
 ### Exceptions
 
 A function that may end by throwing declares each permitted exception class with `#[Throws]`:
@@ -410,8 +467,9 @@ Class names end with their role (`…Rule`, `…Handler`, `…Data`, `…Enum`, 
 | --- | --- |
 | `src/` | Public entry points: `SourceVerifier`, `FunctionVerifier`, `VerificationResult`, `VerificationStatus`, the `Requires`, `Ensures`, `Throws`, `Modifies` and `Invariant` attributes. |
 | `src/Project/` | `DeclarationIndex`, which combines separately parsed files, and the files and results of a project. |
-| `src/Runner/` | `VerificationRunner`, which every entry point uses: configuration, source discovery, and the reports in `Report/`. |
-| `src/Bridge/` | Optional console command shared by the Laravel service provider and the Symfony bundle. |
+| `src/Runner/` | `VerificationRunner` and `GenerationRunner`, which every entry point uses: configuration, source discovery, generated files (`TestFileStore`), and the reports in `Report/`. |
+| `src/Generation/` | Test generation without PHPUnit: `TestPlanner`, inputs (`InputGenerator`, `ObjectBuilder`), their `Value/`s and established outcomes (`Expectation/`). `PhpUnit/` renders the plans. |
+| `src/Bridge/` | Optional console commands shared by the Laravel service provider and the Symfony bundle. |
 | `src/Analysis/Heap/` | The symbolic heap (`HeapScope`), modification frames (`FrameResolver`), loop heap effects and class trust. |
 | `src/Analysis/Compiler/` | `ExpressionCompiler`, `ExpressionRuleInterface` and `EvaluationOrderInterface`; `Rule/` holds one rule per expression kind, `Builtin/` the built-in functions and their registry. |
 | `src/Analysis/Call/` | `CallResolverInterface`, through which the analysis obtains callee contracts. |
@@ -446,6 +504,8 @@ Defaults are methods, not constants, and every collaborator is passed into its c
 - **Declared variable types:** `AssignmentHandler` converts assigned values to the types a `VariableTypesInterface` reads from the statement's doc comment. `ExecutionEngine` reads none by default (`UndeclaredVariableTypes`); `FunctionVerifier`'s default engine uses `PhpDocVariableTypes` for `@var`.
 - **Objects:** `ClassRegistry` decides which classes are supported (`unsupportedDeclaration()`, `supportedMagicMethods()`, `assertInvariantSupported()`); override `FunctionVerifier::classes()` to supply another. `FunctionVerifier::frameResolver()` returns the `FrameResolver` that turns `#[Modifies]` targets into heap entries (`entry()`); `classTrust()` the `ClassTrustInterface` deciding which classes' objects may be assumed well formed (default `ScopeClassTrust`); `invariants()` the `InvariantChecker` building invariant conditions; `compatibility()` the `ContractCompatibility` relating implementations to interface contracts. `HeapScope` takes a `LoopHeapEffects`, whose `changes()`, `allocates()` and `mayCallUserCode()` decide whether a loop changes object state, using `PropertyWriteScanner::isWrite()`. A `LoopHeapEffects` that wrongly reports a loop as leaving object state unchanged is caught at the loop's back edges and gives **unknown**. Replacing the frame, trust, invariant or compatibility services moves the trust boundary itself, which the analysis cannot check.
 - **Entry points and reports:** call `VerificationRunner::run()` with a `RunRequestData` and a `ReportOutputInterface`, or `verify()` for the `ReportData` alone, which a `ReporterInterface` presents.
+- **Enums:** `ClassRegistry::enums()` returns the `EnumRegistry` deciding which enums are supported. `EnumType` is their type, `EnumScope` (`enums:` of `ExpressionCompiler`) gives the rules the enums of the analysed source.
+- **Test generation:** `SourceVerifier::explore()` returns the `ExplorationData` of a verified declaration: its paths, preconditions and symbols. `TestPlanner::create()` takes a `GenerationLimitsPolicy` (solver calls, inputs, objects, nesting, compared elements) and a `CandidateValuePolicy`, whose `representative()` and `boundary()` choose the values to try; a new kind of value implements `ValueInterface`, or `TermValueInterface` when one term denotes it. A `TestPlanData` does not depend on PHPUnit, so another writer can replace `TestClassRenderer`.
 - **Wiring:** pass replacements into `FunctionVerifier` and `SourceVerifier`; omitted arguments use the defaults.
 - **Ordering:** handlers and rules are tried in list order and the first whose `supports()` accepts the node is used. Prepend an entry to override a built-in, append it to cover nodes the built-ins leave unclaimed, or pass a complete list to replace the defaults. A node no entry supports gives `unknown`.
 
@@ -494,7 +554,7 @@ Compatibility is preserved wherever practical, even before 1.0. Breaking changes
 - `SourceVerifier`, `FunctionVerifier`, `VerificationResult` and `VerificationStatus`;
 - the extension points listed under [Extending](#extending), including their interfaces, constructor arguments and overridable default methods;
 - verification semantics: which constructs are supported and which results they give;
-- the `phpverify` and `phpverify:verify` commands' arguments, `phpverify.json`, the JSON report, the `PHPVERIFY_Z3` variable and exit statuses;
+- the arguments of the `phpverify`, `phpverify:verify` and `phpverify:generate-tests` commands, `phpverify.json`, the JSON reports, the ownership marker of generated files, the `PHPVERIFY_Z3` variable and exit statuses;
 - `PHPVerifyServiceProvider` and `PHPVerifyBundle`.
 
 Verification soundness takes priority over compatibility. If a supported construct was verified unsoundly, the fix is released even when it changes a verified result to unknown or disproved, and the changelog states the impact. Result messages and the human-readable command output are not a stable machine-readable format.
@@ -516,7 +576,7 @@ Provisional milestones, not release commitments. Actual versions follow the chan
 | 0.7.0 | Exceptions, `try`/`catch`/`finally` and `void` functions |
 | 0.8.0 | Advanced control flow: `switch`, `match`, ternaries, `throw` expressions, effects in conditional operands and loose comparison |
 | 0.9.0 | Project-wide verification, shared runner, default parameters, Laravel and Symfony integrations (current) |
-| 0.10.0 | Automated test generation |
+| 0.10.0 | Enums and automated test generation |
 | 0.11.0 | Application state and UI model verification |
 | 1.0.0 | Stable, independently validated public API |
 

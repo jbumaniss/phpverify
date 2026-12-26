@@ -6,6 +6,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+Enums, and PHPUnit tests generated from verified contracts. See [Enums](README.md#enums) and [Generated tests](README.md#generated-tests). It contains breaking changes for extensions; each entry under Changed states its migration where one is needed. The verification engine is not yet independently validated and must not be relied on as the only evidence of correctness in production.
+
+### Added
+
+- Unit and backed enums as finite types of their own: parameters, return values, properties, array elements, nullable values, strict identity, exhaustive `match`, and use across files.
+- `->name`, `->value`, `cases()`, `from()` with `ValueError`, `tryFrom()`, enum methods with contracts, and contracts of implemented interfaces.
+- `phpverify generate-tests`, `phpverify:generate-tests` for Laravel and Symfony, and `GenerationRunner`: PHPUnit tests for verified declarations, with a read-only `--check`. Handwritten and edited files are changed only when named with `--overwrite`. The generated tests sample contracts and prove nothing.
+- Generated inputs from symbolic paths and boundary values, including arrays, and objects created by verified constructors. Expected outcomes are asserted only where the contract and every path determine them; other inputs are skipped with the reason.
+- `"tests"` in `phpverify.json`: `path` and `namespace` of generated tests.
+- `SourceVerifier::explore()` and `FunctionVerifier::explore()`: the paths, conditions and symbols of a declaration as `ExplorationData`. `SourceVerifier::verifiedProject()`: the declarations of a project with their results.
+- `TestPlanner`, `CandidateValuePolicy`, `GenerationLimitsPolicy` and `ValueInterface` as extension points; see [Extending](README.md#extending).
+
+### Changed
+
+- Declarations using enums are analysed instead of giving unknown, which can change the exit status of a run.
+- `ExpressionCompiler` takes an `EnumScope` and `ClassRegistry` an `EnumRegistry`, both optional and last. Migration: a custom rule list needs `EnumCaseRule` and `EnumStaticCallRule` to support enums.
+- `ClassRegistry::hasClasses()` is also true for sources that declare only enums.
+- `TypeMapper`, `SignatureReader` and `PhpDocTypeParser` gained `withEnums()`, which returns a copy. Migration: a subclass keeps its state in properties that cloning preserves.
+- A contract that uses `self`, `static` or `parent` as a class name gives unknown with that reason. Migration: write the fully qualified name.
+- `ConfigurationData` takes the location of generated tests last, optional.
+
+### Known limitations
+
+- Enum traits, constants other than cases, ordering comparisons, `?->` and `from()` in contracts give unknown; see [Enums](README.md#enums).
+- Tests are generated for functions, static methods and methods of objects a verified constructor creates. States that need further method calls, object results, `void` effects and successful constructor calls are reported, not tested.
+- A weak contract determines few results, so most of its inputs are skipped.
+- Undecided solver queries can make the selection differ between Z3 versions or much slower machines, which `--check` then reports as outdated.
+
 ## [0.9.0] - 2026-12-26
 
 Ninth experimental release: project-wide verification, a shared runner with configuration and JSON reports, default parameter values, and optional Laravel and Symfony commands. See [Several files](README.md#several-files). It contains breaking changes for extensions, and the command now verifies the files of one run together; each entry under Changed states its migration where one is needed. The verification engine is not yet independently validated and must not be relied on as the only evidence of correctness in production.
