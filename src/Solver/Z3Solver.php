@@ -115,14 +115,14 @@ readonly class Z3Solver implements Solver
      *
      * @param string $script SMT-LIB2 script known to be satisfiable.
      * @param array<string, string> $variables Declared constants.
-     * @return SolverResult Satisfiable result with the model, or a diagnostic when unavailable.
+     * @return SolverResult Satisfiable result with the model, or a diagnostic when unavailable or cut off by the timeout.
      * @throws RuntimeException When Z3 fails.
      */
     private function counterexample(string $script, array $variables): SolverResult
     {
         $model = $this->run($script . '(get-value (' . implode(' ', array_keys($variables)) . "))\n");
 
-        return str_starts_with($model, "sat\n")
+        return str_starts_with($model, "sat\n") && str_ends_with($model, '))')
             ? new SolverResult(SolverStatus::Satisfiable, trim(substr($model, 4)))
             : new SolverResult(SolverStatus::Satisfiable, diagnostic: 'Counterexample model unavailable.');
     }
