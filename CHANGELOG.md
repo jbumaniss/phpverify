@@ -6,7 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-Project-wide verification, a shared runner with configuration and JSON reports, default parameter values, and optional Laravel and Symfony commands.
+## [0.9.0] - 2026-12-26
+
+Ninth experimental release: project-wide verification, a shared runner with configuration and JSON reports, default parameter values, and optional Laravel and Symfony commands. See [Several files](README.md#several-files). It contains breaking changes for extensions, and the command now verifies the files of one run together; each entry under Changed states its migration where one is needed. The verification engine is not yet independently validated and must not be relied on as the only evidence of correctness in production.
 
 ### Added
 
@@ -33,6 +35,8 @@ Project-wide verification, a shared runner with configuration and JSON reports, 
 
 - Defaults that use constants or `new`, named and unpacked arguments, and extra arguments give unknown.
 - Framework classes, validation rules and constraints establish no facts.
+- Classes renamed with `class_alias()` are not modelled, and the contract of an interface whose file is not selected is not checked.
+- Laravel 11 and Symfony 8.0 and 8.1 were not tested.
 
 ## [0.8.0] - 2026-12-26
 
@@ -314,7 +318,8 @@ First experimental release. The verification engine is not yet independently val
 - A verified result covers only the specified contracts, typed inputs and supported model.
 - Public API and extension contracts may still change in 0.x minor releases; changes are documented here with migration notes.
 
-[Unreleased]: https://github.com/jbumaniss/phpverify/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/jbumaniss/phpverify/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/jbumaniss/phpverify/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/jbumaniss/phpverify/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/jbumaniss/phpverify/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/jbumaniss/phpverify/compare/v0.6.0...v0.6.1
