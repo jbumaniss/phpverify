@@ -4,7 +4,7 @@ Experimental, framework-independent verification of PHP functions against explic
 
 ## Release status
 
-The current release line is **0.9**, an experimental release of the symbolic verification engine that adds verification across the files of a project, default parameter values, `phpverify.json` with JSON reports, and optional Laravel and Symfony commands to the verification of functions and final classes. It verifies the [supported subset](#supported-subset) only and has not been independently validated; do not use it as the only evidence of correctness in production. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+The current release line is **0.10**, an experimental release of the symbolic verification engine that adds enums and PHPUnit tests generated from verified contracts to the verification of functions and final classes across the files of a project. It verifies the [supported subset](#supported-subset) only and has not been independently validated; do not use it as the only evidence of correctness in production. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Requirements
 
@@ -24,10 +24,10 @@ The package is not yet published on Packagist. Install a tagged release from Git
 
 ```sh
 composer config repositories.phpverify vcs https://github.com/jbumaniss/phpverify
-composer require --dev jbumaniss/phpverify:^0.9
+composer require --dev jbumaniss/phpverify:^0.10
 ```
 
-Before 1.0, `^0.9` accepts patch releases of 0.9 only; a new minor release must be required explicitly.
+Before 1.0, `^0.10` accepts patch releases of 0.10 only; a new minor release must be required explicitly.
 
 ## Contracts
 
@@ -576,8 +576,8 @@ Provisional milestones, not release commitments. Actual versions follow the chan
 | 0.6.0 | Objects and instance methods |
 | 0.7.0 | Exceptions, `try`/`catch`/`finally` and `void` functions |
 | 0.8.0 | Advanced control flow: `switch`, `match`, ternaries, `throw` expressions, effects in conditional operands and loose comparison |
-| 0.9.0 | Project-wide verification, shared runner, default parameters, Laravel and Symfony integrations (current) |
-| 0.10.0 | Enums and automated test generation |
+| 0.9.0 | Project-wide verification, shared runner, default parameters, Laravel and Symfony integrations |
+| 0.10.0 | Enums and automated test generation (current) |
 | 0.11.0 | Application state and UI model verification |
 | 1.0.0 | Stable, independently validated public API |
 
