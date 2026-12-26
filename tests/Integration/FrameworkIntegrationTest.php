@@ -54,13 +54,13 @@ final class FrameworkIntegrationTest extends TestCase
     #[DataProvider('applications')]
     public function testCommandIsOnlyRegisteredForDevelopmentAndTesting(?string $directory): void
     {
-        $list = fn (string $application, string $environment): array => $this->execute($application, [...$this->console($directory), 'list', '--raw'], $environment);
+        $console = $this->console($directory);
 
         foreach (['testing' => true, 'test' => true, 'prod' => false, 'production' => false] as $environment => $registered) {
             if (is_file("{$directory}/artisan") === in_array($environment, ['test', 'prod'], true)) {
                 continue;
             }
-            [$exit, $output] = $list($directory, $environment);
+            [$exit, $output] = $this->execute($directory, [...$console, 'list', '--raw'], $environment);
             self::assertSame([0, $registered], [$exit, str_contains($output, self::COMMAND)], $environment);
         }
     }
