@@ -33,10 +33,9 @@ class DoWhileHandler extends AbstractLoopHandler
         $body = $this->body($loop->stmts, $iteration->head(), $context);
         $exits = $body->broken;
         foreach ($body->continued as $state) {
-            $branch = $this->condition([$loop->cond], $state, $context);
-            if ($branch !== null) {
+            foreach ($this->condition([$loop->cond], $state, $context) as $branch) {
                 $iteration->back($branch->whenTrue);
-                $exits = [...$exits, ...($branch->whenFalse === null ? [] : [$branch->whenFalse])];
+                $exits = [...$exits, ...$branch->exits()];
             }
         }
 

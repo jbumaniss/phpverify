@@ -17,4 +17,14 @@ final readonly class ConditionBranchData
         public SymbolicStateData $whenTrue,
         public ?SymbolicStateData $whenFalse,
     ) {}
+
+    /**
+     * Lists the states leaving the loop because the condition fails.
+     *
+     * @return list<SymbolicStateData> The state where the condition fails, if it can.
+     */
+    public function exits(): array
+    {
+        return $this->whenFalse === null ? [] : [$this->whenFalse];
+    }
 }

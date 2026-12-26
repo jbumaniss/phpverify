@@ -43,16 +43,27 @@ interface ExecutionContextInterface
     public function evaluate(Expr $expression, SymbolicStateData $state): ?ExpressionData;
 
     /**
-     * Evaluates an expression that may assign, increment or decrement variables, in PHP evaluation order.
+     * Evaluates an expression in PHP evaluation order, on every path PHP may take through it.
      *
-     * Integer safety of each update is recorded as an obligation and assumed on the returned state's path.
-     * Updates are supported only in operands whose rules declare them unconditionally evaluated
-     * (EvaluationOrderInterface); each update spends one exploration step.
+     * The expression may assign, increment or decrement variables, call and throw, in operands whose rules declare how
+     * they are evaluated: always (EvaluationOrderInterface) or conditionally (ConditionalEvaluationInterface). Safety of
+     * each effect is recorded as an obligation and assumed on the paths that follow it. A path that throws completes
+     * through completions(). A handler must continue every returned evaluation.
      *
      * @param Expr $expression Expression to evaluate.
      * @param SymbolicStateData $state State before evaluation.
-     * @return EvaluationData|null State after the updates and the expression's value, or null when the path reads an undefined variable.
-     * @throws UnsupportedException For an unsupported or order-dependent update, or when an analysis limit is exceeded.
+     * @return list<EvaluationData> State and value of each path that completes; empty when each throws or reads an undefined variable.
+     * @throws UnsupportedException For an unsupported or order-dependent effect, or when an analysis limit is exceeded.
+     */
+    public function evaluations(Expr $expression, SymbolicStateData $state): array;
+
+    /**
+     * Evaluates an expression as evaluations() does, for callers that continue on one path only.
+     *
+     * @param Expr $expression Expression to evaluate.
+     * @param SymbolicStateData $state State before evaluation.
+     * @return EvaluationData|null State after the effects and the expression's value, or null when no path completes.
+     * @throws UnsupportedException When evaluations() does, or when several paths complete.
      */
     public function evaluateWithEffects(Expr $expression, SymbolicStateData $state): ?EvaluationData;
 

@@ -37,20 +37,16 @@ class ForHandler extends AbstractLoopHandler
     protected function iterate(Stmt $statement, LoopIteration $iteration, ExecutionContextInterface $context): array
     {
         $loop = self::loop($statement);
-        $branch = $this->condition($loop->cond, $iteration->head(), $context);
-        if ($branch === null) {
-            return [];
-        }
-
-        $body = $this->body($loop->stmts, $branch->whenTrue, $context);
-        foreach ($body->continued as $state) {
-            $stepped = $this->effects($loop->loop, $state, $context);
-            if ($stepped !== null) {
-                $iteration->back($stepped);
+        $exits = [];
+        foreach ($this->condition($loop->cond, $iteration->head(), $context) as $branch) {
+            $body = $this->body($loop->stmts, $branch->whenTrue, $context);
+            foreach ($body->continued as $state) {
+                array_map($iteration->back(...), $this->effects($loop->loop, $state, $context));
             }
+            $exits = [...$exits, ...$branch->exits(), ...$body->broken];
         }
 
-        return [...($branch->whenFalse === null ? [] : [$branch->whenFalse]), ...$body->broken];
+        return $exits;
     }
 
     /** @inheritDoc */

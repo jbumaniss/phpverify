@@ -596,14 +596,13 @@ final class SourceVerifierTest extends TestCase
             'Unsupported evaluation order: $x is updated',
         ];
 
-        yield 'unsupported update in short-circuit operand' => [
+        yield 'update in short-circuit operand' => [
             <<<'PHP'
             #[\PHPVerify\Requires('$x < 1000')]
-            #[\PHPVerify\Ensures('$result >= 0')]
+            #[\PHPVerify\Ensures('$result === ($flag && $x > 0 ? 1 : 0)')]
             function guarded(int $x, bool $flag): int { if ($flag && ++$x > 1) { return 1; } return 0; }
             PHP,
-            VerificationStatus::Unknown,
-            'Unsupported update or call in Expr_BinaryOp_BooleanAnd',
+            VerificationStatus::Verified,
         ];
 
         yield 'unsupported null-coalescing assignment' => [

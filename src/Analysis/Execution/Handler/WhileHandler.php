@@ -28,15 +28,14 @@ class WhileHandler extends AbstractLoopHandler
     protected function iterate(Stmt $statement, LoopIteration $iteration, ExecutionContextInterface $context): array
     {
         $loop = self::loop($statement);
-        $branch = $this->condition([$loop->cond], $iteration->head(), $context);
-        if ($branch === null) {
-            return [];
+        $exits = [];
+        foreach ($this->condition([$loop->cond], $iteration->head(), $context) as $branch) {
+            $body = $this->body($loop->stmts, $branch->whenTrue, $context);
+            array_map($iteration->back(...), $body->continued);
+            $exits = [...$exits, ...$branch->exits(), ...$body->broken];
         }
 
-        $body = $this->body($loop->stmts, $branch->whenTrue, $context);
-        array_map($iteration->back(...), $body->continued);
-
-        return [...($branch->whenFalse === null ? [] : [$branch->whenFalse]), ...$body->broken];
+        return $exits;
     }
 
     /** @inheritDoc */

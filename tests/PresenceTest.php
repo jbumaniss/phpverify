@@ -93,9 +93,9 @@ final class PresenceTest extends TestCase
         yield 'right operand is not evaluated for a set value' => [self::fn('int', 'return $x ?? intdiv(1, 0);', '$result === $x'), $verified];
         yield 'right operand must be safe where it is evaluated' => [self::fnTyped('?int $x', 'int', 'return $x ?? intdiv(1, 0);', 'true'), $unknown];
         yield 'right operand is safe where guarded' => [self::fnTyped('?int $x', 'int', 'return $x ?? intdiv(10, 2);', '$x !== null || $result === 5'), $verified];
-        yield 'undefined right operand is conservatively unknown' => [self::fn('int', 'return $x ?? $z;', 'true'), VerificationStatus::Unknown, 'Cannot establish variable initialization.'];
-        yield 'coalescing unrelated types is unknown' => [self::fnTyped('?int $x', 'int', 'return $x ?? true;', 'true'), $unknown, 'Unsupported null coalescing of Int and Bool.'];
-        yield 'update in the right operand is unknown' => [self::fnTyped('?int $x', 'int', 'return $x ?? ($y = 1);', 'true'), $unknown, 'Unsupported update or call in Expr_BinaryOp_Coalesce'];
+        yield 'undefined right operand PHP never evaluates' => [self::fn('int', 'return $x ?? $z;', '$result === $x'), $verified];
+        yield 'coalescing unrelated types is unknown' => [self::fnTyped('?int $x', 'int', 'return $x ?? true;', 'true'), $unknown, 'Unsupported conditional expression: Int and Bool have no common type.'];
+        yield 'update in the right operand' => [self::fnTyped('?int $x', 'int', 'return $x ?? ($y = 1);', '$x === null ? $result === 1 : $result === $x'), $verified];
         yield 'coalescing in a contract' => [self::fnTyped('?int $x', '?int', 'return $x;', '($result ?? 0) === ($x ?? 0)'), $verified];
         yield 'isset of a result in a contract' => [self::fnTyped('?int $x', '?int', 'return $x;', 'isset($result) === isset($x)'), $verified];
         yield 'isset of an unbound name in a contract is unknown' => [self::fn('int', 'return $x;', 'isset($y)'), $unknown, $potential];

@@ -39,20 +39,21 @@ class IfHandler implements StatementHandlerInterface, VariableEffectsInterface
     public function execute(Stmt $statement, SymbolicStateData $state, ExecutionContextInterface $context): array
     {
         $states = [];
-        $remaining = $state;
+        $remaining = [$state];
         foreach ([$statement, ...$statement->elseifs] as $branch) {
-            $evaluation = $context->evaluateWithEffects($branch->cond, $remaining);
-            if ($evaluation === null) {
-                return $states;
+            $failed = [];
+            foreach ($remaining as $before) {
+                foreach ($context->evaluations($branch->cond, $before) as $evaluation) {
+                    $condition = $evaluation->value->requireSort(SortEnum::Bool);
+                    $evaluated = $evaluation->state->withPath($context->obligations()->assumeSafe($evaluation->state->path, $condition));
+                    $states = [...$states, ...$context->walk($branch->stmts, [$evaluated->assuming($condition->term)])];
+                    $failed[] = $evaluated->assuming(SmtBuilder::not($condition->term));
+                }
             }
-
-            $condition = $evaluation->value->requireSort(SortEnum::Bool);
-            $remaining = $evaluation->state->withPath($context->obligations()->assumeSafe($evaluation->state->path, $condition));
-            $states = [...$states, ...$context->walk($branch->stmts, [$remaining->assuming($condition->term)])];
-            $remaining = $remaining->assuming(SmtBuilder::not($condition->term));
+            $remaining = $failed;
         }
 
-        return [...$states, ...$context->walk($statement->else?->stmts ?? [], [$remaining])];
+        return [...$states, ...$context->walk($statement->else?->stmts ?? [], $remaining)];
     }
 
     /**

@@ -42,6 +42,11 @@ abstract class AbstractPresenceRule implements ExpressionRuleInterface
      */
     protected function presence(Expr $node, array $variables, ExpressionCompiler $compiler): PresenceData
     {
+        $evaluated = $variables[ExpressionCompiler::evaluatedName($node)] ?? null;
+        if ($evaluated !== null) {
+            return PresenceData::present($evaluated);
+        }
+
         return $node instanceof Expr\ArrayDimFetch && $node->dim !== null
             ? $this->elementPresence($this->presence($node->var, $variables, $compiler), $compiler->compile($node->dim, $variables))
             : $this->variablePresence($this->localName($node), $variables, $compiler);

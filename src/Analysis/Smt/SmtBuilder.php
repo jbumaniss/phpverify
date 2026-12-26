@@ -79,6 +79,24 @@ final class SmtBuilder
     }
 
     /**
+     * Selects between two terms of one sort, simplifying equal and Boolean literal operands.
+     *
+     * @param string $condition Boolean term.
+     * @param string $whenTrue Term where the condition holds.
+     * @param string $whenFalse Term elsewhere.
+     * @return string Selected term.
+     */
+    public static function select(string $condition, string $whenTrue, string $whenFalse): string
+    {
+        return match (true) {
+            $whenTrue === $whenFalse => $whenTrue,
+            $whenTrue === self::true() => self::or($condition, $whenFalse),
+            $whenFalse === self::false() => self::and($condition, $whenTrue),
+            default => self::apply('ite', $condition, $whenTrue, $whenFalse),
+        };
+    }
+
+    /**
      * Binds a name to a value within a body, so the body can refer to the value without repeating it.
      *
      * @param string $name Bound symbol; it must not occur free in the value's context.

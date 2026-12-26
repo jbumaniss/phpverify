@@ -26,9 +26,11 @@ use PHPVerify\Analysis\Compiler\Rule\PropertyFetchRule;
 use PHPVerify\Analysis\Compiler\Rule\ShortCircuitRule;
 use PHPVerify\Analysis\Compiler\Rule\StrictEqualityRule;
 use PHPVerify\Analysis\Compiler\Rule\StringLiteralRule;
+use PHPVerify\Analysis\Compiler\Rule\TernaryRule;
 use PHPVerify\Analysis\Compiler\Rule\UnaryMinusRule;
 use PHPVerify\Analysis\Compiler\Rule\UpdateValueRule;
 use PHPVerify\Analysis\Compiler\Rule\VariableReadRule;
+use PHPVerify\Analysis\Data\DecisionData;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\PropertyModelData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
@@ -87,9 +89,11 @@ class ExpressionCompiler
     public function compileSideEffectFree(Expr $node, array $variables): ExpressionData
     {
         $updates = $this->scan($node)->updates;
+        $throws = array_filter($updates, static fn (array $update): bool => $update[0] instanceof Expr\Throw_);
 
         return match (true) {
             $updates === [] => $this->compile($node, $variables),
+            $throws !== [] => throw new UnsupportedException('Unsupported side-effecting expression: Expr_Throw'),
             $this->isCall($updates[0][0]) => throw new UnsupportedException('Unsupported call in an expression evaluated without side effects: ' . $updates[0][0]->getType() . $this->builtinHint($updates[0][0])),
             default => throw new UnsupportedException('Unsupported update in an expression evaluated without side effects: ' . $updates[0][0]->getType()),
         };
@@ -110,6 +114,18 @@ class ExpressionCompiler
     {
         $expression = $variables[self::evaluatedName($node)] ?? $this->ruleFor($node)->compile($node, $variables, $this);
 
+        return $this->bounded($expression);
+    }
+
+    /**
+     * Enforces the size limit on an intermediate result, so that rules combining many operands stop before building a larger term.
+     *
+     * @param ExpressionData $expression Compiled expression.
+     * @return ExpressionData The same expression.
+     * @throws UnsupportedException When it exceeds the size limit.
+     */
+    public function bounded(ExpressionData $expression): ExpressionData
+    {
         return $this->limits->allowsExpression($expression) ? $expression : throw self::sizeLimitExceeded();
     }
 
@@ -186,19 +202,19 @@ class ExpressionCompiler
     }
 
     /**
-     * Collects the update and call facts of an expression in one traversal bounded by maxExpressionNodes().
+     * Collects the update, call, throw and decision facts of an expression in one traversal bounded by maxExpressionNodes().
      *
      * @param Expr $expression Whole expression to scan.
-     * @return UpdateScanData Effect counts, variable occurrences and effects (updates and calls) with their targets.
-     * @throws UnsupportedException When the node limit is exceeded or the expression contains an effect other than an update or a call.
+     * @return UpdateScanData Effect counts, variable occurrences and effects with their targets and decisions of conditional expressions.
+     * @throws UnsupportedException When the node limit is exceeded or the expression contains an effect other than an update, a call or a throw.
      */
     public function scan(Expr $expression): UpdateScanData
     {
         $nodes = 0;
-        $updatesBelow = $occurrences = $updates = [];
-        $this->visit($expression, $nodes, $updatesBelow, $occurrences, $updates);
+        $updatesBelow = $occurrences = $updates = $decisions = [];
+        $this->visit($expression, $nodes, $updatesBelow, $occurrences, $updates, $decisions);
 
-        return new UpdateScanData($updatesBelow, $occurrences, $updates);
+        return new UpdateScanData($updatesBelow, $occurrences, $updates, $decisions);
     }
 
     /**
@@ -306,12 +322,12 @@ class ExpressionCompiler
     }
 
     /**
-     * Tells whether a node has an effect other than an update or a call, which no rule may compile or skip.
+     * Tells whether a node has an effect other than an update, a call or a throw, which no rule may compile or skip.
      *
      * Such a node is rejected wherever it occurs, even inside an operand a rule does not compile, so it can never be discarded.
      *
      * @param Expr $node PHP expression node.
-     * @return bool True for output, inclusion, evaluation, termination, exceptions, generators, shell execution and cloning.
+     * @return bool True for output, inclusion, evaluation, termination, generators, shell execution and cloning.
      */
     protected function isUnsupportedEffect(Expr $node): bool
     {
@@ -319,7 +335,6 @@ class ExpressionCompiler
             || $node instanceof Expr\Include_
             || $node instanceof Expr\Eval_
             || $node instanceof Expr\Exit_
-            || $node instanceof Expr\Throw_
             || $node instanceof Expr\Yield_
             || $node instanceof Expr\YieldFrom
             || $node instanceof Expr\ShellExec
@@ -358,11 +373,12 @@ class ExpressionCompiler
             new NullConstantRule(),
             new IssetRule($this->variables),
             new EmptyRule($this->variables),
-            new CoalesceRule($this->variables),
+            new CoalesceRule(),
             new VariableReadRule($this->variables),
             new UnaryMinusRule(),
             new BooleanNotRule(),
             new ShortCircuitRule(),
+            new TernaryRule(),
             new StrictEqualityRule(),
             new ArithmeticRule(),
             new ConcatRule(),
@@ -377,17 +393,21 @@ class ExpressionCompiler
     }
 
     /**
-     * Visits a node and its descendants, counting nodes, variable occurrences and effects (updates and calls).
+     * Visits a node and its descendants, counting nodes, variable occurrences and effects (updates, calls and throws).
+     *
+     * A conditional expression's decision may add expressions the source does not write, such as the exception of an
+     * unhandled match; they are visited like its operands.
      *
      * @param Node $node Node to visit.
      * @param int $nodes Nodes visited so far.
      * @param array<int, int> $updatesBelow Effect count per node containing effects.
      * @param array<string, int> $occurrences Occurrences per variable name.
-     * @param list<array{Expr, string|null, int}> $updates Each effect, the statically named variable it updates (null for calls) and that variable's occurrences in its assigned expression.
+     * @param list<array{Expr, string|null, int}> $updates Each effect, the statically named variable it updates (null for calls and throws) and that variable's occurrences in its assigned expression.
+     * @param array<int, DecisionData> $decisions Decision per conditional expression.
      * @return int Number of effects in the node's subtree.
      * @throws UnsupportedException When the node limit is exceeded or the node has an unsupported effect.
      */
-    private function visit(Node $node, int &$nodes, array &$updatesBelow, array &$occurrences, array &$updates): int
+    private function visit(Node $node, int &$nodes, array &$updatesBelow, array &$occurrences, array &$updates, array &$decisions): int
     {
         if (++$nodes > $this->limits->maxExpressionNodes()) {
             throw new UnsupportedException('Symbolic expression node limit exceeded.');
@@ -404,18 +424,22 @@ class ExpressionCompiler
         $target = $node instanceof Expr && UpdateValueRule::isUpdate($node) ? UpdateValueRule::targetName($node) : null;
         $before = $target === null ? 0 : $occurrences[$target] ?? 0;
         $count = 0;
-        foreach ($node->getSubNodeNames() as $name) {
-            foreach (is_array($node->$name) ? $node->$name : [$node->$name] as $child) {
-                if ($child instanceof Node) {
-                    $count += $this->visit($child, $nodes, $updatesBelow, $occurrences, $updates);
-                }
+        foreach (self::children($node) as $child) {
+            $count += $this->visit($child, $nodes, $updatesBelow, $occurrences, $updates, $decisions);
+        }
+
+        $decision = $node instanceof Expr ? $this->decision($node) : null;
+        if ($decision !== null) {
+            $decisions[spl_object_id($node)] = $decision;
+            foreach ($decision->added() as $expression) {
+                $count += $this->visit($expression, $nodes, $updatesBelow, $occurrences, $updates, $decisions);
             }
         }
 
         if ($node instanceof Expr && UpdateValueRule::isUpdate($node)) {
             $updates[] = [$node, $target, $target === null ? 0 : $occurrences[$target] - $before - 1];
             ++$count;
-        } elseif ($node instanceof Expr && $this->isCall($node)) {
+        } elseif ($node instanceof Expr && ($node instanceof Expr\Throw_ || $this->isCall($node))) {
             $updates[] = [$node, null, 0];
             ++$count;
         }
@@ -425,6 +449,36 @@ class ExpressionCompiler
         }
 
         return $count;
+    }
+
+    /**
+     * Lists the nodes directly below a node.
+     *
+     * @param Node $node Parent node.
+     * @return list<Node> Children in source order.
+     */
+    public static function children(Node $node): array
+    {
+        $children = [];
+        foreach ($node->getSubNodeNames() as $name) {
+            $children = [...$children, ...array_values(array_filter(is_array($node->$name) ? $node->$name : [$node->$name], static fn (mixed $child): bool => $child instanceof Node))];
+        }
+
+        return $children;
+    }
+
+    /**
+     * Describes how a node is evaluated when its rule evaluates some operands conditionally.
+     *
+     * @param Expr $node PHP expression node.
+     * @return DecisionData|null Decision, or null for other nodes.
+     * @throws UnsupportedException When the rule cannot describe the node.
+     */
+    private function decision(Expr $node): ?DecisionData
+    {
+        $rule = $this->findRule($node);
+
+        return $rule instanceof ConditionalEvaluationInterface ? $rule->decision($node) : null;
     }
 
     /**

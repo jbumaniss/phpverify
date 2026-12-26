@@ -288,9 +288,14 @@ final class FunctionCallTest extends TestCase
             PHP, 'dynamic', $unknown, 'Unsupported call to Expr_FuncCall()'];
 
         yield 'call in the right operand of a short-circuit operator' => [self::POSITIVE_ONLY . <<<'PHP'
-            #[\PHPVerify\Ensures('true')]
+            #[\PHPVerify\Ensures('$result === $y > 0')]
             function guarded(int $y): bool { return $y > 0 && predecessor($y) >= 0; }
-            PHP, 'guarded', $unknown, 'Unsupported update or call in Expr_BinaryOp_BooleanAnd'];
+            PHP, 'guarded', $verified];
+
+        yield 'call a short-circuit operator does not guard' => [self::POSITIVE_ONLY . <<<'PHP'
+            #[\PHPVerify\Ensures('true')]
+            function unguarded(int $y): bool { return $y >= 0 && predecessor($y) >= 0; }
+            PHP, 'unguarded', $unknown, 'precondition'];
 
         yield 'call in a contract' => [self::POSITIVE_ONLY . <<<'PHP'
             #[\PHPVerify\Requires('$y > 0')]

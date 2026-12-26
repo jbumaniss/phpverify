@@ -762,7 +762,7 @@ final class ExtensionPointTest extends TestCase
         $result = $this->verifyWith($source, new ExecutionEngine(new ZeroProductCompiler()));
 
         self::assertSame(VerificationStatus::Unknown, $result->status);
-        self::assertStringContainsString("Unsupported side-effecting expression: {$type}", $result->message);
+        self::assertStringContainsString($type === 'Expr_Throw' ? 'Unsupported update or call in Expr_BinaryOp_Mul' : "Unsupported side-effecting expression: {$type}", $result->message);
     }
 
     #[DataProvider('skippedEffects')]
@@ -795,7 +795,7 @@ final class ExtensionPointTest extends TestCase
         $result = $this->verifyWith($source, new ExecutionEngine(new ZeroProductCompiler()));
 
         self::assertSame(VerificationStatus::Unknown, $result->status);
-        self::assertStringContainsString("Unsupported side-effecting expression: {$type}", $result->message);
+        self::assertStringContainsString($type === 'Expr_Throw' ? 'Unsupported update or call in Expr_BinaryOp_Mul' : "Unsupported side-effecting expression: {$type}", $result->message);
     }
 
     /**

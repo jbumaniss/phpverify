@@ -128,7 +128,17 @@ final class ControlFlowExecutor implements ExecutionContextInterface
     /** @inheritDoc */
     public function evaluateWithEffects(Expr $expression, SymbolicStateData $state): ?EvaluationData
     {
-        return $this->effects->evaluate($expression, $state, $this->obligations);
+        $evaluations = $this->evaluations($expression, $state);
+
+        return count($evaluations) <= 1
+            ? $evaluations[0] ?? null
+            : throw new UnsupportedException("Unsupported {$expression->getType()} here: its evaluation continues on several paths.");
+    }
+
+    /** @inheritDoc */
+    public function evaluations(Expr $expression, SymbolicStateData $state): array
+    {
+        return $this->effects->evaluations($expression, $state, $this->obligations);
     }
 
     /** @inheritDoc */
