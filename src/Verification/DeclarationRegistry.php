@@ -58,7 +58,21 @@ class DeclarationRegistry
         $target = $call instanceof Expr\StaticCall ? $this->functions->staticMethod($call, $callerClass) : null;
         $method = $target === null ? null : $this->methods[$target[0]][$target[1]] ?? null;
 
-        return $method !== null && ($method->isPublic() || $target[0] === $callerClass) ? $method : null;
+        return $method !== null && $this->accessible($method, $target[0], $caller) ? $method : null;
+    }
+
+    /**
+     * Tells whether PHP lets a declaration call a method, constructors included: a public method from anywhere, a
+     * private or protected one only from its own class, since supported classes are final and inherit nothing.
+     *
+     * @param Stmt\ClassMethod $method Called method.
+     * @param string $class Lower-case fully qualified name of the class declaring the method.
+     * @param Stmt\Function_|Stmt\ClassMethod $caller Declaration containing the call.
+     * @return bool True when the call is allowed.
+     */
+    public function accessible(Stmt\ClassMethod $method, string $class, Stmt\Function_|Stmt\ClassMethod $caller): bool
+    {
+        return $method->isPublic() || ($caller instanceof Stmt\ClassMethod && $this->classOf($caller) === $class);
     }
 
     /**

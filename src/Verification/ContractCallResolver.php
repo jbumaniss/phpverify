@@ -141,8 +141,7 @@ final class ContractCallResolver implements ObjectCallResolverInterface
         $type = ObjectType::of($receiver->sort);
         $name = $call->name instanceof Node\Identifier ? $call->name->toString() : '';
         $method = $type?->model()->method($name);
-        $callerClass = $this->caller instanceof Stmt\ClassMethod ? $this->scope->declarations()->classOf($this->caller) : null;
-        if ($type === null || $method === null || $method->isStatic() || SignatureReader::isConstructor($method) || !($method->isPublic() || $callerClass === $type->key)) {
+        if ($type === null || $method === null || $method->isStatic() || SignatureReader::isConstructor($method) || !$this->scope->declarations()->accessible($method, $type->key, $this->caller)) {
             throw new UnsupportedException("Unsupported call to ->{$name}(): the receiver's class must declare an accessible instance method of that name.");
         }
 
@@ -233,7 +232,7 @@ final class ContractCallResolver implements ObjectCallResolverInterface
      * @param list<ExpressionData> $arguments Evaluated arguments.
      * @param SymbolicStateData $state Caller state before the creation.
      * @return CallInstanceData Constructor precondition, the new reference, its contract and the heap after construction.
-     * @throws UnsupportedException For unsupported classes, unverified constructors or mismatched arguments.
+     * @throws UnsupportedException For unsupported classes, inaccessible or unverified constructors, or mismatched arguments.
      */
     private function construct(Expr\New_ $call, array $arguments, SymbolicStateData $state): CallInstanceData
     {
@@ -242,6 +241,9 @@ final class ContractCallResolver implements ObjectCallResolverInterface
         $class = $type->model();
         $this->heaps->touch($class);
         $constructor = $class->method('__construct');
+        if ($constructor !== null && !$this->scope->declarations()->accessible($constructor, $type->key, $this->caller)) {
+            throw new UnsupportedException("Unsupported creation: {$class->name}::__construct() is " . ($constructor->isPrivate() ? 'private' : 'protected') . ' and not accessible here.');
+        }
 
         return $constructor === null
             ? $this->defaultConstruct($type, $arguments, $heap)

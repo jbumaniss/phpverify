@@ -34,6 +34,24 @@ final class ConstructorTest extends TestCase
         }
         PHP;
 
+    private const string RESTRICTED = <<<'PHP'
+        final class Secret
+        {
+            public readonly int $v;
+            #[\PHPVerify\Ensures('$this->v === 1')]
+            private function __construct() { $this->v = 1; }
+            #[\PHPVerify\Ensures('$result->v === 1')]
+            public static function make(): Secret { return new Secret(); }
+        }
+        final class Guarded
+        {
+            public readonly int $v;
+            #[\PHPVerify\Ensures('$this->v === 2')]
+            protected function __construct() { $this->v = 2; }
+        }
+
+        PHP;
+
     #[DataProvider('constructors')]
     public function testConstructors(string $source, VerificationStatus $expected, ?string $message = null): void
     {
@@ -438,6 +456,31 @@ final class ConstructorTest extends TestCase
             function open(): int { $o = new Open(); return 1; }
             PHP, 'open', $unknown, 'only final classes are supported'];
 
+        yield 'private constructor from outside its class' => [self::RESTRICTED . <<<'PHP'
+            #[\PHPVerify\Ensures('$result === 1')]
+            function outside(): int { $s = new Secret(); return $s->v; }
+            PHP, 'outside', $unknown, 'Secret::__construct() is private and not accessible here'];
+
+        yield 'protected constructor from outside its class' => [self::RESTRICTED . <<<'PHP'
+            #[\PHPVerify\Ensures('$result === 2')]
+            function outside(): int { $g = new Guarded(); return $g->v; }
+            PHP, 'outside', $unknown, 'Guarded::__construct() is protected and not accessible here'];
+
+        yield 'private constructor from another class' => [self::RESTRICTED . <<<'PHP'
+            final class Other
+            {
+                #[\PHPVerify\Ensures('$result === 1')]
+                public static function make(): int { $s = new Secret(); return $s->v; }
+            }
+            PHP, 'make', $unknown, 'not accessible here'];
+
+        yield 'private constructor through a factory of its class' => [self::RESTRICTED . <<<'PHP'
+            #[\PHPVerify\Ensures('$result === 1')]
+            function viaFactory(): int { $s = Secret::make(); return $s->v; }
+            PHP, 'viaFactory', $verified];
+
+        yield 'factory calling its private constructor' => [self::RESTRICTED, 'make', $verified];
+
         yield 'constructor arguments must match' => [<<<'PHP'
             #[\PHPVerify\Ensures('true')]
             function wrong(): int { $m = new Money(); return 1; }
@@ -488,6 +531,27 @@ final class ConstructorTest extends TestCase
         yield 'writes readonly twice' => ['Twice', '$this->a = 1; $this->b = 1; $this->a = $x;', 'true', false];
         yield 'reads before writing' => ['Early', '$this->b = $this->a; $this->a = 1;', 'true', false];
         yield 'initializes on one branch' => ['Branch', 'if ($x > 0) { $this->a = 1; $this->b = 1; }', 'true', false];
+    }
+
+    /**
+     * Runs the restricted classes in PHP: creation from outside the class fails, and the factory succeeds.
+     */
+    public function testConstructorVisibilityAgreesWithPhp(): void
+    {
+        $namespace = 'PHPVerifyVisibilityRun' . bin2hex(random_bytes(4));
+        $classes = preg_replace('/#\[[^\n]*\]\n/', '', self::RESTRICTED) ?? self::fail('No classes.');
+        // The class bodies are fixed test data; a fresh namespace keeps each run's classes distinct.
+        eval("namespace {$namespace}; {$classes}");
+
+        self::assertSame(1, ("\\{$namespace}\\Secret")::make()->v);
+        foreach (['Secret', 'Guarded'] as $class) {
+            try {
+                new ("\\{$namespace}\\{$class}")();
+                self::fail("{$class} was created from outside its class.");
+            } catch (\Error $error) {
+                self::assertStringContainsString("Call to", $error->getMessage());
+            }
+        }
     }
 
     public function testTrustPolicyCanBeReplaced(): void
