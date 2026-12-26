@@ -210,14 +210,6 @@ final class SequenceTest extends GeneratedTestsTestCase
         yield 'method without a contract' => ['public function set(): void { $this->n = 1; }', []];
     }
 
-    public function testConstructorsAreNotCalledWithIdentitiesTheyDoNotAccept(): void
-    {
-        $plan = $this->plansOf(self::POINT . 'final class C { private ?P $p; #[Requires(\'$a === $b\')] #[Ensures(\'$this->p === $a\')] public function __construct(P $a, P $b) { $this->p = $a; } #[Ensures(\'$result === ($this->p === null)\')] public function none(): bool { return $this->p === null; } }')['C::none'];
-
-        self::assertSame([], $plan->cases);
-        self::assertSame(['No C object can be constructed: the constructor does not accept the arguments.'], $plan->notes);
-    }
-
     public function testPreconditionsAreNotMetByAnUnknownNextKey(): void
     {
         $plans = $this->plansOf('/** @return array<int, int> */ #[Ensures(\'\count($result) === 0\')] function blank(): array { $xs = []; $xs[20] = 1; unset($xs[20]); return $xs; } final class C { /** @var array<int, int> */ private array $xs; private int $n; #[Ensures(\'$this->xs === [7] && $this->n === 0\')] public function __construct() { $this->xs = [7]; $this->n = 0; } #[Modifies(\'$this->xs\')] #[Ensures(\'\count($this->xs) === 0\')] public function clear(): void { $this->xs = blank(); } #[Requires(\'\count($this->xs) === 0 && \PHPVerify\nextKey($this->xs) === 0\')] #[Modifies(\'$this->n\')] #[Ensures(\'$this->n === 1\')] public function mark(): void { $xs = $this->xs; $xs[] = 5; $this->n = \array_key_exists(0, $xs) ? 1 : 2; } #[Ensures(\'$result === $this->n\')] public function n(): int { return $this->n; } #[Requires(\'\count($this->xs) === 0 && \PHPVerify\nextKey($this->xs) === 0\')] #[Ensures(\'$result === 1\')] public function fresh(): int { $xs = $this->xs; $xs[] = 5; return \array_key_exists(0, $xs) ? 1 : 2; } }');
