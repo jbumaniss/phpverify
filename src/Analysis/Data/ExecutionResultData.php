@@ -14,9 +14,11 @@ final readonly class ExecutionResultData
     /**
      * @param list<ReturnPointData> $returns Every reachable return.
      * @param ProofObligationCollector $obligations Conditions that must be unreachable.
+     * @param list<ThrowPointData> $throws Every reachable exception leaving the function.
      */
     public function __construct(
         public array $returns,
         public ProofObligationCollector $obligations,
+        public array $throws = [],
     ) {}
 }

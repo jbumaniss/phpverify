@@ -78,7 +78,7 @@ final class ControlFlowExecutor implements ExecutionContextInterface
      * Explores every path of the body and collects returns and obligations.
      *
      * @param list<Stmt> $statements Function body.
-     * @return ExecutionResultData Returns and obligations of the body.
+     * @return ExecutionResultData Returns, uncaught exceptions and obligations of the body.
      * @throws UnsupportedException When the body leaves the supported subset or limits.
      */
     public function analyse(array $statements): ExecutionResultData
@@ -87,7 +87,7 @@ final class ControlFlowExecutor implements ExecutionContextInterface
             $this->end($state);
         }
 
-        return new ExecutionResultData($this->function->returns(), $this->obligations);
+        return new ExecutionResultData($this->function->returns(), $this->obligations, $this->function->throws());
     }
 
     /**

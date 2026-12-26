@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace PHPVerify\Analysis\Enum;
 
 /**
- * Property every reachable return path must satisfy before postconditions are checked; cases are checked in declaration order.
+ * Property every reachable return or exception must satisfy before postconditions are checked; cases are checked in declaration order.
  */
 enum ObligationEnum
 {
@@ -17,7 +17,7 @@ enum ObligationEnum
     case FrameCondition;
     /** Every object a call receives or passes, and every object a function returns or received, satisfies its class invariants. */
     case ClassInvariant;
-    /** Every return of an implementation satisfies the postcondition of the interface methods it implements. */
+    /** Every return and exception of an implementation satisfies the contracts of the interface methods it implements. */
     case ContractCompatibility;
     case LoopInvariantInitialization;
     case LoopInvariantPreservation;
@@ -27,6 +27,8 @@ enum ObligationEnum
     /** A constructor leaves every property satisfying its PHPDoc refinement, which PHP does not enforce. */
     case PropertyRefinement;
     case ReturnCoverage;
+    /** Every exception leaving the function is permitted by its Throws declarations. */
+    case ExceptionCoverage;
     case ContractDefinedness;
 
     /**
@@ -49,6 +51,7 @@ enum ObligationEnum
             self::PropertyInitialization => 'property initialization',
             self::PropertyRefinement => 'property refinement',
             self::ReturnCoverage => 'complete return coverage',
+            self::ExceptionCoverage => 'exception coverage',
             self::ContractDefinedness => 'contract well-definedness',
         };
     }

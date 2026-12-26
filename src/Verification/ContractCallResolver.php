@@ -16,14 +16,18 @@ use PHPVerify\Analysis\Data\FrameEntryData;
 use PHPVerify\Analysis\Data\HeapData;
 use PHPVerify\Analysis\Data\PropertyModelData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
+use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Heap\FrameResolver;
 use PHPVerify\Analysis\Heap\HeapScope;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\ArrayType;
+use PHPVerify\Analysis\Type\ByteStringType;
+use PHPVerify\Analysis\Type\NullType;
 use PHPVerify\Analysis\Type\NullableType;
 use PHPVerify\Analysis\Type\ObjectType;
+use PHPVerify\Analysis\Type\ThrowableType;
 use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Analysis\Type\VoidType;
 use PHPVerify\Contract\ContractReader;
@@ -90,7 +94,8 @@ final class ContractCallResolver implements ObjectCallResolverInterface
     /** @inheritDoc */
     public function instantiateIn(Expr $call, array $arguments, SymbolicStateData $state): CallInstanceData
     {
-        return $call instanceof Expr\New_ ? $this->construct($call, $arguments, $state) : $this->invoke($call, $arguments, $state);
+        return $this->exception($call, $arguments)
+            ?? ($call instanceof Expr\New_ ? $this->construct($call, $arguments, $state) : $this->invoke($call, $arguments, $state));
     }
 
     /**
@@ -205,6 +210,10 @@ final class ContractCallResolver implements ObjectCallResolverInterface
     /** @inheritDoc */
     public function instantiate(Expr $call, array $arguments): CallInstanceData
     {
+        $exception = $this->exception($call, $arguments);
+        if ($exception !== null) {
+            return $exception;
+        }
         if ($call instanceof Expr\New_) {
             throw new UnsupportedException('Unsupported object creation: object state is not available.');
         }
@@ -249,6 +258,34 @@ final class ContractCallResolver implements ObjectCallResolverInterface
         return $constructor === null
             ? $this->defaultConstruct($type, $arguments, $heap)
             : $this->contractConstruct($type, $this->verified($constructor, $class->name . '::__construct'), $arguments, $state, $heap);
+    }
+
+    /**
+     * Creates an exception, whose standard constructor only stores its message, code and previous exception, which
+     * are not modelled.
+     *
+     * @param Expr $call Call node.
+     * @param list<ExpressionData> $arguments Evaluated arguments.
+     * @return CallInstanceData|null Exact creation without effects on object state; null for other calls.
+     * @throws UnsupportedException For unsupported exception classes or arguments PHP rejects or converts.
+     */
+    private function exception(Expr $call, array $arguments): ?CallInstanceData
+    {
+        $throwables = $this->scope->classes()->throwables();
+        $name = $call instanceof Expr\New_ && $call->class instanceof Node\Name && $throwables->describes($call->class) ? $call->class : null;
+        if ($name === null) {
+            return null;
+        }
+
+        $class = $throwables->creatable($name);
+        [$message, $code, $previous] = [...$arguments, null, null, null];
+        $message?->requireSort(new ByteStringType());
+        $code?->requireSort(SortEnum::Int);
+        if (count($arguments) > 3 || !($previous === null || $previous->sort instanceof NullType || $previous->sort instanceof ThrowableType)) {
+            throw new UnsupportedException("Unsupported arguments of {$name->toString()}: only a message, a code and a previous exception are supported.");
+        }
+
+        return new CallInstanceData(SmtBuilder::true(), ThrowableType::exactly($class, $throwables)->value(), SmtBuilder::true());
     }
 
     /**
@@ -470,6 +507,7 @@ final class ContractCallResolver implements ObjectCallResolverInterface
             !$this->contracts->hasContract($callee) => throw new UnsupportedException("Call to {$name}() cannot be verified: {$name} has no contract."),
             $result === null => throw new UnsupportedException("Call to {$name}() cannot be verified: {$name} is recursive or not yet verified."),
             $result->status !== VerificationStatus::Verified => throw new UnsupportedException("Call to {$name}() relies on a contract that is not verified: {$name} is {$result->status->value}."),
+            $this->contracts->read($callee)->throws !== [] => throw new UnsupportedException("Unsupported call to {$name}(): calls that may throw are not supported yet."),
             default => $this->depend($callee),
         };
     }

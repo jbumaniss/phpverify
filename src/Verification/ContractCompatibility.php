@@ -10,6 +10,7 @@ use PHPVerify\Analysis\Data\FrameData;
 use PHPVerify\Analysis\Data\FrameEntryData;
 use PHPVerify\Analysis\Data\HeapData;
 use PHPVerify\Analysis\Data\ReturnPointData;
+use PHPVerify\Analysis\Data\ThrowPointData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Heap\FrameResolver;
 use PHPVerify\Analysis\Heap\HeapScope;
@@ -89,6 +90,30 @@ class ContractCompatibility
         $ensured = SmtBuilder::and($signature->returnRefinement($result->term), $ensures->safe, $ensures->term);
 
         return SmtBuilder::and($return->path, $this->precondition($abstract, $implementation, $entry), SmtBuilder::not($ensured));
+    }
+
+    /**
+     * Builds the condition under which an exception leaving the implementation violates the interface contract, for
+     * calls that satisfied the interface precondition: the interface does not permit it, or its condition may not hold.
+     *
+     * @param Stmt\ClassMethod $abstract Interface method.
+     * @param SignatureData $implementation Implementation signature, including `this`.
+     * @param ThrowPointData $throw Exception leaving the implementation.
+     * @param ExceptionalContract $permitted Throws declarations of the interface method.
+     * @param HeapData $entry Entry heap.
+     * @return string Boolean SMT term; a violation where satisfiable.
+     * @throws UnsupportedException When the signatures cannot be related.
+     */
+    public function throwViolation(Stmt\ClassMethod $abstract, SignatureData $implementation, ThrowPointData $throw, ExceptionalContract $permitted, HeapData $entry): string
+    {
+        $called = SmtBuilder::and($throw->path, $this->precondition($abstract, $implementation, $entry));
+        if (!$permitted->permits($throw->exception)) {
+            return $called;
+        }
+
+        $ensured = $permitted->ensured($throw, $this->bind($abstract, $implementation)[0]);
+
+        return SmtBuilder::and($called, SmtBuilder::not(SmtBuilder::and($ensured->safe, $ensured->term)));
     }
 
     /**

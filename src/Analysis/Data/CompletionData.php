@@ -6,6 +6,7 @@ namespace PHPVerify\Analysis\Data;
 
 use PHPVerify\Analysis\Enum\CompletionEnum;
 use PHPVerify\Analysis\Enum\JumpEnum;
+use PHPVerify\Analysis\Type\ThrowableType;
 
 /**
  * One abrupt completion of a statement: how control leaves it, the state there and the value it carries.
@@ -35,6 +36,28 @@ final readonly class CompletionData
     public static function return(SymbolicStateData $state, ExpressionData $value): self
     {
         return new self(CompletionEnum::Return, $state, $value);
+    }
+
+    /**
+     * Creates the completion of a statement that throws.
+     *
+     * @param SymbolicStateData $state State after everything PHP evaluated before the exception was thrown.
+     * @param ThrowableType $exception What is known of the exception's class.
+     * @return self Exceptional completion.
+     */
+    public static function throw(SymbolicStateData $state, ThrowableType $exception): self
+    {
+        return new self(CompletionEnum::Throw, $state, $exception->value());
+    }
+
+    /**
+     * Returns what is known of the thrown exception.
+     *
+     * @return ThrowableType|null Exception of a throw; null for other completions.
+     */
+    public function exception(): ?ThrowableType
+    {
+        return $this->kind === CompletionEnum::Throw && $this->value?->sort instanceof ThrowableType ? $this->value->sort : null;
     }
 
     /**

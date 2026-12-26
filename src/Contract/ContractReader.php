@@ -12,10 +12,12 @@ use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Contract\Data\ContractsData;
 use PHPVerify\Contract\Enum\ContractKindEnum;
 use PHPVerify\Contract\Data\FrameTargetData;
+use PHPVerify\Contract\Data\ThrowsClauseData;
 use PHPVerify\Ensures;
 use PHPVerify\Invariant;
 use PHPVerify\Modifies;
 use PHPVerify\Requires;
+use PHPVerify\Throws;
 
 /**
  * Reads contract attributes from a function and parses their expressions.
@@ -45,7 +47,7 @@ class ContractReader
     }
 
     /**
-     * Collects the function's preconditions and postconditions.
+     * Collects the function's preconditions, postconditions, modification targets and permitted exceptions.
      *
      * @param Stmt\Function_|Stmt\ClassMethod $function Function declaration.
      * @return ContractsData Contract expressions in declaration order.
@@ -57,6 +59,7 @@ class ContractReader
             $this->expressionsOf($function, ContractKindEnum::Requires),
             $this->expressionsOf($function, ContractKindEnum::Ensures),
             array_map($this->frameTarget(...), $this->expressionsOf($function, ContractKindEnum::Modifies)),
+            array_map($this->throwsClause(...), $this->attributesOf($function, ContractKindEnum::Throws)),
         );
     }
 
@@ -70,9 +73,43 @@ class ContractReader
      */
     private function expressionsOf(Stmt\Function_|Stmt\ClassMethod|Stmt\Class_ $function, ContractKindEnum $kind): array
     {
-        $matching = array_filter($this->attributes($function), fn (Node\Attribute $attribute): bool => $this->kindOf($attribute) === $kind);
+        return array_map($this->expressionOf(...), $this->attributesOf($function, $kind));
+    }
 
-        return array_values(array_map($this->expressionOf(...), $matching));
+    /**
+     * Lists the attributes of one contract kind in declaration order.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod|Stmt\Class_ $declaration Declaration.
+     * @param ContractKindEnum $kind Contract kind to collect.
+     * @return list<Node\Attribute> Matching attributes.
+     */
+    private function attributesOf(Stmt\Function_|Stmt\ClassMethod|Stmt\Class_ $declaration, ContractKindEnum $kind): array
+    {
+        return array_values(array_filter($this->attributes($declaration), fn (Node\Attribute $attribute): bool => $this->kindOf($attribute) === $kind));
+    }
+
+    /**
+     * Reads a permitted exception: `X::class` and an optional literal condition named or placed second.
+     *
+     * @param Node\Attribute $attribute Throws attribute.
+     * @return ThrowsClauseData Permitted class and condition.
+     * @throws UnsupportedException For any other form.
+     */
+    private function throwsClause(Node\Attribute $attribute): ThrowsClauseData
+    {
+        $arguments = [];
+        foreach ($attribute->args as $index => $argument) {
+            $arguments[$argument->name?->toString() ?? ['exception', 'ensures'][$index] ?? $index] = $argument->unpack ? null : $argument->value;
+        }
+        $class = $arguments['exception'] ?? null;
+        $ensures = $arguments['ensures'] ?? null;
+        $complete = count($arguments) === count($attribute->args) && array_diff_key($arguments, ['exception' => true, 'ensures' => true]) === [];
+
+        return $complete
+            && $class instanceof Expr\ClassConstFetch && $class->class instanceof Node\Name && $class->name instanceof Node\Identifier && $class->name->toLowerString() === 'class'
+            && (!array_key_exists('ensures', $arguments) || $ensures instanceof Node\Scalar\String_)
+            ? new ThrowsClauseData($class->class, $ensures->value ?? 'true')
+            : throw new UnsupportedException('Throws requires an exception class written as X::class and optionally one literal string.');
     }
 
     /**
@@ -116,6 +153,7 @@ class ContractReader
             strtolower(Ensures::class) => ContractKindEnum::Ensures,
             strtolower(Modifies::class) => ContractKindEnum::Modifies,
             strtolower(Invariant::class) => ContractKindEnum::Invariant,
+            strtolower(Throws::class) => ContractKindEnum::Throws,
         ];
     }
 
@@ -135,14 +173,15 @@ class ContractReader
      * @param list<string> $requires Precondition expressions.
      * @param list<string> $ensures Postcondition expressions.
      * @param list<FrameTargetData> $modifies Declared modification targets.
+     * @param list<ThrowsClauseData> $throws Permitted exceptions.
      * @return ContractsData Contract set.
      * @throws UnsupportedException When no postcondition exists.
      */
-    private function contracts(array $requires, array $ensures, array $modifies): ContractsData
+    private function contracts(array $requires, array $ensures, array $modifies, array $throws): ContractsData
     {
         return $ensures === []
             ? throw new UnsupportedException('At least one postcondition is required.')
-            : new ContractsData($requires, $ensures, $modifies);
+            : new ContractsData($requires, $ensures, $modifies, $throws);
     }
 
     /**
