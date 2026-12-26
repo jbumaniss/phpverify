@@ -6,7 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-Object-oriented verification of final classes declared in the analysed source: objects in a symbolic heap, constructors, properties, instance methods, modification frames, aliasing, loops that change object state, class invariants and interface contracts. See [Objects](README.md#objects).
+## [0.6.0] - 2026-12-26
+
+Sixth experimental release: object-oriented verification of final classes declared in the analysed source, with objects in a symbolic heap, constructors, properties, instance methods, modification frames, aliasing, loops that change object state, class invariants and interface contracts. See [Objects](README.md#objects). The verification engine is not yet independently validated and must not be relied on as the only evidence of correctness in production.
 
 ### Added
 
@@ -42,6 +44,7 @@ Object-oriented verification of final classes declared in the analysed source: o
 - Element writes to properties (`$this->items[] = ...`), explicit `return;` in constructors and freshness in contracts are unsupported; self-referential classes are not trusted during their own constructor.
 - Loops that change object state abstract all property storage instead of single objects, at a cost that grows with the number of classes and properties; loop invariants must restate what later code needs.
 - Invariants may read only private, protected or readonly properties of `$this` that hold no objects. Calling a method on `$this` while its invariant is broken gives unknown, and a class with invariants needs a constructor to be trusted.
+- `throw`, `try`/`catch`/`finally`, `switch`, `match`, `goto` and non-literal `break`/`continue` levels give unknown.
 
 ## [0.5.0] - 2026-12-23
 
@@ -213,7 +216,8 @@ First experimental release. The verification engine is not yet independently val
 - A verified result covers only the specified contracts, typed inputs and supported model.
 - Public API and extension contracts may still change in 0.x minor releases; changes are documented here with migration notes.
 
-[Unreleased]: https://github.com/jbumaniss/phpverify/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/jbumaniss/phpverify/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/jbumaniss/phpverify/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/jbumaniss/phpverify/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/jbumaniss/phpverify/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/jbumaniss/phpverify/compare/v0.2.0...v0.3.0
