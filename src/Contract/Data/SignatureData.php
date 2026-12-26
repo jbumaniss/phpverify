@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PHPVerify\Contract\Data;
 
+use PhpParser\Node\Expr;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\TypeInterface;
@@ -21,6 +22,7 @@ final readonly class SignatureData
      * @param TypeInterface $returnSort Declared return type.
      * @param array<string, DeclaredTypeData> $declarations Declared type of each parameter, whose refinements belong to the precondition.
      * @param DeclaredTypeData|null $returnDeclaration Declared return type, whose refinements belong to the postcondition; null declares none.
+     * @param array<string, Expr> $defaults Default value of each parameter that declares one.
      */
     public function __construct(
         public array $parameters,
@@ -29,6 +31,7 @@ final readonly class SignatureData
         public TypeInterface $returnSort,
         public array $declarations = [],
         public ?DeclaredTypeData $returnDeclaration = null,
+        public array $defaults = [],
     ) {}
 
     /**

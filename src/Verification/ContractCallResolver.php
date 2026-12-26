@@ -462,7 +462,8 @@ final class ContractCallResolver implements ObjectCallResolverInterface
     }
 
     /**
-     * Binds a callee's parameters to the arguments of a call, as PHP passes them.
+     * Binds a callee's parameters to the arguments of a call, as PHP passes them: an omitted argument takes the
+     * parameter's default, unless a later parameter requires one.
      *
      * @param SignatureData $signature Callee signature.
      * @param list<ExpressionData> $arguments Evaluated arguments.
@@ -472,14 +473,17 @@ final class ContractCallResolver implements ObjectCallResolverInterface
      */
     private function parameters(SignatureData $signature, array $arguments, string $name): array
     {
-        if (count($arguments) !== count($signature->parameters)) {
-            $expected = count($signature->parameters);
-            throw new UnsupportedException("Call to {$name}() must pass exactly {$expected} " . ($expected === 1 ? 'argument.' : 'arguments.'));
+        $names = array_keys($signature->parameters);
+        $most = count($names);
+        $least = 1 + max([-1, ...array_keys(array_diff($names, array_keys($signature->defaults)))]);
+        if (count($arguments) < $least || count($arguments) > $most) {
+            $expected = $least === $most ? "exactly {$most}" : "{$least} to {$most}";
+            throw new UnsupportedException("Call to {$name}() must pass {$expected} " . ($most === 1 ? 'argument.' : 'arguments.'));
         }
 
         $scope = [];
-        foreach (array_keys($signature->parameters) as $index => $parameter) {
-            $scope[$parameter] = $this->argument($arguments[$index], $signature->parameters[$parameter]->sort, $name, $parameter);
+        foreach ($names as $index => $parameter) {
+            $scope[$parameter] = $this->argument($arguments[$index] ?? ($this->constant)($signature->defaults[$parameter]), $signature->parameters[$parameter]->sort, $name, $parameter);
         }
 
         return $scope;

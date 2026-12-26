@@ -229,9 +229,9 @@ final class FunctionCallTest extends TestCase
             function usesReference(int $y): int { return byReference($y); }
             PHP, 'usesReference', $unknown, 'byReference is unknown'];
 
-        yield 'callee with a default parameter' => [<<<'PHP'
+        yield 'callee with an unsupported default parameter' => [<<<'PHP'
             #[\PHPVerify\Ensures('$result === $x')]
-            function defaulted(int $x = 0): int { return $x; }
+            function defaulted(int $x = LIMIT): int { return $x; }
             #[\PHPVerify\Ensures('true')]
             function usesDefault(int $y): int { return defaulted($y); }
             PHP, 'usesDefault', $unknown, 'defaulted is unknown'];

@@ -161,6 +161,9 @@ readonly class FunctionVerifier
         $signatures = $scope === null ? $this->signatures : $this->signatures->withClasses($scope->classes());
         $entry = $this->beginHeap($function, $scope);
         $signature = $this->withReceiver($signatures->read($function, $this->engine->integers()), $function, $scope);
+        foreach ($signature->defaults as $name => $default) {
+            $this->constant($default)->convertTo($signature->parameters[$name]->sort);
+        }
         $contracts = $this->contracts->read($function);
         $this->restrictFrame($contracts, $signature, $entry);
         $precondition = $this->precondition($signature, $contracts, $entry);
@@ -232,6 +235,7 @@ readonly class FunctionVerifier
             $signature->returnSort,
             $signature->declarations,
             $signature->returnDeclaration,
+            $signature->defaults,
         );
     }
 
@@ -541,15 +545,19 @@ readonly class FunctionVerifier
     }
 
     /**
-     * Compiles a constant expression, such as a property default.
+     * Compiles a constant expression, such as the default of a property or parameter, and establishes that PHP can evaluate it.
      *
      * @param Node\Expr $expression Constant expression.
-     * @return ExpressionData Compiled value.
-     * @throws UnsupportedException When the expression is unsupported.
+     * @return ExpressionData Compiled value, whose evaluation is safe.
+     * @throws UnsupportedException When the expression is unsupported or may fail.
      */
     private function constant(Node\Expr $expression): ExpressionData
     {
-        return $this->contractCompiler->compileSideEffectFree($expression, []);
+        $value = $this->engine->constant($expression);
+
+        return $value->isSafe() || $this->solver->check([], SmtBuilder::not($value->safe))->status === SolverStatus::Unsatisfiable
+            ? $value->withoutSafety()
+            : throw new UnsupportedException('Unsupported constant expression: it is not known to evaluate without an error or overflow.');
     }
 
     /**

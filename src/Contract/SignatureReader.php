@@ -9,7 +9,9 @@ use PhpParser\Node\Stmt;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
+use PHPVerify\Analysis\Type\NullableType;
 use PHPVerify\Analysis\Type\NullType;
+use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Analysis\Type\VoidType;
 use PHPVerify\Analysis\Type\ClassModelsInterface;
 use PHPVerify\Contract\Data\DeclaredTypeData;
@@ -104,6 +106,7 @@ class SignatureReader
         $symbols = [];
         $domain = [];
         $declarations = [];
+        $defaults = [];
 
         foreach ($function->params as $parameter) {
             $name = $this->parameterName($parameter, $parameters);
@@ -113,9 +116,29 @@ class SignatureReader
             $parameters[$name] = new ExpressionData($sort, $symbol);
             $symbols[$symbol] = $sort->smtSort();
             $domain[] = $sort->domain($symbol, $integers);
+            if ($parameter->default !== null) {
+                $defaults[$name] = $this->defaultOf($parameter->default, $sort);
+            }
         }
 
-        return new SignatureData($parameters, $symbols, $domain, $returnSort, $declarations, $returnDeclaration);
+        return new SignatureData($parameters, $symbols, $domain, $returnSort, $declarations, $returnDeclaration, $defaults);
+    }
+
+    /**
+     * Returns the default of a parameter whose declared type is its actual type.
+     *
+     * @param Node\Expr $default Default value.
+     * @param TypeInterface $type Declared parameter type.
+     * @return Node\Expr The default.
+     * @throws UnsupportedException When the default null makes PHP widen a type that does not declare it.
+     */
+    private function defaultOf(Node\Expr $default, TypeInterface $type): Node\Expr
+    {
+        $null = $default instanceof Node\Expr\ConstFetch && $default->name->toLowerString() === 'null';
+
+        return !$null || $type instanceof NullableType || $type instanceof NullType
+            ? $default
+            : throw new UnsupportedException("Unsupported default null of a parameter of type {$type->name()}: declare the type nullable.");
     }
 
     /**
@@ -160,12 +183,12 @@ class SignatureReader
      * @param Node\Param $parameter Parameter declaration.
      * @param array<string, ExpressionData> $seen Parameters already read.
      * @return string Parameter name without the dollar sign.
-     * @throws UnsupportedException For invalid, duplicate, by-reference, variadic or defaulted parameters.
+     * @throws UnsupportedException For invalid, duplicate, by-reference or variadic parameters.
      */
     protected function parameterName(Node\Param $parameter, array $seen): string
     {
         $name = $parameter->var instanceof Node\Expr\Variable ? $parameter->var->name : null;
-        $plain = !$parameter->byRef && !$parameter->variadic && $parameter->default === null;
+        $plain = !$parameter->byRef && !$parameter->variadic;
 
         return is_string($name) && $plain && $this->naming->isValidParameter($name) && !isset($seen[$name])
             ? $name
