@@ -19,6 +19,7 @@ use PHPVerify\Generation\Data\TestPlanData;
 use PHPVerify\Generation\Expectation\ReturnExpectation;
 use PHPVerify\Generation\Expectation\ThrowExpectation;
 use PHPVerify\Generation\PhpUnit\Data\GeneratedFileData;
+use PHPVerify\Generation\Value\ObjectValue;
 
 /**
  * Renders test plans as a PHPUnit test class with data providers.
@@ -141,7 +142,9 @@ final readonly class TestClassRenderer
         $variables = array_keys($cases[0]->input->values);
         $names = array_combine($variables, array_map(static fn (string $variable): string => $variable === 'this' ? self::free('subject', $variables) : $variable, $variables));
         $call = $this->call($plan, $names);
-        $parameters = array_map(fn (string $variable): string => $this->type($plan, $variable) . ' $' . $names[$variable], $variables);
+        $types = array_combine($variables, array_map(fn (string $variable): string => $this->type($plan, $variable), $variables));
+        $prepared = array_filter($types, static fn (string $variable): bool => self::needsCalls($variable, $cases), ARRAY_FILTER_USE_KEY);
+        $parameters = array_map(static fn (string $variable): string => (isset($prepared[$variable]) ? '\Closure' : $types[$variable]) . ' $' . $names[$variable], $variables);
         if ($first instanceof ReturnExpectation) {
             $expected = self::free('expected', $variables);
             $parameters[] = $this->printed($plan, $plan->declaration->function->returnType) . " \${$expected}";
@@ -151,6 +154,7 @@ final readonly class TestClassRenderer
         } else {
             throw new \LogicException('Unknown expectation ' . $first::class . '.');
         }
+        $body = implode('', array_map(static fn (string $variable): string => "        \${$names[$variable]} = \${$names[$variable]}();\n", array_keys($prepared))) . $body;
         if ($parameters === []) {
             return "    public function test{$name}(): void\n    {\n{$body}    }\n";
         }
@@ -159,25 +163,47 @@ final readonly class TestClassRenderer
             . "    public function test{$name}(" . implode(', ', $parameters) . "): void\n    {\n{$body}    }\n\n"
             . "    /**\n     * @return iterable<string, list<mixed>>\n     */\n"
             . "    public static function provide{$name}(): iterable\n    {\n"
-            . implode('', array_map(self::dataSet(...), $cases))
+            . implode('', array_map(static fn (TestCaseData $case): string => self::dataSet($case, $prepared), $cases))
             . "    }\n";
+    }
+
+    /**
+     * Tells whether a parameter is an object that method calls prepare in some case.
+     *
+     * The test makes such objects itself, so that a call that fails belongs to its case and is never the expected exception.
+     *
+     * @param string $variable Parameter name.
+     * @param non-empty-list<TestCaseData> $cases Cases of one test method.
+     * @return bool True when the data sets need closures.
+     */
+    private static function needsCalls(string $variable, array $cases): bool
+    {
+        return array_filter($cases, static fn (TestCaseData $case): bool => $case->input->values[$variable] instanceof ObjectValue && $case->input->values[$variable]->calls !== []) !== [];
     }
 
     /**
      * Renders one data set.
      *
      * @param TestCaseData $case Case.
+     * @param array<string, string> $prepared Type by name of each parameter given as a closure that makes it.
      * @return string PHP statement.
      */
-    private static function dataSet(TestCaseData $case): string
+    private static function dataSet(TestCaseData $case, array $prepared): string
     {
-        $values = array_values($case->input->values);
+        $values = [];
+        foreach ($case->input->values as $name => $value) {
+            $values[] = match (true) {
+                !isset($prepared[$name]) => $value->code(),
+                $value instanceof ObjectValue => $value->factory($prepared[$name]),
+                default => "static fn (): {$prepared[$name]} => {$value->code()}",
+            };
+        }
         if ($case->expectation instanceof ReturnExpectation) {
-            $values[] = $case->expectation->value;
+            $values[] = $case->expectation->value->code();
         }
         $name = $case->input->values === [] ? 'no arguments' : $case->input->describe();
 
-        return '        yield ' . var_export($name, true) . ' => [' . implode(', ', array_map(static fn ($value): string => $value->code(), $values)) . "];\n";
+        return '        yield ' . var_export($name, true) . ' => [' . implode(', ', $values) . "];\n";
     }
 
     /**

@@ -110,6 +110,20 @@ final class SmtBuilder
     }
 
     /**
+     * Builds the condition that some values of symbols satisfy a term.
+     *
+     * @param array<string, string> $symbols SMT sort by symbol.
+     * @param string $body Boolean SMT term.
+     * @return string Boolean SMT term.
+     */
+    public static function exists(array $symbols, string $body): string
+    {
+        $bindings = array_map(static fn (string $symbol, string $sort): string => "({$symbol} {$sort})", array_keys($symbols), $symbols);
+
+        return $symbols === [] ? $body : '(exists (' . implode(' ', $bindings) . ") {$body})";
+    }
+
+    /**
      * Returns a symbol that occurs in none of the terms, so a let binding it captures none of their symbols.
      *
      * @param string $stem Symbol prefix, such as `s!`, which no generated constant uses.

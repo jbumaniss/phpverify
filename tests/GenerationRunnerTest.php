@@ -124,9 +124,10 @@ final class GenerationRunnerTest extends TestCase
         foreach ([true, false] as $check) {
             $report = $this->generate(check: $check, undecided: '3');
             self::assertSame([self::STOCK_TEST => 'retained', self::ADULT_TEST => 'retained'], $this->states($report));
-            self::assertSame(0, $report->exitCode());
+            self::assertSame($check ? 1 : 0, $report->exitCode(), 'A check must not call tests current whose outcomes were not established.');
             self::assertSame($written, $this->read(self::STOCK_TEST));
         }
+        self::assertSame(0, $this->generate(check: true)->exitCode());
 
         self::assertSame('overwritten', $this->states($this->generate(overwrite: [self::STOCK_TEST], undecided: '3'))[self::STOCK_TEST]);
         self::assertNotSame($written, $this->read(self::STOCK_TEST));

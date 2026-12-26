@@ -13,6 +13,7 @@ use PHPVerify\Generation\Data\MaterialData;
 use PHPVerify\Generation\Exception\GenerationLimitException;
 use PHPVerify\Generation\Policy\CandidateValuePolicy;
 use PHPVerify\Generation\Policy\GenerationLimitsPolicy;
+use PHPVerify\Generation\Value\ObjectValue;
 use PHPVerify\Generation\Value\ScalarValue;
 use PHPVerify\Generation\Value\ValueInterface;
 use PHPVerify\Solver\SolverStatus;
@@ -44,37 +45,43 @@ class InputGenerator
      * @param ExplorationData $exploration Explored function.
      * @param MaterialData $material Literals and objects to use.
      * @param int|null $limit Most inputs, or null for the limit of the policy.
+     * @param ObjectValue|null $receiver Object to call the method on, for which only calls that may return are sought; null selects one too.
      * @return InputSelectionData Distinct inputs, all satisfying the preconditions, in a reproducible order.
      * @throws UnsupportedException When a parameter's type has no supported values.
+     * @throws GenerationLimitException When a limit is exceeded and the receiver is given; otherwise it is noted.
      */
-    public function generate(ExplorationData $exploration, MaterialData $material, ?int $limit = null): InputSelectionData
+    public function generate(ExplorationData $exploration, MaterialData $material, ?int $limit = null, ?ObjectValue $receiver = null): InputSelectionData
     {
+        $fixed = $receiver === null ? [] : ['this' => $receiver];
         $limit ??= $this->limits->maxInputs();
         $inputs = $notes = [];
         try {
-            foreach ($this->goals($exploration) as $purpose => $path) {
+            foreach ($this->goals($exploration, $receiver === null) as $purpose => $path) {
                 if (count($inputs) >= $limit) {
                     $notes[] = "Further paths were not tried: the limit of {$limit} inputs was reached.";
                     break;
                 }
-                $values = $this->witnesses->find($exploration, $path, $material);
+                $values = $this->witnesses->find($exploration, $path, $material, $fixed);
                 if ($values !== null) {
                     self::add($inputs, new InputData($values, $purpose));
                 } elseif ($this->solver->check($exploration->symbols, SmtBuilder::and($exploration->precondition, $path))->status !== SolverStatus::Unsatisfiable) {
                     $notes[] = "No input found for the {$purpose}.";
                 }
             }
-            foreach ($inputs === [] ? [] : $this->boundaries($exploration, $material, $inputs[array_key_first($inputs)]) as [$name, $value]) {
+            foreach ($inputs === [] ? [] : $this->boundaries($exploration, $material, $inputs[array_key_first($inputs)], $fixed) as [$name, $value]) {
                 if (count($inputs) >= $limit) {
                     $notes[] = "Further boundary values were not tried: the limit of {$limit} inputs was reached.";
                     break;
                 }
-                $values = $this->atBoundary($exploration, $material, $inputs[array_key_first($inputs)], $name, $value);
+                $values = $this->atBoundary($exploration, $material, $inputs[array_key_first($inputs)], [...$fixed, $name => $value]);
                 if ($values !== null) {
                     self::add($inputs, new InputData($values, "boundary value {$value->code()} of \${$name}"));
                 }
             }
         } catch (GenerationLimitException $exception) {
+            if ($receiver !== null) {
+                throw $exception;
+            }
             $notes[] = 'Further inputs were not tried. ' . $exception->getMessage();
         }
 
@@ -85,15 +92,16 @@ class InputGenerator
      * Lists the path conditions to reach.
      *
      * @param ExplorationData $exploration Explored function.
+     * @param bool $throwing Whether to include the paths that throw.
      * @return array<string, string> Boolean SMT condition by description.
      */
-    private function goals(ExplorationData $exploration): array
+    private function goals(ExplorationData $exploration, bool $throwing): array
     {
         $goals = [];
         foreach ($exploration->returns as $index => $return) {
             $goals['return path ' . ($index + 1)] = $return->point->path;
         }
-        foreach ($exploration->throws as $index => $throw) {
+        foreach ($throwing ? $exploration->throws : [] as $index => $throw) {
             $goals['exceptional path ' . ($index + 1)] = $throw->point->path;
         }
 
@@ -108,13 +116,14 @@ class InputGenerator
      * @param ExplorationData $exploration Explored function.
      * @param MaterialData $material Literals and objects to use.
      * @param InputData $base Input whose other arguments are kept where possible.
+     * @param array<string, ValueInterface> $fixed Arguments that do not vary.
      * @return iterable<array{string, ValueInterface}> Parameter names and values.
      * @throws UnsupportedException When a type has no supported values.
      */
-    private function boundaries(ExplorationData $exploration, MaterialData $material, InputData $base): iterable
+    private function boundaries(ExplorationData $exploration, MaterialData $material, InputData $base, array $fixed): iterable
     {
         $values = [];
-        foreach ($exploration->signature->parameters as $name => $parameter) {
+        foreach (array_diff_key($exploration->signature->parameters, $fixed) as $name => $parameter) {
             $others = $parameter->sort->equals(SortEnum::Int) ? $this->nearOthers($base, $name) : [];
             $values[$name] = [...$others, ...$this->candidates->boundary($parameter->sort, $material)];
         }
@@ -152,21 +161,20 @@ class InputGenerator
      * @param ExplorationData $exploration Explored function.
      * @param MaterialData $material Literals and objects to use.
      * @param InputData $base Base input.
-     * @param string $name Parameter at its boundary.
-     * @param ValueInterface $value Boundary value.
+     * @param array<string, ValueInterface> $fixed Boundary value by parameter name, with the arguments that do not vary.
      * @return array<string, ValueInterface>|null Arguments, or null when the preconditions exclude the value or none was found.
      * @throws UnsupportedException When a type has no supported values.
      * @throws GenerationLimitException When a limit is exceeded.
      */
-    private function atBoundary(ExplorationData $exploration, MaterialData $material, InputData $base, string $name, ValueInterface $value): ?array
+    private function atBoundary(ExplorationData $exploration, MaterialData $material, InputData $base, array $fixed): ?array
     {
-        $kept = new InputData([...$base->values, $name => $value], '');
+        $kept = new InputData([...$base->values, ...$fixed], '');
         $required = fn (string $condition): bool => $this->solver->isSatisfiable($exploration->symbols, SmtBuilder::and($exploration->precondition, $condition));
 
         return match (true) {
             $required($kept->matches($exploration)) => $kept->values,
-            count($base->values) === 1, !$required((new InputData([$name => $value], ''))->matches($exploration)) => null,
-            default => $this->witnesses->find($exploration, SmtBuilder::true(), $material, [$name => $value]),
+            count($base->values) === count($fixed), !$required((new InputData($fixed, ''))->matches($exploration)) => null,
+            default => $this->witnesses->find($exploration, SmtBuilder::true(), $material, $fixed),
         };
     }
 

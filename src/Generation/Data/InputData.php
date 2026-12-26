@@ -37,7 +37,7 @@ final readonly class InputData
     }
 
     /**
-     * Builds the conditions that every object is created anew: references to one object are equal, all others differ.
+     * Builds the conditions that every object is created anew, so that all of them differ.
      *
      * @param ExplorationData $exploration Explored function.
      * @return list<string> Boolean SMT terms.
@@ -47,14 +47,11 @@ final readonly class InputData
         $references = $conditions = [];
         foreach ($this->values as $name => $value) {
             if ($value instanceof ObjectValue && $exploration->entry !== null) {
-                array_push($references, ...$value->references($name, $exploration->signature->parameters[$name], $exploration->entry));
-            }
-        }
-        foreach ($references as $index => [$object, $class, $reference]) {
-            foreach (array_slice($references, $index + 1) as [$otherObject, $otherClass, $otherReference]) {
-                if ($class === $otherClass) {
-                    $same = SmtBuilder::apply('=', $reference, $otherReference);
-                    $conditions[] = $object === $otherObject ? $same : SmtBuilder::not($same);
+                foreach ($value->references($exploration->signature->parameters[$name], $exploration->entry) as $position => $reference) {
+                    foreach ($references[$value->objects[$position]->type->key] ?? [] as $other) {
+                        $conditions[] = SmtBuilder::not(SmtBuilder::apply('=', $reference, $other));
+                    }
+                    $references[$value->objects[$position]->type->key][] = $reference;
                 }
             }
         }
@@ -69,6 +66,6 @@ final readonly class InputData
      */
     public function describe(): string
     {
-        return implode(', ', array_map(static fn (string $name, ValueInterface $value): string => "\${$name} = {$value->code()}", array_keys($this->values), $this->values));
+        return implode(', ', array_map(static fn (string $name, ValueInterface $value): string => "\${$name} = " . ($value instanceof ObjectValue ? $value->describe() : $value->code()), array_keys($this->values), $this->values));
     }
 }

@@ -30,9 +30,9 @@ final readonly class TestPlanner
 {
     /**
      * @param SourceVerifier $verifier Explores verified declarations.
-     * @param GenerationSolver $solver Solver whose limits apply to each declaration: once to the objects it needs, once to its inputs and once to its expectations.
+     * @param GenerationSolver $solver Solver whose limits apply to each declaration: once to the objects it needs, once to the states method calls bring them into, once to its inputs and once to its expectations.
      * @param LiteralReader $literals Reads the literals of declarations.
-     * @param ObjectBuilder $objects Constructs the objects inputs need.
+     * @param ObjectBuilder $objects Builds the objects inputs need.
      * @param InputGenerator $inputs Selects inputs.
      * @param ExpectationOracle $oracle Establishes outcomes.
      * @param RepetitionGuard $repetitions Rejects inputs a loop may take too long for.
@@ -65,12 +65,15 @@ final readonly class TestPlanner
         ?ContractReader $contracts = null,
     ): self {
         $bounded = new GenerationSolver($solver, $limits);
-
-        $literals = new LiteralReader($contracts ?? new ContractReader((new ParserFactory())->createForHostVersion()), $limits);
+        $contracts ??= new ContractReader((new ParserFactory())->createForHostVersion());
+        $literals = new LiteralReader($contracts, $limits);
         $inputs = new InputGenerator($bounded, $limits, $candidates, new WitnessFinder($bounded, $candidates));
         $values = new ValueEstablisher($bounded, $limits);
+        $states = new StateEstablisher($values);
+        $repetitions = new RepetitionGuard($limits);
+        $sequences = new SequenceExplorer($verifier, $contracts, $literals, $inputs, $states, $repetitions, $limits);
 
-        return new self($verifier, $bounded, $literals, new ObjectBuilder($verifier, $literals, $inputs, $values, $limits), $inputs, new ExpectationOracle($values), new RepetitionGuard($limits));
+        return new self($verifier, $bounded, $literals, new ObjectBuilder($verifier, $literals, $inputs, $states, $sequences, $bounded, $limits), $inputs, new ExpectationOracle($values), $repetitions);
     }
 
     /**
@@ -99,7 +102,7 @@ final readonly class TestPlanner
             $this->solver->proceed();
             $selection = $this->inputs->generate($exploration, $material);
         } catch (UnsupportedException $exception) {
-            return new TestPlanData($declaration, notes: [$exception->getMessage()], decided: ($material?->obstacles ?? []) === [] && $this->solver->hasDecided());
+            return new TestPlanData($declaration, notes: [$exception->getMessage()], decided: ($material === null || $material->complete) && $this->solver->hasDecided());
         }
         $this->solver->proceed();
         foreach ($selection->inputs as $input) {
@@ -111,7 +114,7 @@ final readonly class TestPlanner
             }
         }
 
-        return new TestPlanData($declaration, $cases, $skipped, [...array_values($material->obstacles), ...$selection->notes], $material->obstacles === [] && $this->solver->hasDecided());
+        return new TestPlanData($declaration, $cases, $skipped, [...array_values($material->obstacles), ...$material->notes, ...$selection->notes], $material->complete && $this->solver->hasDecided());
     }
 
     /**

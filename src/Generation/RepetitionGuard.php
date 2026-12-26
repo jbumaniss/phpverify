@@ -7,6 +7,7 @@ namespace PHPVerify\Generation;
 use PhpParser\Node;
 use PhpParser\Node\Stmt;
 use PhpParser\NodeFinder;
+use PHPVerify\Generation\Data\ObjectStateData;
 use PHPVerify\Generation\Exception\UnestablishedException;
 use PHPVerify\Generation\Policy\GenerationLimitsPolicy;
 use PHPVerify\Generation\Value\ArrayValue;
@@ -28,6 +29,8 @@ final readonly class RepetitionGuard
 
     /**
      * Rejects large integers where the called code, or a constructor creating an argument, has a loop.
+     *
+     * The method calls that prepare an argument were admitted when it was built.
      *
      * A `foreach` runs once per element of an array, so it needs no limit.
      *
@@ -51,7 +54,7 @@ final readonly class RepetitionGuard
     }
 
     /**
-     * Tells whether values contain an integer beyond a limit in either direction.
+     * Tells whether values, or the states of objects, contain an integer beyond a limit in either direction.
      *
      * @param array<int|string, ValueInterface> $values Values.
      * @param int $limit Limit.
@@ -63,7 +66,7 @@ final readonly class RepetitionGuard
             $exceeds = match (true) {
                 $value instanceof ScalarValue => is_int($value->value) && ($value->value > $limit || $value->value < -$limit),
                 $value instanceof ArrayValue => $this->exceeds($value->elements, $limit),
-                $value instanceof ObjectValue => $this->exceeds($value->arguments, $limit),
+                $value instanceof ObjectValue => $this->exceeds([...array_values($value->arguments), ...array_merge(...array_map(static fn (ObjectStateData $object): array => array_values($object->values), $value->objects))], $limit),
                 default => false,
             };
             if ($exceeds) {

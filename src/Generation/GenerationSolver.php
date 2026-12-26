@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PHPVerify\Generation;
 
+use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Generation\Exception\GenerationLimitException;
 use PHPVerify\Generation\Policy\GenerationLimitsPolicy;
 use PHPVerify\Solver\Solver;
@@ -21,11 +22,19 @@ final class GenerationSolver
 
     private bool $decided = true;
 
+    private int $limit;
+
+    private float $started;
+
     /**
      * @param Solver $solver Decides satisfiability.
-     * @param GenerationLimitsPolicy $limits Most queries and most undecided ones.
+     * @param GenerationLimitsPolicy $limits Most queries, most undecided ones and most seconds.
+     * @param (\Closure(): float)|null $clock Returns the seconds since any fixed moment; null uses the system's timer.
      */
-    public function __construct(private readonly Solver $solver, private readonly GenerationLimitsPolicy $limits) {}
+    public function __construct(private readonly Solver $solver, private readonly GenerationLimitsPolicy $limits, private readonly ?\Closure $clock = null)
+    {
+        $this->begin();
+    }
 
     /**
      * Starts the generation for another function.
@@ -33,14 +42,18 @@ final class GenerationSolver
     public function begin(): void
     {
         $this->decided = true;
+        $this->started = $this->now();
         $this->proceed();
     }
 
     /**
-     * Starts the next step of the same function with the full limits.
+     * Starts the next step of the same function with limits of its own, except for the time, which all steps share.
+     *
+     * @param int|null $limit Most queries, or null for the limit of the policy.
      */
-    public function proceed(): void
+    public function proceed(?int $limit = null): void
     {
+        $this->limit = $limit ?? $this->limits->maxSolverCalls();
         $this->calls = $this->undecided = 0;
     }
 
@@ -65,6 +78,11 @@ final class GenerationSolver
     /**
      * Decides a formula.
      *
+     * Constants for the state of objects are bound in the formula, so that they are no part of the model: Z3 may never
+     * finish writing out their values, which nothing reads. Z3 sometimes decides only one of the two forms, so a formula
+     * left undecided is asked once more with these constants declared, which counts as a further query and is left out
+     * once the time is over.
+     *
      * @param array<string, string> $symbols SMT sort by constant name.
      * @param string $formula Boolean SMT term.
      * @return SolverResult Outcome; undecided formulas are counted.
@@ -72,11 +90,20 @@ final class GenerationSolver
      */
     public function check(array $symbols, string $formula): SolverResult
     {
-        if (++$this->calls > $this->limits->maxSolverCalls()) {
+        if (++$this->calls > $this->limit) {
             $this->leaveOpen();
-            throw new GenerationLimitException("The limit of {$this->limits->maxSolverCalls()} solver queries was reached.");
+            throw new GenerationLimitException("The limit of {$this->limit} solver queries was reached.");
         }
-        $result = $this->solver->check($symbols, $formula);
+        if ($this->isOver()) {
+            $this->leaveOpen();
+            throw new GenerationLimitException("The limit of {$this->limits->maxSeconds()} seconds was reached.");
+        }
+        $heap = array_filter($symbols, static fn (string $sort): bool => str_starts_with($sort, '(Array Int '));
+        $result = $this->solver->check(array_diff_key($symbols, $heap), SmtBuilder::exists($heap, $formula));
+        if ($result->status === SolverStatus::Unknown && $heap !== [] && $this->calls < $this->limit && !$this->isOver()) {
+            ++$this->calls;
+            $result = $this->solver->check($symbols, $formula);
+        }
         if ($result->status === SolverStatus::Unknown) {
             $this->leaveOpen();
             if (++$this->undecided > $this->limits->maxUndecided()) {
@@ -98,5 +125,25 @@ final class GenerationSolver
     public function isSatisfiable(array $symbols, string $formula): bool
     {
         return $this->check($symbols, $formula)->status === SolverStatus::Satisfiable;
+    }
+
+    /**
+     * Tells whether the time for the current function is over.
+     *
+     * @return bool True when no further query may be asked.
+     */
+    private function isOver(): bool
+    {
+        return $this->now() - $this->started >= $this->limits->maxSeconds();
+    }
+
+    /**
+     * Reads the clock.
+     *
+     * @return float Seconds.
+     */
+    private function now(): float
+    {
+        return $this->clock === null ? hrtime(true) / 1e9 : ($this->clock)();
     }
 }
