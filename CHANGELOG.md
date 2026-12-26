@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-26
+
+Corrective release for generated tests and counterexamples. It adds no functionality. After upgrading, run `generate-tests` again: tests that relied on the defects below are no longer generated.
+
+### Fixed
+
+- A constructor that requires two arguments to be the same object was assumed to accept separate ones, so a generated test could assert a wrong outcome for the object. Such arguments are now rejected.
+- An object was used although the next key of an array it holds was not known, for instance because a called function returns the array. It was then assumed to satisfy a precondition using `\PHPVerify\nextKey()` that the real object violates, so a generated test could assert a wrong outcome. Such objects are no longer used, and the reason is reported.
+- A counterexample that the solver's timeout cut off is no longer reported or used as if it were complete.
+
 ## [0.10.0] - 2026-12-26
 
 Tenth experimental release: enums, and PHPUnit tests generated from verified contracts. See [Enums](README.md#enums) and [Generated tests](README.md#generated-tests). It contains breaking changes for extensions; each entry under Changed states its migration where one is needed. The verification engine is not yet independently validated and must not be relied on as the only evidence of correctness in production.
@@ -349,7 +359,8 @@ First experimental release. The verification engine is not yet independently val
 - A verified result covers only the specified contracts, typed inputs and supported model.
 - Public API and extension contracts may still change in 0.x minor releases; changes are documented here with migration notes.
 
-[Unreleased]: https://github.com/jbumaniss/phpverify/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/jbumaniss/phpverify/compare/v0.10.1...HEAD
+[0.10.1]: https://github.com/jbumaniss/phpverify/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/jbumaniss/phpverify/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/jbumaniss/phpverify/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/jbumaniss/phpverify/compare/v0.7.0...v0.8.0
