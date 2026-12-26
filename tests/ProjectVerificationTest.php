@@ -279,6 +279,41 @@ final class ProjectVerificationTest extends TestCase
         self::assertSame(VerificationStatus::Verified, $result->status, $result->message);
     }
 
+    public function testClassesNamedOnlyByCalleesMayBeUsedAfterALoop(): void
+    {
+        $results = self::declarations([
+            'cells' => <<<'PHP'
+                <?php
+                namespace Lib;
+                final class Cell
+                {
+                    #[\PHPVerify\Ensures('$this->value === $value')]
+                    public function __construct(public int $value) {}
+                }
+                #[\PHPVerify\Ensures('$result->value === $value')]
+                function filled(int $value): Cell { return new Cell($value); }
+                PHP,
+            'client' => <<<'PHP'
+                <?php
+                #[\PHPVerify\Ensures('$result === 3')]
+                function afterLoop(): int
+                {
+                    $i = 0;
+                    /**
+                     * @invariant 0 <= $i && $i <= 3
+                     * @variant 3 - $i
+                     */
+                    while ($i < 3) { \Lib\filled($i); $i = $i + 1; }
+                    $cell = \Lib\filled(3);
+
+                    return $cell->value;
+                }
+                PHP,
+        ]);
+
+        self::assertSame(VerificationStatus::Verified, $results['afterLoop']->status, $results['afterLoop']->message);
+    }
+
     public function testResultsKeepTheirFileAndOrder(): void
     {
         $files = self::verify(['src/twice.php' => self::TWICE, 'src/empty.php' => '<?php', 'src/Money.php' => self::MONEY]);
