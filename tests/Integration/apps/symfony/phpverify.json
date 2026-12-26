@@ -1,3 +1,4 @@
 {
-    "paths": ["domain"]
+    "paths": ["domain"],
+    "tests": {"path": "tests/Contracts", "namespace": "Tests\\Contracts"}
 }

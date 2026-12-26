@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace PHPVerify\Runner;
 
 use PHPVerify\Project\Data\FileResultData;
+use PHPVerify\Project\Data\VerifiedFileData;
 use PHPVerify\Runner\Data\ProblemData;
+use PHPVerify\Runner\Data\ProjectRunData;
 use PHPVerify\Runner\Data\ReportData;
 use PHPVerify\Runner\Data\RunRequestData;
 use PHPVerify\Runner\Enum\ReportFormat;
@@ -46,7 +48,7 @@ final readonly class VerificationRunner
     {
         $format = ReportFormat::tryFrom($request->format);
         $report = $format === null
-            ? new ReportData([], [new ProblemData("Unknown report format \"{$request->format}\"; use " . implode(' or ', array_column(ReportFormat::cases(), 'value')) . '.')])
+            ? new ReportData([], [ReportFormat::unknown($request->format)])
             : $this->verify($request);
         ($format ?? ReportFormat::Text)->reporter()->report($report, $output);
 
@@ -61,24 +63,37 @@ final readonly class VerificationRunner
      */
     public function verify(RunRequestData $request): ReportData
     {
+        $run = $this->project($request);
+
+        return new ReportData(array_map(static fn (VerifiedFileData $file): FileResultData => $file->results(), $run->project->files ?? []), $run->problems);
+    }
+
+    /**
+     * Verifies what the request selects and keeps the declarations for further use.
+     *
+     * @param RunRequestData $request Options of the run; its format is not used.
+     * @return ProjectRunData Verified project, and problems for whatever could not be analysed.
+     */
+    public function project(RunRequestData $request): ProjectRunData
+    {
         try {
             $selection = $this->sources->find($this->configurations->load($request), $request->workingDirectory);
         } catch (ConfigurationException $exception) {
-            return new ReportData([], [new ProblemData($exception->getMessage())]);
+            return new ProjectRunData(null, [new ProblemData($exception->getMessage())]);
         }
 
         try {
-            $files = $this->verifier->verifyProject($selection->files);
+            $project = $this->verifier->verifiedProject($selection->files);
         } catch (Throwable $exception) {
-            return new ReportData([], [...$selection->problems, new ProblemData("Verification failed: {$exception->getMessage()}")]);
+            return new ProjectRunData(null, [...$selection->problems, new ProblemData("Verification failed: {$exception->getMessage()}")]);
         }
 
-        $unparsed = array_values(array_filter($files, static fn (FileResultData $file): bool => $file->error !== null));
-        $problems = [...$selection->problems, ...array_map(static fn (FileResultData $file): ProblemData => new ProblemData((string) $file->error, $file->path), $unparsed)];
-        $report = new ReportData($files, $problems);
+        $unparsed = array_values(array_filter($project->files, static fn (VerifiedFileData $file): bool => $file->error !== null));
+        $problems = [...$selection->problems, ...array_map(static fn (VerifiedFileData $file): ProblemData => new ProblemData((string) $file->error, $file->path), $unparsed)];
+        if (array_filter($project->files, static fn (VerifiedFileData $file): bool => $file->declarations !== []) === []) {
+            $problems[] = new ProblemData('No annotated functions or methods found.');
+        }
 
-        return $report->results() === []
-            ? new ReportData($files, [...$problems, new ProblemData('No annotated functions or methods found.')])
-            : $report;
+        return new ProjectRunData($project, $problems);
     }
 }

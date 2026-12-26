@@ -17,6 +17,7 @@ use PHPVerify\VerificationStatus;
 final class FrameworkIntegrationTest extends TestCase
 {
     private const string COMMAND = 'phpverify:verify';
+    private const string GENERATION = 'phpverify:generate-tests';
 
     #[DataProvider('applications')]
     public function testCommandReportsWhatTheStandaloneCommandReports(?string $directory): void
@@ -31,6 +32,30 @@ final class FrameworkIntegrationTest extends TestCase
 
         foreach ([[], ['--format=json'], ['--config=phpverify.json', '--exclude=domain/Order*.php'], ['domain/Checkout.php', 'missing'], ['--format=json', 'missing'], ['--format=xml']] as $arguments) {
             self::assertSame($this->execute($directory, [...$standalone, ...$arguments]), $this->execute($directory, [...$console, self::COMMAND, ...$arguments]), implode(' ', $arguments));
+        }
+    }
+
+    #[DataProvider('applications')]
+    public function testGeneratedTestsAreThoseOfTheStandaloneCommandAndPass(?string $directory): void
+    {
+        $console = [...$this->console($directory), self::GENERATION];
+        $standalone = [PHP_BINARY, 'vendor/bin/phpverify', 'generate-tests'];
+        self::assertDirectoryDoesNotExist("{$directory}/tests");
+
+        try {
+            foreach ([['--check'], ['--check', '--format=json'], ['--overwrite=composer.json'], ['--check', '--overwrite=a.php'], ['--format=xml']] as $arguments) {
+                self::assertSame($this->execute($directory, [...$standalone, ...$arguments]), $this->execute($directory, [...$console, ...$arguments]), implode(' ', $arguments));
+            }
+            self::assertDirectoryDoesNotExist("{$directory}/tests");
+            [$exit, $output, $errors] = $this->execute($directory, $console);
+            self::assertSame([0, ''], [$exit, $errors], $output);
+            self::assertStringContainsString('tests/Contracts/Shop/CheckoutContractTest.php [created]', $output);
+            self::assertSame(0, $this->execute($directory, [...$standalone, '--check'])[0]);
+
+            [$exit, $output] = $this->execute($directory, [PHP_BINARY, dirname(__DIR__, 2) . '/vendor/bin/phpunit', '--no-configuration', '--do-not-cache-result', '--bootstrap', 'vendor/autoload.php', 'tests']);
+            self::assertSame(0, $exit, $output);
+        } finally {
+            $this->execute($directory, ['rm', '-r', 'tests']);
         }
     }
 
@@ -62,6 +87,7 @@ final class FrameworkIntegrationTest extends TestCase
             }
             [$exit, $output] = $this->execute($directory, [...$console, 'list', '--raw'], $environment);
             self::assertSame([0, $registered], [$exit, str_contains($output, self::COMMAND)], $environment);
+            self::assertSame($registered, str_contains($output, self::GENERATION), $environment);
         }
     }
 

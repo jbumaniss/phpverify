@@ -7,6 +7,7 @@ namespace PHPVerify\Runner;
 use JsonException;
 use PHPVerify\Runner\Data\ConfigurationData;
 use PHPVerify\Runner\Data\RunRequestData;
+use PHPVerify\Runner\Data\TestLocationData;
 use PHPVerify\Runner\Exception\ConfigurationException;
 
 /**
@@ -34,6 +35,7 @@ final readonly class ConfigurationLoader
         $configuration = new ConfigurationData(
             $request->paths === [] ? $configured->paths : $request->paths,
             [...$configured->excludes, ...$request->excludes],
+            $configured->tests,
         );
         if (in_array('', [...$configuration->paths, ...$configuration->excludes], true)) {
             throw new ConfigurationException('Paths and exclusions must not be empty.');
@@ -71,7 +73,7 @@ final readonly class ConfigurationLoader
         }
 
         $values = get_object_vars($values);
-        $unknown = array_diff(array_keys($values), ['paths', 'exclude']);
+        $unknown = array_diff(array_keys($values), ['paths', 'exclude', 'tests']);
         if ($unknown !== []) {
             throw new ConfigurationException("Invalid configuration file {$file}: unknown key \"" . reset($unknown) . '".');
         }
@@ -81,7 +83,31 @@ final readonly class ConfigurationLoader
             $this->strings($values[$key] ?? [], $key, $file),
         );
 
-        return new ConfigurationData($relative('paths'), $relative('exclude'));
+        return new ConfigurationData($relative('paths'), $relative('exclude'), isset($values['tests']) ? $this->tests($values['tests'], $file, $paths) : null);
+    }
+
+    /**
+     * Reads the place of generated tests.
+     *
+     * @param mixed $value Decoded value.
+     * @param string $file Configuration file as written.
+     * @param PathResolver $paths Paths of the run.
+     * @return TestLocationData Directory relative to the working directory, and its namespace.
+     * @throws ConfigurationException When it is not an object with exactly a path and a namespace.
+     */
+    private function tests(mixed $value, string $file, PathResolver $paths): TestLocationData
+    {
+        $values = $value instanceof \stdClass ? get_object_vars($value) : [];
+        ksort($values);
+        if (array_keys($values) !== ['namespace', 'path'] || !is_string($values['path']) || !is_string($values['namespace']) || $values['path'] === '') {
+            throw new ConfigurationException("Invalid configuration file {$file}: \"tests\" must be an object with a \"path\" and a \"namespace\".");
+        }
+        $namespace = trim($values['namespace'], '\\');
+        if (preg_match('/^([A-Za-z_\x80-\xff][\w\x80-\xff]*(\\\\(?!$)|$))*$/D', $namespace) !== 1) {
+            throw new ConfigurationException("Invalid configuration file {$file}: \"{$values['namespace']}\" is not a namespace.");
+        }
+
+        return new TestLocationData($paths->join(dirname($file), $values['path']), $namespace);
     }
 
     /**

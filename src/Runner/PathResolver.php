@@ -36,6 +36,20 @@ final readonly class PathResolver
     }
 
     /**
+     * Shortens an absolute path below the directory, so that it does not depend on where the project is.
+     *
+     * @param string $path Relative or absolute path.
+     * @return string Normalized path relative to the directory, or absolute when it is elsewhere.
+     */
+    public function relative(string $path): string
+    {
+        $absolute = $this->absolute($path);
+        $directory = rtrim($this->absolute(''), '/') . '/';
+
+        return str_starts_with($absolute, $directory) ? substr($absolute, strlen($directory)) : $absolute;
+    }
+
+    /**
      * Joins a path to the directory it is relative to, keeping it as short as it was written.
      *
      * @param string $directory Directory, relative or absolute.
