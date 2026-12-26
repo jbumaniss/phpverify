@@ -31,7 +31,7 @@ class ContractExpressionCompiler extends ExpressionCompiler
      *
      * @inheritDoc
      */
-    public function allowsAccess(PropertyModelData $property): bool
+    public function allowsRead(PropertyModelData $property): bool
     {
         return true;
     }

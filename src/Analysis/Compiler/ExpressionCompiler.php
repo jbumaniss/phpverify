@@ -262,14 +262,25 @@ class ExpressionCompiler
     }
 
     /**
-     * Tells whether compiled code may access a property, as PHP's visibility rules decide for the analysed class.
+     * Tells whether compiled code may read a property, as PHP's visibility rules decide for the analysed class.
      *
-     * @param PropertyModelData $property Accessed property.
-     * @return bool True when the access is allowed.
+     * @param PropertyModelData $property Read property.
+     * @return bool True when the read is allowed.
      */
-    public function allowsAccess(PropertyModelData $property): bool
+    public function allowsRead(PropertyModelData $property): bool
     {
-        return $this->heaps->mayAccess($property);
+        return $this->heaps->mayRead($property);
+    }
+
+    /**
+     * Tells whether compiled code may write a property, as PHP's visibility rules decide for the analysed class.
+     *
+     * @param PropertyModelData $property Written property.
+     * @return bool True when the write is allowed.
+     */
+    public function allowsWrite(PropertyModelData $property): bool
+    {
+        return $this->heaps->mayWrite($property);
     }
 
     /**

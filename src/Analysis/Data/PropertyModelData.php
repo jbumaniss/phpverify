@@ -15,16 +15,21 @@ use PHPVerify\Analysis\Type\TypeInterface;
 final readonly class PropertyModelData
 {
     /**
+     * Whether code outside the class can write or unset the property, so that no fact about it survives outside the class.
+     */
+    public bool $externallyMutable;
+
+    /**
      * @param string $name Property name without the dollar sign.
      * @param string $owner Lower-case fully qualified name of the declaring class.
      * @param int $ownerId Class tag of the declaring class.
      * @param TypeInterface $type Declared type, which PHP enforces on every write.
      * @param list<\Closure(string): string> $refinements PHPDoc refinements, such as `list<int>`, which PHP does not enforce.
-     * @param VisibilityEnum $visibility Declared visibility.
+     * @param VisibilityEnum $visibility Visibility for reads.
+     * @param VisibilityEnum $setVisibility Visibility for writes, including the initialization of a readonly property.
      * @param bool $readonly Whether the property is readonly.
      * @param Expr|null $default Default value, initializing the property at allocation; null declares none.
      * @param bool $promoted Whether a constructor parameter declares the property.
-     * @param bool $externallyMutable Whether code outside the class can write or unset it, so that no fact about it survives outside the class.
      */
     public function __construct(
         public string $name,
@@ -33,11 +38,13 @@ final readonly class PropertyModelData
         public TypeInterface $type,
         public array $refinements,
         public VisibilityEnum $visibility,
+        public VisibilityEnum $setVisibility,
         public bool $readonly,
         public ?Expr $default,
         public bool $promoted,
-        public bool $externallyMutable,
-    ) {}
+    ) {
+        $this->externallyMutable = $setVisibility === VisibilityEnum::Public && !$readonly;
+    }
 
     /**
      * Returns the identity of the heap slot holding the property's values.

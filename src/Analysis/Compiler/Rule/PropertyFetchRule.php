@@ -75,12 +75,12 @@ class PropertyFetchRule implements ExpressionRuleInterface, EvaluationOrderInter
     }
 
     /**
-     * Resolves the accessed property of a receiver's class, recording that the analysis reasons about its objects.
+     * Resolves the read property of a receiver's class, recording that the analysis reasons about its objects.
      *
      * @param ExpressionData $receiver Receiver value.
      * @param string $name Property name.
      * @param ExpressionCompiler $compiler Compiler deciding access.
-     * @return PropertyModelData Declared, accessible property.
+     * @return PropertyModelData Declared, readable property.
      * @throws UnsupportedException For receivers that are not objects, undeclared or inaccessible properties.
      */
     public static function property(ExpressionData $receiver, string $name, ExpressionCompiler $compiler): PropertyModelData
@@ -90,9 +90,30 @@ class PropertyFetchRule implements ExpressionRuleInterface, EvaluationOrderInter
         $property = $class->property($name) ?? throw new UnsupportedException("Unsupported access to undeclared property {$class->name}::\${$name}.");
         $compiler->heaps()->touch($class);
 
-        return $compiler->allowsAccess($property)
+        return $compiler->allowsRead($property)
             ? $property
             : throw new UnsupportedException("Unsupported access to {$property->visibility->keyword()} property {$class->name}::\${$name}.");
+    }
+
+    /**
+     * Resolves the written property of a receiver's class. PHP allows no property to be written where it cannot be read.
+     *
+     * @param ExpressionData $receiver Receiver value.
+     * @param string $name Property name.
+     * @param ExpressionCompiler $compiler Compiler deciding access.
+     * @return PropertyModelData Declared, writable property.
+     * @throws UnsupportedException For receivers that are not objects, undeclared properties or ones not writable here.
+     */
+    public static function writableProperty(ExpressionData $receiver, string $name, ExpressionCompiler $compiler): PropertyModelData
+    {
+        $property = self::property($receiver, $name, $compiler);
+        if (!$compiler->allowsWrite($property)) {
+            $readonly = $property->readonly ? 'readonly ' : '';
+            $class = ObjectType::of($receiver->sort)?->name();
+            throw new UnsupportedException("Unsupported write to {$property->setVisibility->keyword()}(set) {$readonly}property {$class}::\${$name}: it is not writable here.");
+        }
+
+        return $property;
     }
 
     /**

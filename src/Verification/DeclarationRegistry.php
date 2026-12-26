@@ -9,6 +9,7 @@ use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
 use PhpParser\NodeFinder;
 use PHPVerify\Analysis\Compiler\Rule\CallResultRule;
+use PHPVerify\Analysis\Enum\VisibilityEnum;
 use PHPVerify\Analysis\Policy\FunctionCallPolicy;
 
 /**
@@ -72,7 +73,7 @@ class DeclarationRegistry
      */
     public function accessible(Stmt\ClassMethod $method, string $class, Stmt\Function_|Stmt\ClassMethod $caller): bool
     {
-        return $method->isPublic() || ($caller instanceof Stmt\ClassMethod && $this->classOf($caller) === $class);
+        return VisibilityEnum::of($method)->admits($class, $caller instanceof Stmt\ClassMethod ? $this->classOf($caller) : null);
     }
 
     /**

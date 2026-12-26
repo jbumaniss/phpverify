@@ -299,12 +299,12 @@ class ClassRegistry implements ClassModelsInterface
         $properties = [];
         foreach ($declaration->getProperties() as $group) {
             foreach ($group->isStatic() ? [] : $group->props as $item) {
-                $properties[$item->name->toString()] = $this->property($key, $declaration, $item->name->toString(), $group->type, $group->getDocComment()?->getText(), $this->visibility($group), $group->isReadonly(), $group->isPrivateSet() || $group->isProtectedSet(), $item->default, false);
+                $properties[$item->name->toString()] = $this->property($key, $declaration, $item->name->toString(), $group->type, $group->getDocComment()?->getText(), $group, $item->default, false);
             }
         }
         foreach ($declaration->getMethod('__construct')?->params ?? [] as $parameter) {
             if ($parameter->isPromoted() && $parameter->var instanceof Node\Expr\Variable && is_string($parameter->var->name)) {
-                $properties[$parameter->var->name] = $this->property($key, $declaration, $parameter->var->name, $parameter->type, $parameter->getDocComment()?->getText(), $this->visibility($parameter), $parameter->isReadonly(), $parameter->isPrivateSet() || $parameter->isProtectedSet(), null, true);
+                $properties[$parameter->var->name] = $this->property($key, $declaration, $parameter->var->name, $parameter->type, $parameter->getDocComment()?->getText(), $parameter, null, true);
             }
         }
 
@@ -319,17 +319,21 @@ class ClassRegistry implements ClassModelsInterface
      * @param string $name Property name.
      * @param Node|null $type Declared type.
      * @param string|null $doc Doc comment refining the type.
-     * @param VisibilityEnum $visibility Declared visibility.
-     * @param bool $readonly Whether the property itself is declared readonly.
-     * @param bool $restrictedSet Whether an asymmetric visibility restricts writes to the class.
+     * @param Stmt\Property|Node\Param $modifiers Declaration carrying the visibilities and `readonly`.
      * @param Node\Expr|null $default Default value.
      * @param bool $promoted Whether a constructor parameter declares it.
      * @return PropertyModelData Property model.
-     * @throws UnsupportedException For untyped properties or unsupported types.
+     * @throws UnsupportedException For untyped properties, unsupported types or a set visibility PHP rejects.
      */
-    private function property(string $key, Stmt\Class_ $declaration, string $name, ?Node $type, ?string $doc, VisibilityEnum $visibility, bool $readonly, bool $restrictedSet, ?Node\Expr $default, bool $promoted): PropertyModelData
+    private function property(string $key, Stmt\Class_ $declaration, string $name, ?Node $type, ?string $doc, Stmt\Property|Node\Param $modifiers, ?Node\Expr $default, bool $promoted): PropertyModelData
     {
-        $readonly = $readonly || $declaration->isReadonly();
+        $readonly = $modifiers->isReadonly() || $declaration->isReadonly();
+        $visibility = VisibilityEnum::of($modifiers);
+        $setVisibility = VisibilityEnum::ofWrites($modifiers, $readonly);
+        if ($setVisibility->isWiderThan($visibility)) {
+            throw new UnsupportedException("Unsupported property {$this->className($declaration)}::\${$name}: its visibility must not be weaker than its set visibility.");
+        }
+
         $declared = $type === null
             ? throw new UnsupportedException("Unsupported untyped property {$this->className($declaration)}::\${$name}.")
             : $this->types->declared($type, $this->documentation->variables($doc)[$name] ?? $this->documentation->varType($doc));
@@ -341,26 +345,11 @@ class ClassRegistry implements ClassModelsInterface
             $declared->type,
             $declared->refinements,
             $visibility,
+            $setVisibility,
             $readonly,
             $default,
             $promoted,
-            $visibility === VisibilityEnum::Public && !$readonly && !$restrictedSet,
         );
-    }
-
-    /**
-     * Returns the declared visibility of a property or promoted parameter.
-     *
-     * @param Stmt\Property|Node\Param $declaration Declaration.
-     * @return VisibilityEnum Visibility; public when none is written.
-     */
-    private function visibility(Stmt\Property|Node\Param $declaration): VisibilityEnum
-    {
-        return match (true) {
-            $declaration->isPrivate() => VisibilityEnum::Private,
-            $declaration->isProtected() => VisibilityEnum::Protected,
-            default => VisibilityEnum::Public,
-        };
     }
 
     /**

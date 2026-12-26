@@ -364,7 +364,8 @@ final class SideEffectEvaluator
     /**
      * Stores a value into a property of an object, as a whole-property assignment.
      *
-     * The write is safe where the receiver is not null and a readonly property is still uninitialized. The object
+     * The property's set visibility must admit the analysed code, whether or not the object is new. The write is safe
+     * where the receiver is not null and a readonly property is still uninitialized. The object
      * must be new or declared by the function's modification targets, and a guarded property keeps its refinement,
      * so that objects of trusted classes stay well-formed at every step.
      *
@@ -389,7 +390,7 @@ final class SideEffectEvaluator
         }
 
         $heap = $state->heap ?? throw new UnsupportedException('Unsupported property write: object state is not available.');
-        $property = PropertyFetchRule::property($receiver, $target->name->toString(), $this->compiler);
+        $property = PropertyFetchRule::writableProperty($receiver, $target->name->toString(), $this->compiler);
         $this->assertInvariantWritable($receiver, $property, $target);
         $reference = PropertyFetchRule::reference($receiver);
         $stored = $value->convertTo($property->type);

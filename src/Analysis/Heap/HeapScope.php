@@ -10,7 +10,6 @@ use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\FrameData;
 use PHPVerify\Analysis\Data\HeapData;
 use PHPVerify\Analysis\Data\PropertyModelData;
-use PHPVerify\Analysis\Enum\VisibilityEnum;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\NullableType;
@@ -158,14 +157,26 @@ final class HeapScope
     }
 
     /**
-     * Tells whether the analysed code may access a property, as PHP's visibility rules decide.
+     * Tells whether the analysed code may read a property, as PHP's visibility rules decide.
      *
-     * @param PropertyModelData $property Accessed property.
-     * @return bool True for public properties and for properties of the analysed class.
+     * @param PropertyModelData $property Read property.
+     * @return bool True when its visibility admits the analysed class.
      */
-    public function mayAccess(PropertyModelData $property): bool
+    public function mayRead(PropertyModelData $property): bool
     {
-        return $property->visibility === VisibilityEnum::Public || $this->classKey === $property->owner;
+        return $property->visibility->admits($property->owner, $this->classKey);
+    }
+
+    /**
+     * Tells whether the analysed code may write a property, or initialize it if it is readonly, as PHP's visibility
+     * rules decide. Whether the object may change at all is decided separately by the frame.
+     *
+     * @param PropertyModelData $property Written property.
+     * @return bool True when its set visibility admits the analysed class.
+     */
+    public function mayWrite(PropertyModelData $property): bool
+    {
+        return $property->setVisibility->admits($property->owner, $this->classKey);
     }
 
     /**
