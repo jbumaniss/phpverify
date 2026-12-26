@@ -20,6 +20,7 @@ use PHPVerify\Analysis\Compiler\Rule\EmptyRule;
 use PHPVerify\Analysis\Compiler\Rule\IntegerDivisionRule;
 use PHPVerify\Analysis\Compiler\Rule\IntegerLiteralRule;
 use PHPVerify\Analysis\Compiler\Rule\IssetRule;
+use PHPVerify\Analysis\Compiler\Rule\MatchRule;
 use PHPVerify\Analysis\Compiler\Rule\NullConstantRule;
 use PHPVerify\Analysis\Compiler\Rule\OffsetReadRule;
 use PHPVerify\Analysis\Compiler\Rule\PropertyFetchRule;
@@ -379,6 +380,7 @@ class ExpressionCompiler
             new BooleanNotRule(),
             new ShortCircuitRule(),
             new TernaryRule(),
+            new MatchRule(),
             new StrictEqualityRule(),
             new ArithmeticRule(),
             new ConcatRule(),
