@@ -47,7 +47,8 @@ class ThrowHandler implements StatementHandlerInterface, VariableEffectsInterfac
             $exception = $evaluation->value->sort instanceof ThrowableType
                 ? $evaluation->value->sort
                 : throw new UnsupportedException("Unsupported throw of {$evaluation->value->sort->name()}: only supported exceptions can be thrown.");
-            $context->completions()->complete(CompletionData::throw($evaluation->state, $exception));
+            $path = $context->obligations()->assumeSafe($evaluation->state->path, $evaluation->value);
+            $context->completions()->complete(CompletionData::throw($evaluation->state->withPath($path), $exception));
         }
 
         return [];
