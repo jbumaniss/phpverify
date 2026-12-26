@@ -409,7 +409,7 @@ Provisional milestones, not release commitments. Actual versions follow the chan
 | 0.5.0 | Arrays, strings and collections |
 | 0.6.0 | Objects and instance methods |
 | 0.7.0 | Exceptions, `try`/`catch`/`finally` and `void` functions (current) |
-| 0.8.0 | Advanced control flow: `switch`, `match` and `throw` expressions |
+| 0.8.0 | Advanced control flow: `switch`, `match`, ternaries, `throw` expressions, effects in conditional operands and loose comparison |
 | 0.9.0 | Laravel and Symfony integrations |
 | 0.10.0 | Automated test generation |
 | 0.11.0 | Application state and UI model verification |
