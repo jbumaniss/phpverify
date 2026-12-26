@@ -80,7 +80,7 @@ final class GenerationSolver
      *
      * Constants for the state of objects are bound in the formula, so that they are no part of the model: Z3 may never
      * finish writing out their values, which nothing reads. Z3 sometimes decides only one of the two forms, so a formula
-     * left undecided is asked once more with these constants declared.
+     * left undecided is asked once more with these constants declared, which counts as a further query.
      *
      * @param array<string, string> $symbols SMT sort by constant name.
      * @param string $formula Boolean SMT term.
@@ -99,7 +99,8 @@ final class GenerationSolver
         }
         $heap = array_filter($symbols, static fn (string $sort): bool => str_starts_with($sort, '(Array Int '));
         $result = $this->solver->check(array_diff_key($symbols, $heap), SmtBuilder::exists($heap, $formula));
-        if ($result->status === SolverStatus::Unknown && $heap !== []) {
+        if ($result->status === SolverStatus::Unknown && $heap !== [] && $this->calls < $this->limit) {
+            ++$this->calls;
             $result = $this->solver->check($symbols, $formula);
         }
         if ($result->status === SolverStatus::Unknown) {

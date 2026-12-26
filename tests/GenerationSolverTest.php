@@ -62,6 +62,23 @@ final class GenerationSolverTest extends TestCase
         self::assertFalse($solver->hasDecided());
     }
 
+    public function testAskingAgainCountsTowardsTheLimit(): void
+    {
+        $asked = 0;
+        $solver = new GenerationSolver(self::answering(static function () use (&$asked): SolverStatus {
+            ++$asked;
+
+            return SolverStatus::Unknown;
+        }), new GenerationLimitsPolicy());
+        $solver->proceed(3);
+        $solver->check(['v_heap.c1.n' => '(Array Int Int)'], 'true');
+        $solver->check(['v_heap.c1.n' => '(Array Int Int)'], 'true');
+        self::assertSame(3, $asked);
+
+        $this->expectException(GenerationLimitException::class);
+        $solver->check([], 'true');
+    }
+
     /**
      * Creates a solver with given answers.
      *
