@@ -9,6 +9,7 @@ use PhpParser\Node\Expr;
 use PhpParser\Node\Expr\BinaryOp;
 use PhpParser\Node\Expr\FuncCall;
 use PhpParser\Node\Scalar;
+use PhpParser\Node\Name;
 use PhpParser\Node\Stmt;
 use PhpParser\ParserFactory;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -649,6 +650,15 @@ final class ExtensionPointTest extends TestCase
         self::assertSame(VerificationStatus::Verified, $this->verifyWith($source('$x > 1'), $engine)->status);
         self::assertSame(VerificationStatus::Unknown, $forgotten->status);
         self::assertStringContainsString('Unsupported update or call in Expr_BinaryOp_BooleanAnd', $forgotten->message);
+    }
+
+    public function testTestOfADecisionKeepsItsSafetyObligation(): void
+    {
+        $source = static fn (string $precondition): string => "<?php #[\\PHPVerify\\Requires('{$precondition}')] #[\\PHPVerify\\Ensures('\$result === 1')] function tested(int \$x): int { \$y = 0; intdiv(1, \$x) > 0 && (\$y = 1); return 1; }";
+        $engine = $this->engineWithRules(prepend: [new DirectAndRule()]);
+
+        self::assertSame(VerificationStatus::Verified, $this->verifyWith($source('$x !== 0'), $engine)->status);
+        self::assertSame(VerificationStatus::Unknown, $this->verifyWith($source('true'), $engine)->status);
     }
 
     public function testSwitchComparisonCanBeReplaced(): void
@@ -1595,6 +1605,22 @@ final class ForgetfulAndRule extends AbstractConditionalRule
         $outcome = new OutcomeData($node->left);
 
         return new DecisionData([$node->left], $node->left, $outcome, $outcome);
+    }
+}
+
+/**
+ * Test rule whose decision for `&&` tests the left operand without listing it as evaluated first.
+ */
+final class DirectAndRule extends AbstractConditionalRule
+{
+    public function supports(Expr $node): bool
+    {
+        return $node instanceof BinaryOp\BooleanAnd;
+    }
+
+    public function decision(Expr $node): DecisionData
+    {
+        return new DecisionData([], $node->left, new OutcomeData($node->right), new OutcomeData(new Expr\ConstFetch(new Name('false'))));
     }
 }
 

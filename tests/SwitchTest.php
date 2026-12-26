@@ -62,6 +62,7 @@ final class SwitchTest extends PhpComparisonTestCase
         yield 'break of a switch in a loop' => [$loop('switch ($x) { case 0: break; default: }', '$o->n === 0')];
         yield 'break of the loop around a switch' => [$loop('switch ($x) { case $i: break 2; default: }', '$o->n === 0 && ($x < 1 || $x > $i || $i === 0)')];
         yield 'continue of the loop around a switch' => [$loop('switch ($x) { case 1: continue 2; default: break; } return 9;', '$o->n === 0 && ($x === 1 || $i === 0)')];
+        yield 'variables only a switch in a loop changes' => ['$s = $t = 0; ' . $loop('switch (1 - ($t = 1)) { case $x: $s = 2; }', '$t <= 1 && $s <= 2 && $s >= 0 && $t >= 0 && $o->n === 0 && ($x === 0 || $s === 0) && ($i === 0 || $t === 1) && ($i === 0 || $x !== 0 || $s === 2)')];
         yield 'loop in a case' => ["\$i = 0; switch (\$x) { case 1:\n/** @invariant \$i >= 0 && \$i <= 1 && \$o->n === 0 && \$x === 1 @variant 3 - \$i */\nwhile (\$i < 3) { \$i++; if (\$i === 2) { break 2; } } step(\$o, 1, 0); default: step(\$o, 2, 0); } return 1;"];
         yield 'switch in finally' => ['try { return $x; } finally { switch ($x) { case 0: step($o, 1, 0); break; default: step($o, 2, 0); } }'];
         yield 'break passing finally' => ['switch ($x) { case 0: try { break; } finally { step($o, 1, 0); } default: step($o, 2, 0); } return 1;'];

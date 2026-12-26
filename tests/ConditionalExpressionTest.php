@@ -105,6 +105,8 @@ final class ConditionalExpressionTest extends PhpComparisonTestCase
         yield 'precondition where the operand is evaluated' => [$unknown, 'precondition', 'return $x >= 0 && pred($x) > 0 ? 1 : 0;'];
         yield 'safety where the outcome is evaluated' => [$unknown, 'Cannot establish operation safety.', 'return $x >= 0 ? \intdiv(1, $x) : 0;'];
         yield 'safety where the outcome is skipped' => [VerificationStatus::Verified, '', 'return $x > 0 ? \intdiv(1, $x) : 0;'];
+        yield 'safety of an outcome beside one with effects' => [$unknown, 'Cannot establish operation safety.', 'return $x > 3 ? pred($x) : \intdiv(1, $x) + 1;'];
+        yield 'safety of a condition before effects' => [$unknown, 'Cannot establish operation safety.', '\intdiv(1, $x) > 0 && ($x = 2) > 0; return 1;'];
         yield 'undefined variable where the outcome is evaluated' => [$unknown, 'Cannot establish variable initialization.', 'return $x > 0 ? $y : 0;'];
         yield 'undefined variable in a condition' => [$unknown, 'Cannot establish variable initialization.', 'return $y ?: 0;'];
         yield 'undeclared exception' => [$unknown, 'Cannot establish exception coverage.', 'return $x > 0 ? $x : throw new Low();'];

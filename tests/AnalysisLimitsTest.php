@@ -93,6 +93,14 @@ final class AnalysisLimitsTest extends TestCase
         yield 'many conditions with calls' => ['return match ($x) { ' . $repeat('f(#) => #, ', 400) . 'default => 0 };', $unknown];
     }
 
+    public function testEveryBranchSpendsAStep(): void
+    {
+        $source = "#[\\PHPVerify\\Requires('\$x > 1')] #[\\PHPVerify\\Ensures('\$result === \$x')] function subject(int \$x): int { return \$x > 1 ? \$x : \$undefined; }";
+
+        self::assertSame(VerificationStatus::Verified, $this->verify($source, new AnalysisLimitsPolicy(steps: 3))['subject']->status);
+        self::assertStringContainsString('Control-flow exploration limit exceeded.', $this->verify($source, new AnalysisLimitsPolicy(steps: 2))['subject']->message);
+    }
+
     #[DataProvider('accumulations')]
     public function testEveryAccumulationIsBounded(string $source): void
     {
