@@ -6,6 +6,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+Advanced control flow. See [Conditional evaluation](README.md#conditional-evaluation).
+
+### Added
+
+- Assignments, calls and exceptions in the operands of `&&`, `||` and `??`, evaluated only where PHP evaluates them. Skipped operands may also read undefined variables.
+- `$condition ? $a : $b` and `$value ?: $fallback` (`TernaryRule`), `match` (`MatchRule`) with `UnhandledMatchError` where no arm matches, and `throw` expressions, in program code; all but `throw` also in contracts.
+- `switch` (`SwitchHandler`, `SwitchDispatchRule`) with fallthrough, `default` in any position, and `break`/`continue` levels counting loops and switches.
+- `==` and `!=` (`LooseEqualityRule`) for operand types PHP compares without converting numbers and strings.
+- `ConditionalEvaluationInterface`, `DecisionData`, `OutcomeData` and `AbstractConditionalRule`: an expression rule describes once how PHP evaluates a conditional construct.
+- `AnalysisLimitsPolicy::maxAccumulatedLength()` (16 MiB by default) and `SymbolicSizeBudget`: bound what one function accumulates across all paths, checked before terms are built.
+
+### Changed
+
+- Analyses that exceeded PHP's `memory_limit` now give unknown (`Accumulated symbolic size limit exceeded.`). An analysis that completed only with a raised `memory_limit` may need a higher `maxAccumulatedLength()`.
+- `ExecutionContextInterface` gained `evaluations()`, which returns every path of an expression. Migration: a custom handler continues each returned evaluation; one that keeps `evaluateWithEffects()` works as before and gives unknown where several paths result. A custom context provides the method.
+- `AbstractLoopHandler::enter()`, `effects()` and `condition()` return lists, one entry per path. Migration: an override returns a list and a caller continues each entry (`ConditionBranchData::exits()` lists the states of a failed condition).
+- `SideEffectEvaluator::evaluate()` is replaced by `evaluations()`. `ThrowHandler` executes the statement as a throw expression.
+- `ShortCircuitRule` and `CoalesceRule` implement `ConditionalEvaluationInterface` instead of `EvaluationOrderInterface`, and `CoalesceRule` no longer takes a `VariablePolicy`. Migration: a subclass that changes evaluation overrides `decision()`; a rule list passed to `ExpressionCompiler` that contains `CoalesceRule` also needs `IssetRule`, `BooleanConstantRule` for `&&` and `||`, and `StrictEqualityRule` for `match`.
+- The default rules and handlers now support `match`, ternaries, `==`, `!=` and `switch`. Migration: a custom rule or handler for one of them must come before the defaults to keep taking effect.
+- `ExpressionCompiler::isUnsupportedEffect()` no longer covers `throw`, which `UpdateScanData` lists as an effect. Migration: an override that must keep rejecting it adds `Expr\Throw_`.
+- `CompletionStack::loops()` is renamed to `jumpTargets()` and counts every `JumpTargetInterface` frame. The message for too many levels reads `only N enclosing loops or switches.`
+- `CompletionStack`, `ProofObligationCollector`, `ControlFlowExecutor`, `SideEffectEvaluator` and `ContractCallResolver` take an optional `SymbolicSizeBudget` last. Migration: direct construction passes `ExecutionEngine::size()` to share one limit.
+- A call of a `void` function counts as false where a truth value is needed.
+
+### Known limitations
+
+- Two strings that may both be numeric, integers and strings, two arrays and two objects are not compared loosely; such comparisons give unknown.
+- `if`, `!` and loop conditions still require a `bool`; `??=` is not supported.
+- Every branch with effects continues on its own path, so sequences of such expressions reach the step limit as sequences of `if` do.
+
 ## [0.7.0] - 2026-12-26
 
 Seventh experimental release: exceptions with `#[Throws]` contracts, `try`/`catch`/`finally` and `void` functions, for functions, methods and constructors. See [Exceptions](README.md#exceptions). It contains breaking changes for extensions; each entry under Changed states its migration. The verification engine is not yet independently validated and must not be relied on as the only evidence of correctness in production.
